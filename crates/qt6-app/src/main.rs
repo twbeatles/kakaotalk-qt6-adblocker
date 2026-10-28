@@ -81,9 +81,9 @@ struct Cli {
     #[arg(long)]
     restore_and_exit: bool,
 
-    /// 프로파일 경로.
-    #[arg(long, default_value = "profiles/beta-26.9.2.447.json")]
-    profile: PathBuf,
+    /// 사용자 지정 프로파일 경로 (생략하면 EXE에 포함된 검증 프로파일 사용).
+    #[arg(long)]
+    profile: Option<PathBuf>,
 
     /// 관찰 반복 횟수 (`--shadow` 전용).
     #[arg(long, default_value_t = 1)]
@@ -98,8 +98,15 @@ fn exit_code_for(code: i32) -> ! {
     std::process::exit(code);
 }
 
-fn load_profile(path: &PathBuf) -> Result<LayoutProfile, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("profile read failed: {e}"))?;
+fn load_profile(path: Option<&std::path::Path>) -> Result<LayoutProfile, String> {
+    // 로그인 자동 시작·바로가기·단독 EXE 실행의 작업 디렉터리는 저장소가 아니다.
+    // 기본 프로파일은 빌드에 고정하고, 명시된 파일 오류는 대체 없이 보고한다.
+    let text = match path {
+        Some(path) => {
+            std::fs::read_to_string(path).map_err(|e| format!("profile read failed: {e}"))?
+        }
+        None => include_str!("../../../profiles/beta-26.9.2.447.json").to_string(),
+    };
     LayoutProfile::parse_json(&text).map_err(|e| format!("profile invalid: {e}"))
 }
 
@@ -130,7 +137,7 @@ fn main() {
         return;
     }
 
-    let profile = match load_profile(&cli.profile) {
+    let profile = match load_profile(cli.profile.as_deref()) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("error: {e}");
@@ -186,7 +193,7 @@ fn run_self_check(cli: &Cli) {
     let targets = qt6_win32::find_pids_by_name("KakaoTalkUI.exe").len();
     #[cfg(not(windows))]
     let targets = 0usize;
-    let profile_status = load_profile(&cli.profile)
+    let profile_status = load_profile(cli.profile.as_deref())
         .map(|p| format!("ok({})", p.profile_id))
         .unwrap_or_else(|e| e);
     let update_channel = if config::UPDATE_PUBLIC_KEY_B64.is_empty() {

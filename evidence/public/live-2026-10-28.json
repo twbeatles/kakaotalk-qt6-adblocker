@@ -1,0 +1,24 @@
+{
+    "schema_version":  1,
+    "observed_at":  "2026-10-28T13:18:35.3037176+09:00",
+    "passed":  true,
+    "profile_id":  "kakaotalk-qt6-beta-26.9.2.447",
+    "build_verification":  {
+                               "exe_file_name":  "KakaoTalkUI.exe",
+                               "hash_match":  true,
+                               "signature_valid":  true,
+                               "verified":  true
+                           },
+    "target_pid":  5708,
+    "main_hwnd":  134160,
+    "banner_hwnds":  [
+                         199652
+                     ],
+    "shadow_mutations":  0,
+    "mode":  "apply-restore-reapply",
+    "hidden_verified":  true,
+    "observed_seconds":  5,
+    "restore_verified":  true,
+    "main_visible_and_geometry_unchanged":  true,
+    "left_applied":  true
+}
