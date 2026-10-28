@@ -2,5 +2,7 @@
 
 pub mod config;
 pub mod log;
+#[cfg(windows)]
+pub mod reflow;
 pub mod settings;
 pub mod update;

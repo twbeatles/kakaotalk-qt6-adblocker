@@ -44,7 +44,13 @@ function Assert-WindowState($Tree, $Baseline, $Handles, [bool]$Visible) {
   }
 }
 
-$report = [ordered]@{ schema_version = 1; observed_at = (Get-Date).ToString('o'); passed = $false }
+$report = [ordered]@{
+  schema_version = 1
+  observed_at = (Get-Date).ToString('o')
+  passed = $false
+  verified_scope = 'advertisement_hwnd_visibility_only'
+  layout_reflow_verified = $false
+}
 $needsRestore = $false
 # Test independent of the caller's working directory, including EXE-only use.
 Push-Location ([System.IO.Path]::GetTempPath())

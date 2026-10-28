@@ -1,5 +1,9 @@
 # KakaoTalk Qt6 광고 차단 기술적 실행 가능성 평가서 (FEASIBILITY.md)
 
+> 이 문서는 기존 무주입 HWND 방식의 평가 기록이다. 후속 사용자 승인 및 실기 검증으로
+> 내부 Qt Loader 변경에 의한 목록 확장을 구현했고 새 기본 실행에 연결했다.
+> 현재 동작과 범위는 [레이아웃 조사](REFLOW_INVESTIGATION_2026-10-28.md)를 참조한다.
+
 > **문서 버전:** 1.0 / 2026-10-28 KST  
 > **평가 결과:** **하단 포커스보드 배너 (Bottom Banner): `FEASIBLE (적용 가능)`**  
 > **리치팝 (Rich Popup): `DETECTION_ONLY (추후 관찰 필요)`**  

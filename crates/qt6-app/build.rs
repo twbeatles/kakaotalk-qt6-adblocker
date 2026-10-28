@@ -6,6 +6,7 @@
 //! (원본은 아이콘 누락 시 panic).
 
 fn main() {
+    embed_reflow_helper();
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() != "windows" {
         return;
     }
@@ -29,6 +30,7 @@ fn main() {
   </trustInfo>
 </assembly>"#;
 
+    println!("cargo:rerun-if-changed=../../packaging/app_icon.ico");
     let mut res = winresource::WindowsResource::new();
     res.set_manifest(manifest);
     let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -51,4 +53,30 @@ fn main() {
     res.set_version_info(winresource::VersionInfo::PRODUCTVERSION, packed);
     res.compile()
         .unwrap_or_else(|err| panic!("failed to embed Windows resources: {err}"));
+}
+
+fn embed_reflow_helper() {
+    println!("cargo:rerun-if-env-changed=QT6_REFLOW_HELPER_PATH");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let helper = std::env::var_os("QT6_REFLOW_HELPER_PATH")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.join("target/reflow-helper/qt6-reflow.exe"));
+    println!("cargo:rerun-if-changed={}", helper.display());
+    let destination =
+        std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("reflow_payload.rs");
+    let source = if helper.is_file() {
+        let helper = helper.canonicalize().expect("reflow helper path");
+        format!(
+            "pub const HELPER_BYTES: &[u8] = include_bytes!({:?});\n",
+            helper.to_str().expect("helper path UTF-8")
+        )
+    } else {
+        if std::env::var("PROFILE").unwrap_or_default() == "release"
+            && std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows"
+        {
+            panic!("build the bundled runtime first: scripts/build_reflow_helper.ps1 -InstallDependencies");
+        }
+        "pub const HELPER_BYTES: &[u8] = &[];\n".to_string()
+    };
+    std::fs::write(destination, source).expect("write reflow payload include");
 }

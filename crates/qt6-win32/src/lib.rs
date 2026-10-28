@@ -16,6 +16,8 @@ pub mod single_instance;
 pub mod snapshot;
 #[cfg(windows)]
 pub mod startup;
+#[cfg(windows)]
+pub mod tray;
 
 pub use api::{Win32Backend, Win32Error};
 pub use desktop::ensure_default_desktop;
@@ -42,3 +44,5 @@ pub use startup::{
     delete_run_command, ensure_startup_approved_enabled, get_run_command, probe_run_key_readable,
     probe_run_key_writable, set_run_command,
 };
+#[cfg(windows)]
+pub use tray::{TrayCommand, TrayHandle};

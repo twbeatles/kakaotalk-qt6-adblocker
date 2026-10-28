@@ -12,11 +12,25 @@ kakaotalk-qt6-adblocker-vX.Y.Z.zip
 └─ update.json                   # 서명 매니페스트 (릴리스 절차는 README 참조)
 ```
 
-## 빌드
+## 빌드 및 리소스
+
+- `packaging/app_icon.ico`: 앱 및 트레이용 Windows 표준 멀티 레이어 아이콘 (16x16 ~ 256x256).
+- `packaging/app_icon.png`: 고해상도 마스터 아이콘 (512x512).
+
+`cargo build` 시 바이너리에 리소스로 자동 임베딩됩니다.
 
 ```powershell
+.\scripts\build_reflow_helper.ps1 -InstallDependencies
 cargo build --release -p qt6-app -p qt6-updater
 ```
+
+기본 레이아웃 제거에 필요한 Frida/Python 실행기는 PyInstaller 단일 EXE로 만든 뒤
+본체에 포함한다. 사용자의 Python 설치는 필요 없다. 빌드 시 실행기가 없으면
+Windows 릴리스 빌드를 중단한다. `QT6_REFLOW_HELPER_PATH`로 다른 빌드 산출물을
+명시할 수 있으며, 그 파일도 본체에 바이트로 포함된다.
+
+첫 실행 시 `%APPDATA%/KakaoTalkQt6AdBlocker/reflow-runtime/`에 해시별 캐시를
+만들어 실행한다. 본체 종료·트레이 복원·`--stop` 요청은 내부 상태 복원과 연결된다.
 
 산출물: `target/release/kakaotalk-qt6-adblocker.exe`,
 `target/release/qt6-updater.exe`.

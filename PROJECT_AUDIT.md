@@ -1,5 +1,9 @@
 # Project Audit
 
+> 이 감사는 기존 HWND 차단 구현의 기록이다. 이후 기본 레이아웃 제거와 내부
+> 실행기 패키징이 추가됐다. 현재 변경의 실기 근거는
+> [레이아웃 조사](docs/REFLOW_INVESTIGATION_2026-10-28.md)에 따로 기록한다.
+
 감사 일시: 2026-10-28 / 감사 범위: 기능 구현·런타임 안정성 One-Shot /
 원칙: 코드 수정 없음, 리포트만 작성
 
@@ -517,7 +521,7 @@ Entry (CLI flag) → load_profile → discover_target_pid (ToolHelp, 정렬·결
 * `[ISSUE-007]` 만료시각 엄격 파싱 + 파싱 불가 시 거부.
 * 문서 불일치 3건 해소 (README 서명 서술·`--inspect`·`--update`).
 
-검증: `cargo test --workspace` 72종 전수 통과,
+검증: `cargo test --workspace` 73종 전수 통과,
 `cargo fmt --check`·`cargo clippy -- -D warnings`·프라이버시 게이트 통과,
 서명 `update.json`(v0.1.1) 무결성 단위 테스트로 고정.
 

@@ -19,6 +19,21 @@ jobs:
       - name: Format check
         run: cargo fmt --all -- --check
 
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+          architecture: 'x64'
+
+      - name: Bundle standalone layout runtime
+        shell: pwsh
+        run: ./scripts/build_reflow_helper.ps1 -InstallDependencies
+
+      - name: Verify bundled runtime protocol
+        shell: pwsh
+        run: |
+          $protocol = & ./target/reflow-helper/qt6-reflow.exe --protocol-version
+          if ($LASTEXITCODE -ne 0 -or $protocol.Trim() -ne 'qt6-reflow/1') { throw 'Runtime protocol mismatch' }
+
       - name: Clippy (deny warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 

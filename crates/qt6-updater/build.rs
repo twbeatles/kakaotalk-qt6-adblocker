@@ -20,8 +20,17 @@ fn main() {
   </trustInfo>
 </assembly>"#;
 
+    println!("cargo:rerun-if-changed=../../packaging/app_icon.ico");
     let mut res = winresource::WindowsResource::new();
     res.set_manifest(manifest);
+    let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("packaging")
+        .join("app_icon.ico");
+    if icon.is_file() {
+        res.set_icon(icon.to_str().expect("icon path must be valid UTF-8"));
+    }
     res.set("ProductName", "KakaoTalk Qt6 AdBlocker Updater");
     res.set(
         "FileDescription",

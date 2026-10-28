@@ -1,4 +1,10 @@
-//! CLI 진입점: 기본 `--shadow`(관찰 전용), 명시적 `--apply`만 변경한다.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! CLI 진입점: 기본 상주 광고 영역 정리, `--shadow`는 명시적 관찰 전용.
+//!
+//! 릴리스 빌드는 GUI 서브시스템이다: 콘솔에서 실행하면 부모 콘솔에 붙어
+//! 기존처럼 입출력하고, 더블클릭·시작프로그램처럼 콘솔 없이 실행하면
+//! 트레이 상주 감시로 진입한다 (콘솔 플래시 후 종료되지 않는다).
 //!
 //! 종료 코드: 0=정상, 2=지원 외 OS, 3=미검증 빌드, 4=관찰 오류,
 //! 5=복원 실패, 6=권한·타깃 검증 실패.
@@ -13,7 +19,7 @@ use qt6_core::LayoutProfile;
 #[command(
     name = "kakaotalk-qt6-adblocker",
     version,
-    about = "KakaoTalk Qt6 하단 배너 외부 무손상 관리자 (기본 관찰 전용)"
+    about = "KakaoTalk Qt6 하단 광고 영역 정리 (기본: 레이아웃 확장 + 상주)"
 )]
 struct Cli {
     /// 환경·프로세스·프로파일 준비 상태 보고.
@@ -36,8 +42,8 @@ struct Cli {
     #[arg(long, default_value_t = true)]
     redact: bool,
 
-    /// 관찰만 수행하고 변경 0건 (기본 모드).
-    #[arg(long)]
+    /// 관찰만 수행하고 변경 0건. 내부 Qt 실행기를 시작하지 않는다.
+    #[arg(long, conflicts_with = "apply")]
     shadow: bool,
 
     /// 검증된 독립 광고 HWND만 SW_HIDE로 은닉.
@@ -56,6 +62,20 @@ struct Cli {
     /// `--apply`와 함께 주면 검증된 광고만 지속적으로 은닉한다.
     #[arg(long)]
     watch: bool,
+
+    /// 트레이 상주 감시. 콘솔에서 줘도 콘솔을 떼고 상주한다.
+    /// 메뉴: 상태 보기 / 지금 광고 적용 / 숨긴 창 복원 / 복원 후 종료.
+    /// 콘솔 없이 실행(더블클릭·시작프로그램)하면 모드 미지정 시 자동 상주한다.
+    #[arg(long)]
+    tray: bool,
+
+    /// 내부 Qt 레이아웃 정리를 끄고 기존 외부 광고 창 숨김만 사용.
+    #[arg(long)]
+    no_reflow: bool,
+
+    /// 실행 중인 상주 차단기를 중지하고 레이아웃·광고 창을 복원한다.
+    #[arg(long)]
+    stop: bool,
 
     /// 로그인 시 상주 관찰(`--watch` 섀도우) 자동 시작 등록.
     #[arg(long)]
@@ -115,7 +135,22 @@ fn main() {
     // 평소 실행에는 환경변수가 없으므로 즉시 false로 복귀한다.
     // 응답에는 3초 체류가 포함된다 (헬퍼의 250ms 생존 확인용).
     let _ = qt6_updater::signal_update_readiness_if_requested();
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    normalize_default_mode(&mut cli);
+
+    if cli.stop {
+        let paths = config::runtime_paths();
+        if let Err(error) = std::fs::create_dir_all(&paths.appdata_dir).and_then(|_| {
+            std::fs::write(
+                paths.appdata_dir.join("watch-stop.request"),
+                b"stop-and-restore",
+            )
+        }) {
+            eprintln!("stop request failed: {error}");
+            exit_code_for(5);
+        }
+        return;
+    }
 
     if cli.self_check {
         run_self_check(&cli);
@@ -145,6 +180,16 @@ fn main() {
         }
     };
 
+    #[cfg(windows)]
+    {
+        // 콘솔 없는 GUI 실행(더블클릭·시작프로그램)은 출력할 곳이 없으므로
+        // 1회성 shadow로 플래시 종료하지 않고 트레이 상주 감시로 진입한다.
+        if should_enter_tray(ensure_console(), &cli) {
+            run_watch(&profile, &cli);
+            return;
+        }
+    }
+
     if cli.inspect {
         run_inspect(&profile, &cli);
         return;
@@ -164,7 +209,7 @@ fn main() {
         return;
     }
 
-    if cli.shadow {
+    if cli.shadow && !cli.watch && !cli.tray {
         run_shadow(&profile, &cli);
         return;
     }
@@ -180,7 +225,7 @@ fn main() {
         return;
     }
 
-    // 기본: shadow.
+    // 명시적 진단 옵션만 있는 경우의 관찰 폴백.
     run_shadow(&profile, &cli);
 }
 
@@ -193,6 +238,10 @@ fn run_self_check(cli: &Cli) {
     let targets = qt6_win32::find_pids_by_name("KakaoTalkUI.exe").len();
     #[cfg(not(windows))]
     let targets = 0usize;
+    #[cfg(windows)]
+    let reflow_bundled = qt6_app::reflow::bundled_helper_available();
+    #[cfg(not(windows))]
+    let reflow_bundled = false;
     let profile_status = load_profile(cli.profile.as_deref())
         .map(|p| format!("ok({})", p.profile_id))
         .unwrap_or_else(|e| e);
@@ -213,7 +262,8 @@ fn run_self_check(cli: &Cli) {
                 "app_version": config::VERSION,
                 "update_channel": update_channel,
                 "rea": "NOT_RUN",
-                "mode": "shadow-capable",
+                "mode": "layout-default",
+                "reflow_bundled": reflow_bundled,
             })
         );
     } else {
@@ -224,6 +274,7 @@ fn run_self_check(cli: &Cli) {
         println!("profile: {profile_status}");
         println!("update_channel: {update_channel}");
         println!("rea: NOT_RUN (runtime observation only)");
+        println!("default_mode: layout-reflow; bundled_runtime: {reflow_bundled}");
     }
 }
 
@@ -356,7 +407,18 @@ fn run_watch(profile: &LayoutProfile, cli: &Cli) {
                 exit_code_for(6);
             }
         };
-        let apply_mode = cli.apply;
+        let mut apply_mode = cli.apply;
+        // 트레이 모드: `--tray` 강제, 또는 콘솔 없는 실행(더블클릭·로그인).
+        let mut has_console = ensure_console();
+        if cli.tray && has_console {
+            // 상주 시작: 콘솔을 떼어 터미널 프롬프트에 복귀시킨다.
+            unsafe {
+                let _ = windows::Win32::System::Console::FreeConsole();
+            }
+            has_console = false;
+        }
+        let tray_mode = cli.tray || !has_console;
+        let _ = has_console;
         let mut pid = match discover_target_pid() {
             Some(p) => p,
             None => {
@@ -379,6 +441,9 @@ fn run_watch(profile: &LayoutProfile, cli: &Cli) {
         engine.profile_rule = Some(profile.rules.bottom_banner.clone());
         engine.profile_allows_mutation = profile.allow_mutation;
         let paths = config::runtime_paths();
+        let mut reflow = qt6_app::reflow::ReflowRuntime::default();
+        let watch_stop = paths.appdata_dir.join("watch-stop.request");
+        let _ = std::fs::remove_file(&watch_stop);
         engine.load_journal(&paths.journal_file);
         let mut start = qt6_win32::process_start_time(pid).unwrap_or(0);
 
@@ -398,14 +463,72 @@ fn run_watch(profile: &LayoutProfile, cli: &Cli) {
         let mut suspended = false;
         let mut suspend_streak = 0u32;
         let mut rounds: u64 = 0;
+        let mut last_status = String::from("감시 시작");
+        let mut last_tooltip = String::new();
+        let mut layout_error: Option<String> = None;
+
+        // 트레이 아이콘 등록 (실패하면 헤드리스로 계속).
+        let tray: Option<(
+            qt6_win32::TrayHandle,
+            crossbeam_channel::Receiver<qt6_win32::TrayCommand>,
+        )> = if tray_mode {
+            match qt6_win32::TrayHandle::install("카카오톡 Qt6 광고 차단기") {
+                Ok(pair) => Some(pair),
+                Err(e) => {
+                    eprintln!("warning: tray unavailable ({e}); running headless");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some((t, _)) = &tray {
+            t.notify(
+                "카카오톡 Qt6 광고 차단기",
+                if apply_mode {
+                    "백그라운드에서 광고를 감시·차단합니다"
+                } else {
+                    "백그라운드에서 관찰 중입니다 (변경 없음)"
+                },
+            );
+        }
 
         println!(
-            "watch: pid={pid} mode={} (Ctrl+C to stop and restore)",
-            if apply_mode { "apply" } else { "shadow" }
+            "watch: pid={pid} mode={} tray={} (Ctrl+C to stop and restore)",
+            if apply_mode { "apply" } else { "shadow" },
+            if tray_mode { "on" } else { "off" }
+        );
+        qt6_app::log::log_event(
+            &paths.log_file,
+            &format!(
+                "watch started target_pid={pid} mode={} tray={}",
+                if apply_mode { "apply" } else { "shadow" },
+                if tray_mode { "on" } else { "off" }
+            ),
         );
         loop {
-            if WATCH_STOP.load(std::sync::atomic::Ordering::SeqCst) {
+            if WATCH_STOP.load(std::sync::atomic::Ordering::SeqCst)
+                || std::fs::remove_file(&watch_stop).is_ok()
+            {
                 break;
+            }
+            // 트레이 메시지 펌프 + 메뉴 명령 처리 (등록 스레드와 동일).
+            let mut menu_apply = false;
+            let mut menu_restore = false;
+            if let Some((t, rx)) = &tray {
+                t.pump();
+                while let Ok(cmd) = rx.try_recv() {
+                    match cmd {
+                        qt6_win32::TrayCommand::ApplyOnce => menu_apply = true,
+                        qt6_win32::TrayCommand::RestoreNow => menu_restore = true,
+                        qt6_win32::TrayCommand::ShowStatus => {
+                            t.notify("카카오톡 Qt6 광고 차단기", &last_status);
+                        }
+                        qt6_win32::TrayCommand::Quit => {
+                            WATCH_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                }
             }
             // 이벤트 대기 (디바운스) — 타임아웃이면 주기 재평가로 폴백.
             let got_event = hook_events
@@ -452,7 +575,9 @@ fn run_watch(profile: &LayoutProfile, cli: &Cli) {
                             pid = p;
                         }
                         start = qt6_win32::process_start_time(pid).unwrap_or(0);
-                        suspended = false;
+                        let _ = reflow.stop();
+                        suspended = !verify_current_build(profile, pid);
+                        suspend_streak = 0;
                         last_drift_check = std::time::Instant::now();
                     }
                     None => {
@@ -469,6 +594,7 @@ fn run_watch(profile: &LayoutProfile, cli: &Cli) {
                 let (next_suspended, next_streak) =
                     next_suspend_state(suspended, suspend_streak, verified);
                 if next_suspended && !suspended {
+                    let _ = reflow.stop();
                     println!("watch: build drift detected — suspending mutations");
                 }
                 if !next_suspended && suspended {
@@ -477,9 +603,75 @@ fn run_watch(profile: &LayoutProfile, cli: &Cli) {
                 suspended = next_suspended;
                 suspend_streak = next_streak;
             }
+            // 트레이 메뉴: 수동 복원.
+            if menu_restore {
+                apply_mode = false;
+                layout_error = reflow.stop().err();
+                let mut backend = RealWin32::new();
+                let recs = engine.restore(&mut backend, pid, start);
+                let _ = engine.save_journal(&paths.journal_file);
+                let okc = recs
+                    .iter()
+                    .filter(|r| r.status == qt6_engine::RestoreStatus::Restored)
+                    .count();
+                last_status = layout_error
+                    .clone()
+                    .unwrap_or_else(|| format!("차단 중지 · 레이아웃 및 {okc}개 창 복원"));
+                if let Some((t, _)) = &tray {
+                    t.notify("카카오톡 Qt6 광고 차단기", &last_status);
+                }
+            }
+            // 트레이 메뉴: 1회 적용 (명시적 승인 — 검증·게이트는 그대로).
+            let mut do_apply = apply_mode && !suspended;
+            let mut menu_round = false;
+            if menu_apply {
+                if suspended {
+                    last_status = "검증 대기 중: 적용 보류".to_string();
+                    if let Some((t, _)) = &tray {
+                        t.notify("카카오톡 Qt6 광고 차단기", &last_status);
+                    }
+                } else if !verify_current_build(profile, pid) {
+                    last_status = "빌드 검증 실패: 적용 보류".to_string();
+                    if let Some((t, _)) = &tray {
+                        t.notify("카카오톡 Qt6 광고 차단기", &last_status);
+                    }
+                    suspended = true;
+                    suspend_streak = 0;
+                } else {
+                    apply_mode = true;
+                    layout_error = None;
+                    do_apply = true;
+                    menu_round = true;
+                }
+            }
             rounds += 1;
             last_full = std::time::Instant::now();
-            if apply_mode && !suspended {
+            if do_apply && !cli.no_reflow {
+                let conflicts = qt6_win32::find_conflicting_mutators(std::process::id());
+                let result = if conflicts.is_empty() {
+                    reflow.ensure_running(pid, start, &paths.appdata_dir)
+                } else {
+                    Err("다른 광고 차단기가 실행 중이므로 레이아웃 변경 중지".to_string())
+                };
+                match result {
+                    Ok(()) => last_status = "하단 광고 영역 제거 · 채팅 목록 확장 중".to_string(),
+                    Err(error) => {
+                        let _ = reflow.stop();
+                        apply_mode = false;
+                        last_status = format!("레이아웃 정리 중단: {error}");
+                        layout_error = Some(last_status.clone());
+                        qt6_app::log::log_event(&paths.log_file, &last_status);
+                        if let Some((t, _)) = &tray {
+                            t.notify("레이아웃 정리 실패", &last_status);
+                        }
+                    }
+                }
+                if menu_round {
+                    if let Some((t, _)) = &tray {
+                        t.notify("카카오톡 Qt6 광고 차단기", &last_status);
+                    }
+                }
+            } else if do_apply {
                 let now_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
@@ -503,6 +695,13 @@ fn run_watch(profile: &LayoutProfile, cli: &Cli) {
                         outcome.hidden, outcome.denied
                     );
                 }
+                last_status = format!("차단 중 · 이번 라운드 숨김 {}건", outcome.hidden.len());
+                if menu_round && tray.is_some() {
+                    // 메뉴에서 시작한 라운드: 결과를 풍선으로 피드백한다.
+                    if let Some((t, _)) = &tray {
+                        t.notify("카카오톡 Qt6 광고 차단기", &last_status);
+                    }
+                }
             } else {
                 let backend = RealWin32::new();
                 let rows = engine.shadow(&backend, pid, !suspended);
@@ -510,11 +709,22 @@ fn run_watch(profile: &LayoutProfile, cli: &Cli) {
                 if confirmed > 0 || rounds.is_multiple_of(12) {
                     println!("watch round {rounds}: confirmed_ads={confirmed} mutations=0");
                 }
+                last_status = layout_error
+                    .clone()
+                    .unwrap_or_else(|| format!("관찰 중 · 광고 {confirmed}건 · 변경 0건"));
+            }
+            if let Some((t, _)) = &tray {
+                let tip = format!("카카오톡 Qt6 광고 차단기\n{last_status}");
+                if tip != last_tooltip {
+                    last_tooltip = tip.clone();
+                    t.set_tooltip(&tip);
+                }
             }
             let _ = got_event;
         }
 
         let _ = stop_tx.try_send(());
+        let layout_restore_failed = reflow.stop().is_err();
         // 종료 시 복원 (R07: 소유분만). 죽은 소유자 항목은 먼저 정리한다.
         let mut backend = RealWin32::new();
         let mut records = match qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE) {
@@ -527,11 +737,25 @@ fn run_watch(profile: &LayoutProfile, cli: &Cli) {
             .iter()
             .filter(|r| r.status == qt6_engine::RestoreStatus::Failed)
             .count();
+        if let Some((t, _)) = &tray {
+            let okc = records
+                .iter()
+                .filter(|r| r.status == qt6_engine::RestoreStatus::Restored)
+                .count();
+            t.notify(
+                "카카오톡 Qt6 광고 차단기",
+                &format!("종료합니다: {okc}개 창 복원"),
+            );
+        }
         println!(
             "watch: stopped after {rounds} rounds; restored {} window(s)",
             records.len()
         );
-        std::process::exit(if failed > 0 { 5 } else { 0 });
+        std::process::exit(if failed > 0 || layout_restore_failed {
+            5
+        } else {
+            0
+        });
     }
 }
 
@@ -553,6 +777,79 @@ fn next_suspend_state(suspended: bool, streak: u32, verified: bool) -> (bool, u3
     } else {
         (true, streak)
     }
+}
+
+/// 사용 가능한 콘솔을 확보한다. GUI 서브시스템 릴리스 바이너리도
+/// 터미널에서 실행하면 부모 콘솔에 붙어 기존처럼 입출력한다.
+/// 반환값: 출력 가능한 콘솔이 있으면 true.
+#[cfg(windows)]
+fn ensure_console() -> bool {
+    unsafe {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::Console::{
+            AttachConsole, GetConsoleWindow, ATTACH_PARENT_PROCESS,
+        };
+        if GetConsoleWindow() == HWND::default() {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+        GetConsoleWindow() != HWND::default()
+    }
+}
+
+/// 모드 플래그가 하나도 없는 순수 기본 호출인지.
+fn is_bare_default(cli: &Cli) -> bool {
+    !(cli.self_check
+        || cli.register_startup
+        || cli.unregister_startup
+        || cli.startup_status
+        || cli.check_update
+        || cli.update
+        || cli.inspect
+        || cli.dump_tree
+        || cli.restore_and_exit
+        || cli.off
+        || cli.shadow
+        || cli.watch
+        || cli.apply
+        || cli.tray)
+        && !cli.stop
+}
+
+fn normalize_default_mode(cli: &mut Cli) {
+    if has_diagnostic_or_control_mode(cli) {
+        return;
+    }
+    if is_bare_default(cli) {
+        cli.watch = true;
+        cli.apply = true;
+    }
+    if (cli.watch || cli.tray) && !cli.shadow {
+        cli.apply = true;
+    }
+}
+
+fn has_diagnostic_or_control_mode(cli: &Cli) -> bool {
+    cli.self_check
+        || cli.inspect
+        || cli.dump_tree
+        || cli.off
+        || cli.restore_and_exit
+        || cli.stop
+        || cli.check_update
+        || cli.update
+        || cli.register_startup
+        || cli.unregister_startup
+        || cli.startup_status
+}
+
+/// 트레이 상주 감시 진입 여부.
+///
+/// - `--tray`: 항상 상주 (콘솔이 있어도 떼고 상주한다).
+/// - 콘솔 없음 + 모드 미지정(더블클릭·시작프로그램): 상주.
+///   출력할 곳이 없으므로 1회성 shadow로 플래시 종료하지 않는다.
+/// - 그 외: 기존 동작 유지 (콘솔 one-shot 진단·적용, 콘솔 watch 등).
+fn should_enter_tray(has_console: bool, cli: &Cli) -> bool {
+    !has_diagnostic_or_control_mode(cli) && (cli.tray || (!has_console && is_bare_default(cli)))
 }
 
 fn discover_target_pid() -> Option<u32> {
@@ -665,14 +962,21 @@ fn run_startup(cli: &Cli) {
         if cli.register_startup {
             let exe = std::env::current_exe()
                 .unwrap_or_else(|_| PathBuf::from("kakaotalk-qt6-adblocker.exe"));
-            // 자동 시작은 관찰 전용 --watch (섀도우). 자동 --apply는 등록하지 않는다.
-            let command = format!("\"{}\" --watch", exe.display());
+            // 기본 트레이 실행은 광고 영역 정리. --shadow 등록은 관찰만 한다.
+            let command = format!(
+                "\"{}\" --tray{}",
+                exe.display(),
+                if cli.shadow { " --shadow" } else { "" }
+            );
             if qt6_win32::set_run_command(&command) && qt6_win32::ensure_startup_approved_enabled()
             {
                 let mut s = AppSettings::load(&paths.settings_file);
                 s.watch_on_startup = true;
                 let _ = s.save(&paths.settings_file);
-                qt6_app::log::log_event(&paths.log_file, "startup registered (watch/shadow)");
+                qt6_app::log::log_event(
+                    &paths.log_file,
+                    "startup registered (tray; selected mode)",
+                );
                 println!("startup: registered: {command}");
             } else {
                 eprintln!("error: failed to write startup entry");
@@ -1007,7 +1311,69 @@ fn run_restore(profile: &LayoutProfile, cli: &Cli, exit_after: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::next_suspend_state;
+    use super::{is_bare_default, next_suspend_state, normalize_default_mode, should_enter_tray};
+    use clap::Parser as _;
+
+    fn cli_of(args: &[&str]) -> super::Cli {
+        let mut full = vec!["prog"];
+        full.extend_from_slice(args);
+        super::Cli::try_parse_from(full).unwrap()
+    }
+
+    #[test]
+    fn tray_routing_defaults() {
+        let bare = cli_of(&[]);
+        assert!(is_bare_default(&bare));
+        // 더블클릭·시작프로그램(무콘솔) → 상주.
+        assert!(should_enter_tray(false, &bare));
+        // 터미널 기본 호출 → 기존 1회성 shadow 유지.
+        assert!(!should_enter_tray(true, &bare));
+        // --tray는 콘솔 유무와 무관하게 상주.
+        let tray = cli_of(&["--tray"]);
+        assert!(!is_bare_default(&tray));
+        assert!(should_enter_tray(true, &tray));
+        assert!(should_enter_tray(false, &tray));
+        // 명시적 콘솔 watch는 상주로 가로채지 않는다.
+        let watch = cli_of(&["--watch"]);
+        assert!(!is_bare_default(&watch));
+        assert!(!should_enter_tray(true, &watch));
+        // 명시적 one-shot은 무콘솔에서도 유지된다.
+        let apply = cli_of(&["--apply"]);
+        assert!(!should_enter_tray(false, &apply));
+        let shadow = cli_of(&["--shadow"]);
+        assert!(!should_enter_tray(false, &shadow));
+    }
+
+    #[test]
+    fn default_launch_applies_layout_but_diagnostics_stay_read_only() {
+        for args in [&[][..], &["--tray"][..], &["--watch"][..]] {
+            let mut cli = cli_of(args);
+            normalize_default_mode(&mut cli);
+            assert!(cli.apply);
+            assert!(cli.watch || cli.tray);
+            assert!(!cli.no_reflow);
+        }
+        for args in [
+            &["--shadow"][..],
+            &["--tray", "--shadow"][..],
+            &["--watch", "--shadow"][..],
+            &["--inspect"][..],
+            &["--dump-tree"][..],
+            &["--self-check"][..],
+            &["--stop"][..],
+            &["--inspect", "--tray"][..],
+            &["--dump-tree", "--watch"][..],
+            &["--self-check", "--tray"][..],
+        ] {
+            let mut cli = cli_of(args);
+            normalize_default_mode(&mut cli);
+            assert!(!cli.apply, "{args:?} must not start mutations");
+        }
+        assert!(super::Cli::try_parse_from(["prog", "--apply", "--shadow"]).is_err());
+        let mut legacy = cli_of(&["--no-reflow"]);
+        normalize_default_mode(&mut legacy);
+        assert!(legacy.watch && legacy.apply && legacy.no_reflow);
+    }
 
     #[test]
     fn suspend_latches_on_failure_and_releases_after_three_passes() {

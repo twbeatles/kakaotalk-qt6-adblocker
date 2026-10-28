@@ -16,3 +16,4 @@ evidence/private/
 .idea/
 .vscode/
 *.tmp
+*codegraph/
