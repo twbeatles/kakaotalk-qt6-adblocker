@@ -95,6 +95,21 @@
 - 자동 `--apply` (시작프로그램·업데이트 후 자동 은닉)는 의도적으로 미지원:
   은닉은 항상 명시적 실행에서만.
 
+### 3.4 릴리스 키 세리머니 및 v0.1.0 게시 (2026-10-28)
+
+- ed25519 서명키를 새로 생성했다. 비밀키는 리포지토리 밖에 보관한다
+  (`%USERPROFILE%\.qt6adb\update_signing.key`, 백업 필수).
+  공개키(base64)는 `crates/qt6-app/src/config.rs`의
+  `UPDATE_PUBLIC_KEY_B64`에 임베드되어 초기 커밋에 포함됐다.
+- `cargo build --release` 산출물 2종 + 서명 `update.json`을
+  GitHub 릴리스 `v0.1.0`에 게시했다
+  (에셋: `kakaotalk-qt6-adblocker.exe`, `qt6-updater.exe`, `update.json`).
+- 서명 검증 실측: 릴리스 바이너리 `--check-update` →
+  "already on the latest version (0.1.0)" (서명 유효 + 버전 동일).
+  위조 서명 거부는 단위 테스트(`verifies_signed_manifest_and_rejects_forgery`)로 커버.
+- 이후 릴리스 절차: 버전 상향 → 릴리스 빌드 → `update.json` 페이로드 작성
+  (canonical JSON) → 비밀키로 서명 → `gh release create vX.Y.Z`에 3종 에셋 첨부.
+
 ### 3.5 의도적 비이식 항목 (초기 계획 유지)
 
 - `kakao-app/src/engine/*` (구형 EVA/`OnlineMainView` 리사이즈 엔진):
