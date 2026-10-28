@@ -282,19 +282,16 @@ fn verifier_accepts_profile_binary_rejects_drift() {
         process_start: 999,
     };
     let sha = "3D9DC1F71D93920E872FBE4F4A0DB0028A9C8FF489C06F1F0EB837A83BB317C9";
-    let tp = "78957C119943F858427D3819A212A73CCA068923";
-    let ok = v.verify(&info, sha, Some(tp), Some("26.9.2.447"));
+    let ok = v.verify(&info, sha, true, Some("26.9.2.447"));
     assert!(ok.is_ok());
     // 해시 불일치 → Unverified.
     assert!(v
-        .verify(&info, &"0".repeat(64), Some(tp), Some("26.9.2.447"))
+        .verify(&info, &"0".repeat(64), true, Some("26.9.2.447"))
         .is_err());
-    // 서명 지문 불일치 → Unverified.
-    assert!(v
-        .verify(&info, sha, Some("00"), Some("26.9.2.447"))
-        .is_err());
+    // 서명 무효 → Unverified (자기비교 지문 대조 대신 실제 유효성 입력).
+    assert!(v.verify(&info, sha, false, Some("26.9.2.447")).is_err());
     // 버전 드리프트 → Unverified.
-    assert!(v.verify(&info, sha, Some(tp), Some("99.0.0.0")).is_err());
+    assert!(v.verify(&info, sha, true, Some("99.0.0.0")).is_err());
 }
 
 #[test]
@@ -302,4 +299,50 @@ fn profile_parses_and_rejects_bad_schema() {
     assert!(LayoutProfile::parse_json(PROFILE_JSON).is_ok());
     let bad = PROFILE_JSON.replace("\"schema_version\": 1", "\"schema_version\": 2");
     assert!(LayoutProfile::parse_json(&bad).is_err());
+}
+
+#[test]
+fn prune_dead_entries_keeps_live_and_current() {
+    use qt6_engine::RestoreJournal;
+    let mut j = RestoreJournal::new();
+    j.record_hide(11, 100, 111, "Qt6103QWindowIcon", true, 1); // 사망
+    j.record_hide(22, 200, 222, "Qt6103QWindowIcon", true, 2); // 살아있는 타 프로세스
+    j.record_hide(33, 300, 333, "Qt6103QWindowIcon", true, 3); // 현재 타깃
+    let live: std::collections::HashSet<i64> = [200].into_iter().collect();
+    let pruned = j.prune_dead_entries(300, &live);
+    assert_eq!(pruned.len(), 1);
+    assert_eq!(pruned[0].hwnd, 11);
+    assert_eq!(pruned[0].status, RestoreStatus::AlreadyGone);
+    assert_eq!(j.pending().len(), 2);
+    // 멱등: 재실행해도 추가 정리 없음.
+    assert!(j.prune_dead_entries(300, &live).is_empty());
+    // 타깃 미실행(0, 0)이면 전부 정리된다 (소유자와 함께 창도 사망).
+    let all = j.prune_dead_entries(0, &std::collections::HashSet::new());
+    assert_eq!(all.len(), 2);
+    assert!(j.pending().is_empty());
+}
+
+#[test]
+fn concurrent_saves_never_corrupt_journal() {
+    use qt6_engine::RestoreJournal;
+    let dir = std::env::temp_dir().join(format!("qt6adb-journal-race-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("j.json");
+    std::thread::scope(|s| {
+        for t in 0..8 {
+            let path = path.clone();
+            s.spawn(move || {
+                for i in 0..25 {
+                    let mut j = RestoreJournal::new();
+                    j.record_hide(1000 + t * 100 + i, 1, 2, "C", true, i as u64);
+                    let _ = j.save(&path);
+                }
+            });
+        }
+    });
+    // 최종 파일은 항상 유효한 저널이어야 한다 (찢김 없음).
+    let (loaded, ok) = RestoreJournal::load(&path);
+    assert!(ok, "concurrent saves must leave a parseable journal");
+    assert_eq!(loaded.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
 }

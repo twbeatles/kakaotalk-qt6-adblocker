@@ -10,6 +10,8 @@ pub mod process;
 #[cfg(windows)]
 pub mod real;
 #[cfg(windows)]
+pub mod signature;
+#[cfg(windows)]
 pub mod single_instance;
 pub mod snapshot;
 #[cfg(windows)]
@@ -27,6 +29,8 @@ pub use process::{
 };
 #[cfg(windows)]
 pub use real::{find_pids_by_name, RealWin32};
+#[cfg(windows)]
+pub use signature::embedded_signature_is_valid;
 #[cfg(windows)]
 pub use single_instance::{AlreadyRunning, ConfigMutex, InstanceMutex};
 pub use snapshot::{

@@ -6,6 +6,17 @@
 
 use qt6_win32::{Win32Backend, Win32Error};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 고유 임시명: 고정 `tmp`에 두 프로세스/스레드가 동시 기록하면 찢긴
+/// 내용이 rename되어 저널 전체가 손상본으로 격리된다. pid+일련번호로
+/// 겹치지 않게 한다 (크래시 잔재 1개는 다음 저장에 영향 없음).
+fn unique_tmp(path: &std::path::Path) -> std::path::PathBuf {
+    let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+    path.with_extension(format!("tmp-{}-{seq}", std::process::id()))
+}
 
 /// 저널 항목.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,7 +145,7 @@ impl RestoreJournal {
         };
         let text = serde_json::to_string_pretty(&file)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
-        let tmp = path.with_extension("tmp");
+        let tmp = unique_tmp(path);
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, path)?;
         Ok(())
@@ -180,6 +191,35 @@ impl RestoreJournal {
             restored: false,
         });
         true
+    }
+
+    /// 죽은 소유자의 항목을 정리한다.
+    ///
+    /// 현재 타깃도 살아있는 집합(`live_pids`)에도 없는 pid의 미복원 항목은
+    /// 영원히 복원 불가하므로 (동일 pid 재사용 시에도 시작시각 펜스에 걸림),
+    /// `AlreadyGone`으로 종료하고 보고한다. 소유 프로세스와 함께 창도
+    /// 사라졌으므로 `AlreadyGone`이 정확하다.
+    ///
+    /// `live_pids` 열거 자체가 실패한 경우 호출자가 빈 결과가 아닌
+    /// `None`으로 구분해 이 함수를 호출하지 않아야 한다 (오판 정리 방지).
+    pub fn prune_dead_entries(
+        &mut self,
+        current_pid: u32,
+        live_pids: &std::collections::HashSet<i64>,
+    ) -> Vec<RestoreRecord> {
+        let mut out = Vec::new();
+        for entry in self.entries.iter_mut().filter(|e| !e.restored) {
+            if entry.pid == current_pid || live_pids.contains(&(entry.pid as i64)) {
+                continue;
+            }
+            entry.restored = true;
+            out.push(RestoreRecord {
+                hwnd: entry.hwnd,
+                status: RestoreStatus::AlreadyGone,
+                detail: "owner process exited; stale entry pruned".to_string(),
+            });
+        }
+        out
     }
 
     /// 저널에 기록된 창만 복원한다. 소유권 재확인 실패 시 `NotOwned`.

@@ -121,3 +121,22 @@
   이식하지 않고 빈 키 fail-closed 로 대체 (릴리스 절차는 `README.md` 참조).
 - PyInstaller 잔재(`_MEIPASS` 등) 살균 로직은 유지: 헬퍼가 동결(frozen)
   자식으로 오인되는 것을 막는 방어이므로 그대로 둠.
+
+### 3.6 v0.1.1 릴리스 — 감사 지적 7건 수정 (2026-10-28)
+
+- `PROJECT_AUDIT.md` 감사에서 확정된 7건(`[ISSUE-001]`~`[ISSUE-007]`)을 모두
+  수정하고 회귀 테스트를 추가했다 (테스트 61 → 72종, 전수 통과).
+- `[ISSUE-001]` 치명: 앱 진입점에서 헬퍼 준비 handshake(`QT6ADB_UPDATE_READY_FILE`)
+  응답 — v0.1.1부터 `--update`가 실제 정착한다. v0.1.0 설치본은 준비 신호가
+  없어 자동 업데이트 불가 → 한 번 수동 교체 필요 (README 한계 항목 고지).
+- `[ISSUE-003]` 서명 검증을 실제화: `WinVerifyTrust` 기반
+  `embedded_signature_is_valid` + SHA-256 핀 조합. 지문 자기비교 폐기,
+  `--inspect`가 서명·해시 상태를 실제 출력.
+- `[ISSUE-007]` 매니페스트 `expires_at` 엄격 UTC 파싱 + 파싱 불가 시 거부.
+  v0.1.1 `update.json`부터 `expires_at`을 포함한다.
+- `[ISSUE-002]` 복원 경로 단일 인스턴스 직렬화 + 저널·설정 tmp 고유명.
+- `[ISSUE-004]` 죽은 소유자 저널 항목 자동 정리, `[ISSUE-005]` 타깃 재시작 시
+  후크 재설치, `[ISSUE-006]` 드리프트 중단 연속-성공 해제.
+- 릴리스 절차는 §3.4와 동일: 버전 상향 → 릴리스 빌드 → 페이로드 작성 →
+  비밀키 서명 → 3종 에셋 게시. 커밋된 `update.json` 무결성은 단위 테스트
+  (`committed_update_json_verifies_against_embedded_key`)로 고정.

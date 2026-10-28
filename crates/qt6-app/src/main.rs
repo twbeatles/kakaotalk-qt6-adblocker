@@ -104,6 +104,10 @@ fn load_profile(path: &PathBuf) -> Result<LayoutProfile, String> {
 }
 
 fn main() {
+    // 셀프 업데이트 교체 직후 헬퍼의 준비 handshake에 응답한다.
+    // 평소 실행에는 환경변수가 없으므로 즉시 false로 복귀한다.
+    // 응답에는 3초 체류가 포함된다 (헬퍼의 250ms 생존 확인용).
+    let _ = qt6_updater::signal_update_readiness_if_requested();
     let cli = Cli::parse();
 
     if cli.self_check {
@@ -145,6 +149,10 @@ fn main() {
     }
 
     if cli.restore_and_exit || cli.off {
+        // 저널 읽기·쓰기 직렬화: 상주 --watch·--apply와 동시에 실행되면
+        // 저널이 last-writer-wins로 유실되므로 단일 인스턴스로 막는다.
+        // --watch 실행 중이면 먼저 종료해야 한다 (종료 시 자체 복원 수행).
+        guard_single_instance();
         run_restore(&profile, &cli, cli.restore_and_exit);
         return;
     }
@@ -369,8 +377,8 @@ fn run_watch(profile: &LayoutProfile, cli: &Cli) {
 
         // 후크 전용 스레드 (COM MTA + 메시지 펌프). 설치 실패 시
         // 주기 재평가 폴백으로 동작한다.
-        let (stop_tx, stop_rx) = bounded::<()>(1);
-        let hook_events = qt6_win32::spawn_hook_thread(pid, 256, stop_rx);
+        let (mut stop_tx, stop_rx) = bounded::<()>(1);
+        let mut hook_events = qt6_win32::spawn_hook_thread(pid, 256, stop_rx);
         if hook_events.is_none() {
             eprintln!("warning: WinEventHook unavailable; falling back to periodic polling");
         }
@@ -381,6 +389,7 @@ fn run_watch(profile: &LayoutProfile, cli: &Cli) {
             .unwrap_or_else(std::time::Instant::now);
         let mut last_drift_check = std::time::Instant::now();
         let mut suspended = false;
+        let mut suspend_streak = 0u32;
         let mut rounds: u64 = 0;
 
         println!(
@@ -420,10 +429,21 @@ fn run_watch(profile: &LayoutProfile, cli: &Cli) {
             if cur_start == 0 || (start != 0 && cur_start != start) {
                 match discover_target_pid() {
                     Some(p) => {
-                        println!(
-                            "watch: target restarted (old pid={pid} new pid={p}); re-identifying"
-                        );
-                        pid = p;
+                        if p != pid {
+                            println!(
+                                "watch: target restarted (old pid={pid} new pid={p}); re-identifying"
+                            );
+                            // 구 후크는 죽은 pid에 묶여 있으므로 스레드를 멈추고
+                            // 새 pid에 다시 건다. 실패하면 주기 재평가 폴백.
+                            let _ = stop_tx.try_send(());
+                            let (new_stop_tx, new_stop_rx) = bounded::<()>(1);
+                            stop_tx = new_stop_tx;
+                            hook_events = qt6_win32::spawn_hook_thread(p, 256, new_stop_rx);
+                            if hook_events.is_none() {
+                                println!("warning: WinEventHook unavailable; falling back to periodic polling");
+                            }
+                            pid = p;
+                        }
                         start = qt6_win32::process_start_time(pid).unwrap_or(0);
                         suspended = false;
                         last_drift_check = std::time::Instant::now();
@@ -435,14 +455,20 @@ fn run_watch(profile: &LayoutProfile, cli: &Cli) {
                 }
             }
             // I10: 주기적 드리프트 검사. 불일치 시 observe-only로 고정.
+            // 일시적 실패는 연속 3회 성공 시 해제한다 (영구 고착 방지).
             if last_drift_check.elapsed().as_secs() >= 30 {
                 last_drift_check = std::time::Instant::now();
-                if !verify_current_build(profile, pid) {
-                    if !suspended {
-                        println!("watch: build drift detected — suspending mutations");
-                    }
-                    suspended = true;
+                let verified = verify_current_build(profile, pid);
+                let (next_suspended, next_streak) =
+                    next_suspend_state(suspended, suspend_streak, verified);
+                if next_suspended && !suspended {
+                    println!("watch: build drift detected — suspending mutations");
                 }
+                if !next_suspended && suspended {
+                    println!("watch: build re-verified (3 consecutive passes) — resuming");
+                }
+                suspended = next_suspended;
+                suspend_streak = next_streak;
             }
             rounds += 1;
             last_full = std::time::Instant::now();
@@ -482,9 +508,13 @@ fn run_watch(profile: &LayoutProfile, cli: &Cli) {
         }
 
         let _ = stop_tx.try_send(());
-        // 종료 시 복원 (R07: 소유분만).
+        // 종료 시 복원 (R07: 소유분만). 죽은 소유자 항목은 먼저 정리한다.
         let mut backend = RealWin32::new();
-        let records = engine.restore(&mut backend, pid, start);
+        let mut records = match qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE) {
+            Some(live) => engine.journal.prune_dead_entries(pid, &live),
+            None => Vec::new(),
+        };
+        records.extend(engine.restore(&mut backend, pid, start));
         let _ = engine.save_journal(&paths.journal_file);
         let failed = records
             .iter()
@@ -495,6 +525,26 @@ fn run_watch(profile: &LayoutProfile, cli: &Cli) {
             records.len()
         );
         std::process::exit(if failed > 0 { 5 } else { 0 });
+    }
+}
+
+/// 드리프트 중단 상태 전이 (테스트 가능 순수 함수).
+///
+/// 검증 실패 1회로 즉시 중단하고, 중단 중 연속 3회 성공해야 해제한다.
+/// 일시적 읽기 실패(카카오톡 자체 업데이트 순간 등)가 세션 내내 달라붙지
+/// 않으면서, 실제 드리프트에서는 보수적으로 유지된다.
+fn next_suspend_state(suspended: bool, streak: u32, verified: bool) -> (bool, u32) {
+    if !verified {
+        return (true, 0);
+    }
+    if !suspended {
+        return (false, 0);
+    }
+    let streak = streak.saturating_add(1);
+    if streak >= 3 {
+        (false, 0)
+    } else {
+        (true, streak)
     }
 }
 
@@ -511,8 +561,41 @@ fn discover_target_pid() -> Option<u32> {
     }
 }
 
+/// 실행 중 타깃의 빌드 검증 상세 (서명·해시 상태).
+/// 전체 경로는 출력하지 않는다 (사용자명 등 PII 차단): 파일명과
+/// 불리언 판정만 보고한다.
+#[cfg(windows)]
+fn inspect_build(profile: &LayoutProfile, pid: u32) -> serde_json::Value {
+    use qt6_engine::verifier::sha256_file_hex;
+    let exe_path = qt6_win32::image_path_of_pid(pid).unwrap_or_default();
+    let file_name = exe_path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let sha = if exe_path.is_empty() {
+        String::new()
+    } else {
+        sha256_file_hex(&exe_path).unwrap_or_default()
+    };
+    let signature_valid = !exe_path.is_empty() && qt6_win32::embedded_signature_is_valid(&exe_path);
+    serde_json::json!({
+        "exe_file_name": file_name,
+        "hash_match": !sha.is_empty() && profile.matches_hash(&sha),
+        "signature_valid": signature_valid,
+        "verified": !sha.is_empty()
+            && profile.matches_hash(&sha)
+            && signature_valid
+            && profile.matches_executable(&file_name),
+    })
+}
+
 fn run_inspect(profile: &LayoutProfile, cli: &Cli) {
     let pid = discover_target_pid();
+    #[cfg(windows)]
+    let verification = pid.map(|p| inspect_build(profile, p));
+    #[cfg(not(windows))]
+    let verification: Option<serde_json::Value> = None;
     if cli.json {
         println!(
             "{}",
@@ -523,6 +606,7 @@ fn run_inspect(profile: &LayoutProfile, cli: &Cli) {
                 "expected_version": profile.binary.product_version,
                 "expected_sha256": profile.binary.sha256,
                 "target_pid": pid,
+                "verification": verification,
                 "note": "no PII collected",
             })
         );
@@ -534,7 +618,16 @@ fn run_inspect(profile: &LayoutProfile, cli: &Cli) {
         profile.binary.executable_name, profile.binary.product_version
     );
     match pid {
-        Some(p) => println!("target_pid: {p}"),
+        Some(p) => {
+            println!("target_pid: {p}");
+            match &verification {
+                Some(v) => println!(
+                    "build: exe={} hash_match={} signature_valid={} verified={}",
+                    v["exe_file_name"], v["hash_match"], v["signature_valid"], v["verified"]
+                ),
+                None => println!("build: unavailable on this platform"),
+            }
+        }
         None => println!("target_pid: NOT_FOUND (KakaoTalkUI.exe not running?)"),
     }
 }
@@ -724,6 +817,8 @@ fn verify_current_build(profile: &LayoutProfile, pid: u32) -> bool {
         _ => return false,
     };
     let sha = sha256_file_hex(&exe_path).unwrap_or_default();
+    // Authenticode 내장 서명의 OS 신뢰 체인 검증 (지문 대조 아님).
+    let signature_valid = qt6_win32::embedded_signature_is_valid(&exe_path);
     let verifier = TargetVerifier::new(profile.clone());
     verifier
         .verify(
@@ -733,8 +828,8 @@ fn verify_current_build(profile: &LayoutProfile, pid: u32) -> bool {
                 process_start: start,
             },
             &sha,
-            Some(&profile.binary.signer_thumbprint),
-            None, // 버전 검사는 별도 경로(선택): 해시 일치면 통과
+            signature_valid,
+            None, // 버전 검사는 생략: 해시 핀이 동일 바이너리를 고정한다
         )
         .is_ok()
 }
@@ -857,7 +952,13 @@ fn run_restore(profile: &LayoutProfile, cli: &Cli, exit_after: bool) {
             Some(pid) => (pid, qt6_win32::process_start_time(pid).unwrap_or(0)),
             None => (0, 0),
         };
-        let records = engine.restore(&mut backend, current_pid, current_start);
+        // 죽은 소유자 항목 정리: 영원히 복원 불가하므로 복원 시도 전에
+        // AlreadyGone으로 종료한다. 열거 실패(None)면 오판 방지로 건너뛴다.
+        let mut records = match qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE) {
+            Some(live) => engine.journal.prune_dead_entries(current_pid, &live),
+            None => Vec::new(),
+        };
+        records.extend(engine.restore(&mut backend, current_pid, current_start));
         let save_err = engine
             .save_journal(&paths.journal_file)
             .err()
@@ -894,5 +995,27 @@ fn run_restore(profile: &LayoutProfile, cli: &Cli, exit_after: bool) {
         } else if failed > 0 {
             exit_code_for(5);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_suspend_state;
+
+    #[test]
+    fn suspend_latches_on_failure_and_releases_after_three_passes() {
+        // 정상이면 중단 없음.
+        assert_eq!(next_suspend_state(false, 0, true), (false, 0));
+        // 실패 1회로 즉시 중단.
+        assert_eq!(next_suspend_state(false, 0, false), (true, 0));
+        // 중단 중 실패하면 streak 리셋.
+        assert_eq!(next_suspend_state(true, 2, false), (true, 0));
+        // 중단 중 성공이 쌓인다.
+        assert_eq!(next_suspend_state(true, 0, true), (true, 1));
+        assert_eq!(next_suspend_state(true, 1, true), (true, 2));
+        // 연속 3회 성공에 해제.
+        assert_eq!(next_suspend_state(true, 2, true), (false, 0));
+        // saturating: 큰 streak도 해제된다.
+        assert_eq!(next_suspend_state(true, u32::MAX, true), (false, 0));
     }
 }

@@ -31,6 +31,9 @@ pub struct BinaryIdentity {
     pub executable_name: String,
     pub product_version: String,
     pub sha256: String,
+    /// 예약·문서용 서명자 지문. 판정에는 사용하지 않는다 — 서명 신뢰는
+    /// OS 신뢰 체인 유효성(`embedded_signature_is_valid`)으로 확인한다.
+    /// 스키마 호환을 위해 필드는 유지한다.
     pub signer_thumbprint: String,
 }
 

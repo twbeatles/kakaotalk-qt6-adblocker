@@ -298,6 +298,39 @@ pub fn update_executable_with(
     Ok(())
 }
 
+/// 새 버전 앱이 기동 직후 기록해야 하는 준비 체류 시간.
+/// 헬퍼는 준비 파일 확인 후 250ms 동안 생존을 요구하므로, 여유 있게 둔다.
+pub const READINESS_DWELL: Duration = Duration::from_secs(3);
+
+/// 헬퍼가 건넨 준비 handshake에 응답한다.
+///
+/// `QT6ADB_UPDATE_READY_FILE` 환경변수가 있으면 자신의 pid를 파일에 기록하고
+/// `true`를 돌려준다. 헬퍼(`launch_verified`)는 파일 확인 후 250ms 생존을
+/// 요구하므로, 응답 후에는 잠시 체류한다 — 기본 1회성 shadow처럼 바로
+/// 종료하면 "app exited before readiness"로 롤백된다.
+/// 응답 후 환경변수는 지워서 자식 프로세스로 새지 않게 한다.
+///
+/// 앱 진입점(`main` 맨 앞)에서 호출해야 한다. 업데이트 교체 직후가 아니라면
+/// 환경변수가 없으므로 즉시 `false`로 복귀하며 평소 실행에는 영향이 없다.
+pub fn signal_update_readiness_if_requested() -> bool {
+    signal_update_readiness_with_dwell(READINESS_DWELL)
+}
+
+fn signal_update_readiness_with_dwell(dwell: Duration) -> bool {
+    let Ok(path) = std::env::var(READY_FILE_ENV) else {
+        return false;
+    };
+    if path.is_empty() {
+        return false;
+    }
+    if std::fs::write(&path, std::process::id().to_string()).is_err() {
+        return false;
+    }
+    std::env::remove_var(READY_FILE_ENV);
+    std::thread::sleep(dwell);
+    true
+}
+
 /// 헬퍼가 소유한 디렉토리에서 준비 handshake를 확인한다.
 /// 다른 프로세스의 준비 파일이 이번 실행을 승인할 수 없다.
 fn launch_verified(cmd: &mut Command, timeout: Option<Duration>) -> Result<(), String> {
@@ -349,4 +382,58 @@ fn launch_verified(cmd: &mut Command, timeout: Option<Duration>) -> Result<(), S
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_dir(&dir);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readiness_signal_contract() {
+        // 환경변수가 없으면 즉시 false (평소 실행 무영향).
+        std::env::remove_var(READY_FILE_ENV);
+        assert!(!signal_update_readiness_with_dwell(Duration::ZERO));
+        // 환경변수가 있으면 자기 pid 기록 + 변수 제거.
+        let dir = std::env::temp_dir().join(format!("qt6adb-ready-ut-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("ready");
+        let _ = std::fs::remove_file(&path);
+        std::env::set_var(READY_FILE_ENV, &path);
+        assert!(signal_update_readiness_with_dwell(Duration::ZERO));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            std::process::id().to_string()
+        );
+        assert!(std::env::var(READY_FILE_ENV).is_err());
+        // 기록 실패(잘못된 경로)하면 false.
+        std::env::set_var(READY_FILE_ENV, "");
+        assert!(!signal_update_readiness_with_dwell(Duration::ZERO));
+        std::env::remove_var(READY_FILE_ENV);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 준비 파일을 기록하고 살아남는 자식은 승인된다 (프로덕션 경로).
+    #[test]
+    #[cfg(windows)]
+    fn launch_verified_accepts_ready_child() {
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            "[System.IO.File]::WriteAllText($env:QT6ADB_UPDATE_READY_FILE, \"$pid\"); Start-Sleep -Seconds 5",
+        ]);
+        assert!(launch_verified(&mut cmd, Some(Duration::from_secs(30))).is_ok());
+    }
+
+    /// 준비 없이 종료하는 자식은 롤백 사유(RelaunchFailed의 원인)가 된다.
+    #[test]
+    #[cfg(windows)]
+    fn launch_verified_rejects_silent_exiting_child() {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/c", "exit 0"]);
+        let err = launch_verified(&mut cmd, Some(Duration::from_secs(30))).unwrap_err();
+        assert!(err.contains("app exited before readiness"), "{err}");
+    }
 }

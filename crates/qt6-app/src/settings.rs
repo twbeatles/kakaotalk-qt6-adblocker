@@ -6,6 +6,14 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn unique_tmp(path: &Path) -> std::path::PathBuf {
+    let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+    path.with_extension(format!("tmp-{}-{seq}", std::process::id()))
+}
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 
@@ -56,7 +64,7 @@ impl AppSettings {
         }
         let text =
             serde_json::to_string_pretty(self).map_err(|e| std::io::Error::other(e.to_string()))?;
-        let tmp = path.with_extension("tmp");
+        let tmp = unique_tmp(path);
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, path)?;
         Ok(())
@@ -88,6 +96,31 @@ mod tests {
         .save(&path)
         .unwrap();
         assert!(AppSettings::load(&path).watch_on_startup);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_saves_leave_valid_settings() {
+        let dir = std::env::temp_dir().join(format!("qt6adb-settings-race-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("s.json");
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                let path = path.clone();
+                s.spawn(move || {
+                    for _ in 0..25 {
+                        let _ = AppSettings {
+                            watch_on_startup: true,
+                            ..Default::default()
+                        }
+                        .save(&path);
+                    }
+                });
+            }
+        });
+        // 최종 파일은 항상 파싱 가능한 설정이어야 한다 (찢김 없음).
+        let loaded = AppSettings::load(&path);
+        assert!(loaded.watch_on_startup);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

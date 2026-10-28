@@ -1,6 +1,7 @@
-//! 타깃 검증: 이름·해시·서명·버전·프로세스 생성시각 복합 확인.
+//! 타깃 검증: 이름·해시·서명 유효성·프로세스 생성시각 복합 확인.
 //!
 //! 하나라도 불일치하면 `Unverified` → 호출자는 무조작(OBSERVE_ONLY)한다.
+//! 버전 검사는 해시 핀이 동일 바이너리를 고정하므로 생략한다.
 
 use qt6_core::LayoutProfile;
 use thiserror::Error;
@@ -46,12 +47,18 @@ impl TargetVerifier {
         &self.profile
     }
 
-    /// sha256(소문자 hex) + 실행파일명 + 서명 지문 + 프로세스 시작시각 일치 확인.
+    /// sha256(소문자 hex) + 실행파일명 + Authenticode 유효성 +
+    /// 프로세스 시작시각 일치 확인.
+    ///
+    /// `signature_valid`는 호출자가 OS 신뢰 체인으로 확인한 내장 서명
+    /// 유효성이다 (`qt6_win32::embedded_signature_is_valid`). 과거의
+    /// 지문 문자열 대조는 자기비교 함정이 있어 폐기했다: 신뢰 판단은
+    /// 해시 핀 + 서명 유효성의 조합으로 내린다.
     pub fn verify(
         &self,
         info: &ProcessInfo,
         sha256_hex: &str,
-        signer_thumbprint: Option<&str>,
+        signature_valid: bool,
         product_version: Option<&str>,
     ) -> Result<VerifiedTarget, VerifyError> {
         let file_name = info
@@ -70,13 +77,10 @@ impl TargetVerifier {
                 "sha256 mismatch: unapproved binary".to_string(),
             ));
         }
-        match signer_thumbprint {
-            Some(tp) if tp.eq_ignore_ascii_case(self.profile.binary.signer_thumbprint.trim()) => {}
-            _ => {
-                return Err(VerifyError::Unverified(
-                    "signer thumbprint mismatch".to_string(),
-                ));
-            }
+        if !signature_valid {
+            return Err(VerifyError::Unverified(
+                "embedded signature invalid or untrusted".to_string(),
+            ));
         }
         if let Some(ver) = product_version {
             if !ver
