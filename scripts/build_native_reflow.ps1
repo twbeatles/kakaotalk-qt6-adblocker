@@ -14,21 +14,40 @@ $workDir = Join-Path $repoRoot 'target/reflow-helper-build-native'
 Push-Location $repoRoot
 try {
   # --- locate MSVC ---
-  $vcvars = $null
-  $vswhere = 'C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe'
-  if (Test-Path $vswhere) {
-    $inst = & $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools -property installationPath 2>$null | Select-Object -First 1
-    if ($inst) {
-      $cand = Join-Path $inst 'VC/Auxiliary/Build/vcvarsall.bat'
-      if (Test-Path $cand) { $vcvars = $cand }
+  # Factored as a function so the discovery order is unit-testable with a
+  # fake VS layout (see the check below). Real VS installs live under both
+  # "Program Files" (64-bit VS 2022/18, incl. Enterprise on CI runners) and
+  # "Program Files (x86)" (BuildTools / older layouts).
+  function Find-VcVars([string]$vswherePath) {
+    if (Test-Path $vswherePath) {
+      $inst = & $vswherePath -products * -requires Microsoft.VisualStudio.Component.VC.Tools -property installationPath 2>$null | Select-Object -First 1
+      if (-not $inst) {
+        # vswhere present but the workload query hit nothing (e.g. partial
+        # layout): fall back to any latest installation and probe vcvarsall.
+        $inst = & $vswherePath -latest -property installationPath 2>$null | Select-Object -First 1
+      }
+      if ($inst) {
+        $cand = Join-Path $inst.Trim() 'VC/Auxiliary/Build/vcvarsall.bat'
+        if (Test-Path $cand) { return $cand }
+      }
     }
+    foreach ($cand in @(
+      'C:/Program Files/Microsoft Visual Studio/18/Enterprise/VC/Auxiliary/Build/vcvarsall.bat',
+      'C:/Program Files/Microsoft Visual Studio/18/Professional/VC/Auxiliary/Build/vcvarsall.bat',
+      'C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvarsall.bat',
+      'C:/Program Files/Microsoft Visual Studio/18/BuildTools/VC/Auxiliary/Build/vcvarsall.bat',
+      'C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Auxiliary/Build/vcvarsall.bat',
+      'C:/Program Files/Microsoft Visual Studio/2022/Professional/VC/Auxiliary/Build/vcvarsall.bat',
+      'C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Auxiliary/Build/vcvarsall.bat',
+      'C:/Program Files/Microsoft Visual Studio/2022/BuildTools/VC/Auxiliary/Build/vcvarsall.bat',
+      'C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Auxiliary/Build/vcvarsall.bat',
+      'C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Auxiliary/Build/vcvarsall.bat',
+      'C:/Program Files (x86)/Microsoft Visual Studio/2022/Community/VC/Auxiliary/Build/vcvarsall.bat')) {
+      if (Test-Path $cand) { return $cand }
+    }
+    return $null
   }
-  foreach ($cand in @(
-    'C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Auxiliary/Build/vcvarsall.bat',
-    'C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Auxiliary/Build/vcvarsall.bat',
-    'C:/Program Files (x86)/Microsoft Visual Studio/2022/Community/VC/Auxiliary/Build/vcvarsall.bat')) {
-    if (-not $vcvars -and (Test-Path $cand)) { $vcvars = $cand }
-  }
+  $vcvars = Find-VcVars 'C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe'
   if (-not $vcvars) { throw 'MSVC vcvarsall.bat not found; install VS BuildTools (C++ workload)' }
   Write-Host "MSVC: $vcvars"
 
