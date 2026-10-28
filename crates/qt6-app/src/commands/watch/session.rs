@@ -35,6 +35,14 @@ pub struct WatchSession {
     pub engine: Engine,
     /// 타깃 재시작 시 정리된 구세대 보고. 종료 시 복원 보고에 합친다.
     pub retired: Vec<qt6_engine::RestoreRecord>,
+    /// 최근 라운드 확정 광고 수 (트레이 표시용).
+    pub confirmed_last: u32,
+    /// 누적 은닉 수 (레거시 경로, 트레이 표시용).
+    pub hidden_total: u32,
+    /// 누적 복원 실패 수 (트레이 표시·초기화용).
+    pub restore_failures: u32,
+    /// 백그라운드 업데이트 확인 결과 수신단.
+    pub update_check: Option<crossbeam_channel::Receiver<String>>,
     pub reflow: qt6_app::reflow::ReflowRuntime,
     pub paths: qt6_app::config::RuntimePaths,
     pub profile: LayoutProfile,
@@ -189,6 +197,10 @@ impl WatchSession {
             max_round_ms: 0,
             engine,
             retired: Vec::new(),
+            confirmed_last: 0,
+            hidden_total: 0,
+            restore_failures: 0,
+            update_check: None,
             reflow,
             paths,
             profile: profile.clone(),

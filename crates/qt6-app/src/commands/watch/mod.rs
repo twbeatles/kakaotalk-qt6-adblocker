@@ -32,6 +32,7 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
             let round_start = std::time::Instant::now();
             // 트레이 메시지 펌프 + 메뉴 명령 수신.
             let menu = round::pump_tray(&session);
+            round::poll_update_result(&mut session);
             // 이벤트 대기 (디바운스) — 타임아웃이면 주기 재평가로 폴백.
             if !round::wait_for_event(&session) {
                 continue;
@@ -42,6 +43,8 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
             }
             // I10: 주기적 드리프트 검사. 불일치 시 observe-only로 고정.
             session.check_drift();
+            // 트레이 메뉴: 여섯 보조 명령 배분 (복원·적용 제외).
+            round::dispatch_menu(&mut session, &menu, qt6_win32::shell_open);
             // 트레이 메뉴: 수동 복원.
             if menu.restore {
                 round::handle_menu_restore(&mut session);

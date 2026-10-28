@@ -45,4 +45,7 @@ pub use startup::{
     probe_run_key_writable, set_run_command,
 };
 #[cfg(windows)]
-pub use tray::{TrayCommand, TrayHandle};
+pub use tray::{
+    set_tray_snapshot, shell_open, tray_menu_lines, tray_tooltip, TrayCommand, TrayHandle,
+    TraySnapshot,
+};

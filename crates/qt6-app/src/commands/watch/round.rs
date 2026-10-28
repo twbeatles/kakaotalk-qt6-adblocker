@@ -12,7 +12,17 @@ use super::session::WatchSession;
 pub struct MenuFlags {
     pub apply: bool,
     pub restore: bool,
+    pub toggle_startup: bool,
+    pub toggle_enabled: bool,
+    pub reset_failures: bool,
+    pub open_logs: bool,
+    pub open_releases: bool,
+    pub check_update: bool,
 }
+
+/// GitHub 릴리스 페이지 (트레이 "릴리스 열기"용).
+#[cfg(windows)]
+pub const RELEASES_URL: &str = "https://github.com/twbeatles/kakaotalk-qt6-adblocker/releases";
 
 /// 트레이 메시지 펌프 + 메뉴 명령 수신.
 #[cfg(windows)]
@@ -24,6 +34,12 @@ pub fn pump_tray(session: &WatchSession) -> MenuFlags {
             match cmd {
                 qt6_win32::TrayCommand::ApplyOnce => flags.apply = true,
                 qt6_win32::TrayCommand::RestoreNow => flags.restore = true,
+                qt6_win32::TrayCommand::ToggleStartup => flags.toggle_startup = true,
+                qt6_win32::TrayCommand::ToggleEnabled => flags.toggle_enabled = true,
+                qt6_win32::TrayCommand::ResetRestoreFailures => flags.reset_failures = true,
+                qt6_win32::TrayCommand::OpenLogs => flags.open_logs = true,
+                qt6_win32::TrayCommand::OpenReleases => flags.open_releases = true,
+                qt6_win32::TrayCommand::CheckUpdate => flags.check_update = true,
                 qt6_win32::TrayCommand::ShowStatus => {
                     t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
                 }
@@ -92,6 +108,11 @@ pub fn handle_menu_restore(session: &mut WatchSession) {
         .iter()
         .filter(|r| r.status == qt6_engine::RestoreStatus::Restored)
         .count();
+    session.restore_failures = session.restore_failures.saturating_add(
+        recs.iter()
+            .filter(|r| r.status == qt6_engine::RestoreStatus::Failed)
+            .count() as u32,
+    );
     session.last_status = session
         .layout_error
         .clone()
@@ -199,6 +220,9 @@ pub fn run_legacy_apply_step(session: &mut WatchSession, menu_round: bool) -> bo
     let outcome = session
         .engine
         .apply(&mut backend, session.pid, session.start, true);
+    session.hidden_total = session
+        .hidden_total
+        .saturating_add(outcome.hidden.len() as u32);
     if outcome.mutations > 0 {
         let _ = session.engine.save_journal(&session.paths.journal_file);
         println!(
@@ -226,6 +250,7 @@ pub fn run_shadow_step(session: &mut WatchSession) {
         .engine
         .shadow(&backend, session.pid, !session.suspended);
     let confirmed = rows.iter().filter(|r| r.decision == "CONFIRMED_AD").count();
+    session.confirmed_last = confirmed as u32;
     let main_missing = session.engine.main_missing();
     if confirmed > 0 || main_missing || session.rounds.is_multiple_of(12) {
         let dropped = dropped_delta(session);
@@ -244,15 +269,195 @@ pub fn run_shadow_step(session: &mut WatchSession) {
     });
 }
 
-/// 트레이 툴팁 동기화.
+/// 세션에서 트레이 표시 스냅샷을 만든다.
+#[cfg(windows)]
+pub fn tray_snapshot(session: &WatchSession) -> qt6_win32::TraySnapshot {
+    qt6_win32::TraySnapshot {
+        enabled: session.apply_mode,
+        startup: crate::commands::startup::login_startup_registered(),
+        hook_degraded: session.hook_events.is_none(),
+        rounds: session.rounds,
+        confirmed_ads: session.confirmed_last,
+        hidden_total: session.hidden_total,
+        restore_failures: session.restore_failures,
+        main_missing: session.engine.main_missing(),
+        last_status: session.last_status.clone(),
+    }
+}
+
+/// 트레이 툴팁 동기화 + 메뉴 표시 스냅샷 게시.
 #[cfg(windows)]
 pub fn sync_tooltip(session: &mut WatchSession) {
+    let snapshot = tray_snapshot(session);
+    qt6_win32::set_tray_snapshot(snapshot.clone());
     if let Some((t, _)) = &session.tray {
-        let tip = format!("카카오톡 Qt6 광고 차단기\n{}", session.last_status);
+        let tip = qt6_win32::tray_tooltip(&snapshot);
         if tip != session.last_tooltip {
             session.last_tooltip = tip.clone();
             t.set_tooltip(&tip);
         }
+    }
+}
+
+/// 트레이 메뉴: 차단 모드 켜기/끄기 (지속 상태 뒤집기).
+///
+/// 켤 때는 1회 적용과 같은 빌드 검증을 거친다. 끌 때는 레이아웃 정리를
+/// 멈추고 관찰만 유지한다.
+#[cfg(windows)]
+pub fn handle_menu_toggle_enabled(session: &mut WatchSession) {
+    if session.apply_mode {
+        session.apply_mode = false;
+        session.layout_error = session.reflow.stop().err();
+        session.last_status = "차단 중지 · 관찰 유지".to_string();
+    } else if crate::runtime::verify_current_build(&session.profile, session.pid) {
+        session.apply_mode = true;
+        session.layout_error = None;
+        session.last_status = "차단 시작".to_string();
+    } else {
+        session.suspended = true;
+        session.suspend_streak = 0;
+        session.last_status = "빌드 검증 실패: 차단 유지 중지".to_string();
+    }
+    if let Some((t, _)) = &session.tray {
+        t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
+    }
+}
+
+/// 트레이 메뉴: 로그인 자동 시작 등록 토글.
+/// 현재 실행 모드를 그대로 등록한다 (차단 중이면 정리 모드, 관찰 중이면 관찰 모드).
+#[cfg(windows)]
+pub fn handle_menu_startup(session: &mut WatchSession) {
+    use crate::commands::startup::{
+        login_startup_registered, register_login_startup, unregister_login_startup,
+    };
+    if login_startup_registered() {
+        match unregister_login_startup() {
+            Ok(()) => session.last_status = "시작프로그램 해제됨".to_string(),
+            Err(error) => session.last_status = format!("시작프로그램 해제 실패: {error}"),
+        }
+    } else {
+        match register_login_startup(!session.apply_mode) {
+            Ok(cmd) => session.last_status = format!("시작프로그램 등록됨: {cmd}"),
+            Err(error) => session.last_status = format!("시작프로그램 등록 실패: {error}"),
+        }
+    }
+    if let Some((t, _)) = &session.tray {
+        t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
+    }
+}
+
+/// 트레이 메뉴: 복원 실패 카운터 초기화.
+#[cfg(windows)]
+pub fn handle_menu_reset_failures(session: &mut WatchSession) {
+    session.restore_failures = 0;
+    session.last_status = "복원 실패 카운터 초기화".to_string();
+    if let Some((t, _)) = &session.tray {
+        t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
+    }
+}
+
+/// 트레이 메뉴: 로그·설정 폴더 열기.
+#[cfg(windows)]
+pub fn handle_menu_open_logs(session: &mut WatchSession) {
+    handle_menu_open_logs_with(session, qt6_win32::shell_open);
+}
+
+#[cfg(windows)]
+pub(crate) fn handle_menu_open_logs_with(session: &mut WatchSession, open: fn(&str) -> bool) {
+    let dir = session.paths.appdata_dir.to_string_lossy().into_owned();
+    if !open(&dir) {
+        session.last_status = "로그 폴더 열기 실패".to_string();
+        if let Some((t, _)) = &session.tray {
+            t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
+        }
+    }
+}
+
+/// 트레이 메뉴: GitHub 릴리스 페이지 열기.
+#[cfg(windows)]
+pub fn handle_menu_open_releases(session: &mut WatchSession) {
+    handle_menu_open_releases_with(session, qt6_win32::shell_open);
+}
+
+#[cfg(windows)]
+pub(crate) fn handle_menu_open_releases_with(session: &mut WatchSession, open: fn(&str) -> bool) {
+    if !open(RELEASES_URL) {
+        session.last_status = "릴리스 페이지 열기 실패".to_string();
+        if let Some((t, _)) = &session.tray {
+            t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
+        }
+    }
+}
+
+/// 트레이 메뉴 플래그 배분. `restore`/`apply`는 호출자(run_watch)가 직접
+/// 처리하고, 나머지 여섯 메뉴를 각 핸들러로 보낸다. `open` 주입으로
+/// 셸 부작용 없이 라우팅을 테스트한다.
+#[cfg(windows)]
+pub fn dispatch_menu(session: &mut WatchSession, menu: &MenuFlags, open: fn(&str) -> bool) {
+    if menu.toggle_startup {
+        handle_menu_startup(session);
+    }
+    if menu.toggle_enabled {
+        handle_menu_toggle_enabled(session);
+    }
+    if menu.reset_failures {
+        handle_menu_reset_failures(session);
+    }
+    if menu.open_logs {
+        handle_menu_open_logs_with(session, open);
+    }
+    if menu.open_releases {
+        handle_menu_open_releases_with(session, open);
+    }
+    if menu.check_update {
+        handle_menu_check_update(session);
+    }
+}
+
+/// 트레이 메뉴: 백그라운드 업데이트 확인. 결과는 다음 틱에 풍선으로 알린다.
+#[cfg(windows)]
+pub fn handle_menu_check_update(session: &mut WatchSession) {
+    use crossbeam_channel::bounded;
+    if session.update_check.is_some() {
+        return;
+    }
+    if !qt6_app::update::try_begin_update() {
+        if let Some((t, _)) = &session.tray {
+            t.notify("업데이트 확인", "업데이트 작업이 이미 진행 중입니다.");
+        }
+        return;
+    }
+    let (tx, rx) = bounded::<String>(1);
+    session.update_check = Some(rx);
+    std::thread::spawn(move || {
+        let message = match qt6_app::update::check_for_update() {
+            Ok(manifest) => format!(
+                "새 버전 v{}가 출시되었습니다. --update로 적용하세요.",
+                manifest.version
+            ),
+            Err(qt6_app::update::UpdateError::NoUpdate) => {
+                format!("이미 최신 버전입니다 ({}).", qt6_app::config::VERSION)
+            }
+            Err(error) => format!("업데이트 확인 실패: {error}"),
+        };
+        qt6_app::update::end_update();
+        let _ = tx.send(message);
+    });
+}
+
+/// 백그라운드 업데이트 확인 결과를 풍선으로 전달한다.
+#[cfg(windows)]
+pub fn poll_update_result(session: &mut WatchSession) {
+    let message = session
+        .update_check
+        .as_ref()
+        .and_then(|rx| rx.try_recv().ok());
+    if let Some(message) = message {
+        session.update_check = None;
+        if let Some((t, _)) = &session.tray {
+            t.notify("업데이트 확인", &message);
+        }
+        println!("watch: {message}");
     }
 }
 
@@ -295,6 +500,10 @@ mod tests {
             layout_error: None,
             engine: qt6_engine::Engine::new(),
             retired: Vec::new(),
+            confirmed_last: 0,
+            hidden_total: 0,
+            restore_failures: 0,
+            update_check: None,
             reflow: qt6_app::reflow::ReflowRuntime::default(),
             paths: qt6_app::config::RuntimePaths {
                 appdata_dir: appdata.clone(),
@@ -322,6 +531,51 @@ mod tests {
             start.elapsed() >= std::time::Duration::from_millis(FALLBACK_IDLE_MS),
             "hook-less wait must sleep"
         );
+    }
+
+    static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    fn record_open(target: &str) -> bool {
+        OPENED.lock().unwrap().push(target.to_string());
+        // 실패로 돌려 셸 팝업 없이 라우팅·상태까지 검증한다.
+        false
+    }
+
+    #[test]
+    fn dispatch_menu_routes_open_and_reset_flags() {
+        let mut session = idle_session();
+        session.apply_mode = true;
+        session.restore_failures = 3;
+        OPENED.lock().unwrap().clear();
+
+        let menu = MenuFlags {
+            toggle_enabled: true,
+            reset_failures: true,
+            open_logs: true,
+            ..MenuFlags::default()
+        };
+        dispatch_menu(&mut session, &menu, record_open);
+
+        assert!(!session.apply_mode);
+        assert_eq!(session.restore_failures, 0);
+        {
+            let opened = OPENED.lock().unwrap();
+            assert_eq!(opened.len(), 1);
+            assert_eq!(opened[0], session.paths.appdata_dir.to_string_lossy());
+        }
+        assert_eq!(session.last_status, "로그 폴더 열기 실패");
+
+        OPENED.lock().unwrap().clear();
+        let menu = MenuFlags {
+            open_releases: true,
+            ..MenuFlags::default()
+        };
+        dispatch_menu(&mut session, &menu, record_open);
+        {
+            let opened = OPENED.lock().unwrap();
+            assert_eq!(opened.as_slice(), [RELEASES_URL]);
+        }
+        assert_eq!(session.last_status, "릴리스 페이지 열기 실패");
     }
 
     #[test]

@@ -19,10 +19,11 @@ Windows PC용 **새로운 카카오톡 베타(Qt6 기반) 전용 광고 차단�
 **기본 실행은 광고 소재와 하단 흰 공간을 함께 제거합니다.** 창 크기를 유지하면서
 채팅 목록이 아래까지 확장됩니다. 실행 파일의 이름·SHA-256·내장 서명 신뢰 체인과
 광고 창의 소유·클래스·하단 기하학·AdFit 자식 관계를 확인한 뒤,
-내장된 Frida 실행기를 카카오톡 프로세스에 로드해 Qt 레이아웃 속성을 변경합니다.
+내장된 네이티브 실행기(약 0.3MB, C로 직접 작성)를 카카오톡 프로세스에 로드해
+Qt 레이아웃 속성을 변경합니다.
 설치된 카카오톡 EXE·DLL, `hosts`, DNS 및 네트워크 설정은 변경하지 않습니다.
 
-일반 권한으로 실행하며, 사용자의 Python 설치는 필요하지 않습니다.
+일반 권한으로 실행하며, 별도 런타임(Python 등) 설치는 필요하지 않습니다.
 내부 Qt 변경 없이 기존 광고 창 숨김만 사용하려면 `--no-reflow`,
 아무것도 변경하지 않고 관찰하려면 `--shadow`를 사용합니다.
 
@@ -212,8 +213,8 @@ start "" "%~dp0kakaotalk-qt6-adblocker.exe" --tray
 - **요구 사항:** Windows 10/11 (64-bit), Rust 1.88+ (2021 Edition)
 
 ```powershell
-# 1. 독립 내부 실행기 빌드 (개발 환경에서만 Python/PyInstaller 필요)
-.\scripts\build_reflow_helper.ps1 -InstallDependencies
+# 1. 네이티브 내부 실행기 빌드 (MSVC 필요, Python 불필요)
+.\scripts\build_native_reflow.ps1
 
 # 2. 내부 실행기를 포함한 릴리스 빌드
 cargo build --release

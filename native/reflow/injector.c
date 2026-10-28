@@ -1,0 +1,985 @@
+﻿/* Native reflow injector (replaces the Frida/Python helper EXE).
+ *
+ * External contract is identical to scripts/experimental/qt_reflow_probe.py:
+ * same CLI, same state files/statuses, same fences, same artifacts. The Rust
+ * launcher needs no changes. The Qt payload DLL is embedded as a Windows
+ * resource (single-file deployment) and hash-pinned next to the EXE image.
+ */
+#include <windows.h>
+
+#include <math.h>
+#include <psapi.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+#include "reflow_proto.h"
+#include "sha256.h"
+#include "validate.h"
+#include "profile_pins.h"
+
+/* Compile-time layout check (portable idiom; MSVC C accepts this). */
+typedef char reflow_block_size_check[(sizeof(ReflowBlock) == 65640) ? 1 : -1];
+
+static int sha256_file(const wchar_t *path, unsigned char out[32]) {
+    ReflowSha256 c;
+    HANDLE f;
+    reflow_sha256_init(&c);
+    f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE)
+        return -1;
+    for (;;) {
+        unsigned char chunk[65536];
+        DWORD got = 0;
+        if (!ReadFile(f, chunk, sizeof(chunk), &got, NULL)) {
+            CloseHandle(f);
+            return -1;
+        }
+        if (got == 0)
+            break;
+        reflow_sha256_update(&c, chunk, got);
+    }
+    CloseHandle(f);
+    reflow_sha256_final(&c, out);
+    return 0;
+}
+
+static void hex_of(const unsigned char in[32], char out[65]) {
+    static const char *digits = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) {
+        out[i * 2] = digits[in[i] >> 4];
+        out[i * 2 + 1] = digits[in[i] & 15];
+    }
+    out[64] = 0;
+}
+
+/* ---------------- options ---------------- */
+typedef struct {
+    int pid; /* -1 = auto discover */
+    uint64_t hwnd;
+    int apply;
+    int hold;
+    int stop;
+    int test_enforcement;
+    int test_gates;
+    int protocol_version;
+    int parent_pid;
+    wchar_t control_dir[32768];
+    char session_id[256];
+} Options;
+
+static int wstreq(const wchar_t *a, const wchar_t *b) {
+    return wcscmp(a, b) == 0;
+}
+
+static int parse_options(int argc, wchar_t **argv, Options *o) {
+    memset(o, 0, sizeof(*o));
+    o->pid = -1;
+    for (int i = 1; i < argc; i++) {
+        if (wstreq(argv[i], L"--pid") && i + 1 < argc) {
+            o->pid = _wtoi(argv[++i]);
+        } else if (wstreq(argv[i], L"--hwnd") && i + 1 < argc) {
+            o->hwnd = (uint64_t)wcstoull(argv[++i], NULL, 0);
+        } else if (wstreq(argv[i], L"--apply")) {
+            o->apply = 1;
+        } else if (wstreq(argv[i], L"--hold")) {
+            o->hold = 1;
+        } else if (wstreq(argv[i], L"--stop")) {
+            o->stop = 1;
+        } else if (wstreq(argv[i], L"--test-enforcement")) {
+            o->test_enforcement = 1;
+        } else if (wstreq(argv[i], L"--test-gates")) {
+            o->test_gates = 1;
+        } else if (wstreq(argv[i], L"--control-dir") && i + 1 < argc) {
+            wcsncpy(o->control_dir, argv[++i], 32767);
+            o->control_dir[32767] = 0;
+        } else if (wstreq(argv[i], L"--session-id") && i + 1 < argc) {
+            if (WideCharToMultiByte(CP_UTF8, 0, argv[++i], -1, o->session_id,
+                                    (int)sizeof(o->session_id), NULL, NULL)
+                == 0)
+                return -1;
+        } else if (wstreq(argv[i], L"--parent-pid") && i + 1 < argc) {
+            o->parent_pid = _wtoi(argv[++i]);
+        } else if (wstreq(argv[i], L"--protocol-version")) {
+            o->protocol_version = 1;
+        } else {
+            fwprintf(stderr, L"unknown argument: %s\n", argv[i]);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* ---------------- control dir files ---------------- */
+static void join_path(wchar_t *dst, size_t cap, const wchar_t *dir, const wchar_t *leaf) {
+    _snwprintf(dst, cap, L"%s\\%s", dir, leaf);
+    dst[cap - 1] = 0;
+}
+
+static void join_path_a(wchar_t *dst, size_t cap, const wchar_t *dir, const char *leaf) {
+    wchar_t wleaf[1024];
+    MultiByteToWideChar(CP_UTF8, 0, leaf, -1, wleaf, 1023);
+    join_path(dst, cap, dir, wleaf);
+}
+
+/* JSON string escaper (UTF-8 in, JSON out). */
+static int json_escape(const char *s, char *dst, int cap) {
+    int at = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p != 0; p++) {
+        char tmp[8];
+        int n;
+        if (*p == '"' || *p == '\\') {
+            n = snprintf(tmp, sizeof(tmp), "\\%c", *p);
+        } else if (*p < 0x20) {
+            n = snprintf(tmp, sizeof(tmp), "\\u%04x", *p);
+        } else {
+            tmp[0] = (char)*p;
+            tmp[1] = 0;
+            n = 1;
+        }
+        if (at + n >= cap)
+            return -1;
+        memcpy(dst + at, tmp, (size_t)n);
+        at += n;
+    }
+    dst[at] = 0;
+    return at;
+}
+
+/* Atomic state write: tmp + replace (mirrors probe's write_state). */
+static int write_state(const wchar_t *dir, const char *session, const char *status,
+                       const char *extra) {
+    wchar_t tmp[32768], fin[32768];
+    char body[4096], esc[1024];
+    HANDLE f;
+    DWORD written = 0;
+    int n;
+    join_path_a(tmp, 32767, dir, REFLOW_STATE_TMP);
+    join_path_a(fin, 32767, dir, REFLOW_STATE_FILE);
+    CreateDirectoryW(dir, NULL);
+    if (json_escape(session, esc, sizeof(esc)) < 0)
+        return -1;
+    n = snprintf(body, sizeof(body),
+                 "{\"status\":\"%s\",\"host_pid\":%lu,\"session_id\":\"%s\"%s}", status,
+                 GetCurrentProcessId(), esc, extra ? extra : "");
+    if (n < 0 || n >= (int)sizeof(body))
+        return -1;
+    f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE)
+        return -1;
+    if (!WriteFile(f, body, (DWORD)n, &written, NULL) || written != (DWORD)n) {
+        CloseHandle(f);
+        return -1;
+    }
+    CloseHandle(f);
+    if (!MoveFileExW(tmp, fin, MOVEFILE_REPLACE_EXISTING))
+        return -1;
+    return 0;
+}
+
+static int write_text_file(const wchar_t *dir, const char *leaf, const char *text) {
+    wchar_t path[32768];
+    HANDLE f;
+    DWORD written = 0;
+    size_t n = strlen(text);
+    join_path_a(path, 32767, dir, leaf);
+    CreateDirectoryW(dir, NULL);
+    f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE)
+        return -1;
+    if (n > 0 && (!WriteFile(f, text, (DWORD)n, &written, NULL) || written != n)) {
+        CloseHandle(f);
+        return -1;
+    }
+    CloseHandle(f);
+    return 0;
+}
+
+static int stop_requested(const wchar_t *dir) {
+    wchar_t path[32768];
+    DWORD attrs;
+    join_path_a(path, 32767, dir, REFLOW_STOP_FILE);
+    attrs = GetFileAttributesW(path);
+    return attrs != INVALID_FILE_ATTRIBUTES;
+}
+
+/* ---------------- target verification ---------------- */
+static int image_path_of(DWORD pid, wchar_t *out, size_t cap) {
+    HANDLE h;
+    DWORD len = (DWORD)cap;
+    h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (h == NULL)
+        return -1;
+    if (!QueryFullProcessImageNameW(h, 0, out, &len)) {
+        CloseHandle(h);
+        return -1;
+    }
+    CloseHandle(h);
+    return 0;
+}
+
+static const wchar_t *base_name(const wchar_t *path) {
+    const wchar_t *s = wcsrchr(path, L'\\');
+    return s ? s + 1 : path;
+}
+
+static int hash_matches_file(const wchar_t *path, const char *expected_hex) {
+    unsigned char digest[32];
+    char hex[65];
+    if (sha256_file(path, digest) != 0)
+        return 0;
+    hex_of(digest, hex);
+    return _stricmp(hex, expected_hex) == 0;
+}
+
+/* Verifies the target image: exact exe name + pinned exe hash + pinned
+ * Qt DLL hashes (mirrors probe's verified_image). */
+static int verified_image(DWORD pid, wchar_t *dir_out, size_t dir_cap) {
+    static const wchar_t *dlls[4] = {L"Qt6Core.dll", L"Qt6Gui.dll", L"Qt6Qml.dll", L"Qt6Quick.dll"};
+    static const char *pins[4] = {PIN_QT_CORE, PIN_QT_GUI, PIN_QT_QML, PIN_QT_QUICK};
+    wchar_t image[32768], dir[32768], dll[32768];
+    if (image_path_of(pid, image, 32767) != 0) {
+        fprintf(stderr, "cannot query target image\n");
+        return -1;
+    }
+    if (_wcsicmp(base_name(image), L"kakaotalkui.exe") != 0) {
+        fprintf(stderr, "Unexpected executable name\n");
+        return -1;
+    }
+    if (!hash_matches_file(image, PIN_EXE_SHA256)) {
+        fprintf(stderr, "Unverified executable hash\n");
+        return -1;
+    }
+    wcsncpy(dir, image, 32767);
+    dir[32767] = 0;
+    {
+        wchar_t *slash = wcsrchr(dir, L'\\');
+        if (slash == NULL)
+            return -1;
+        *slash = 0;
+    }
+    for (int i = 0; i < 4; i++) {
+        join_path(dll, 32767, dir, dlls[i]);
+        if (!hash_matches_file(dll, pins[i])) {
+            fprintf(stderr, "Unverified Qt DLL\n");
+            return -1;
+        }
+    }
+    wcsncpy(dir_out, dir, dir_cap - 1);
+    dir_out[dir_cap - 1] = 0;
+    return 0;
+}
+
+typedef struct {
+    DWORD pid;
+    DWORD found;
+    int count;
+} PidScan;
+
+static BOOL CALLBACK scan_process_window(HWND hwnd, LPARAM lp) {
+    PidScan *s = (PidScan *)lp;
+    DWORD wpid = 0;
+    wchar_t title[512], cls[256];
+    GetWindowThreadProcessId(hwnd, &wpid);
+    if (wpid == s->pid && GetWindow(hwnd, GW_OWNER) == NULL && IsWindowVisible(hwnd)) {
+        if (GetWindowTextW(hwnd, title, 512) > 0 && GetClassNameW(hwnd, cls, 256) > 0) {
+            if (wcscmp(title, L"\uCE74\uCE74\uC624\uD1A1") == 0) {
+                s->found = s->pid;
+                s->count++;
+            }
+        }
+    }
+    return TRUE;
+}
+
+/* Auto-discovers the single running KakaoTalkUI.exe (mirrors probe). */
+static int discover_pid(void) {
+    DWORD pids[4096], got = 0;
+    int matches = 0, winner = -1;
+    if (!EnumProcesses(pids, sizeof(pids), &got))
+        return -1;
+    for (DWORD i = 0; i < got / sizeof(DWORD); i++) {
+        wchar_t image[32768];
+        if (image_path_of(pids[i], image, 32767) != 0)
+            continue;
+        if (_wcsicmp(base_name(image), L"kakaotalkui.exe") != 0)
+            continue;
+        /* Must own a visible main window to be a candidate. */
+        {
+            PidScan s;
+            s.pid = pids[i];
+            s.found = 0;
+            s.count = 0;
+            EnumWindows(scan_process_window, (LPARAM)&s);
+            if (s.count < 1)
+                continue;
+        }
+        matches++;
+        winner = (int)pids[i];
+    }
+    return matches == 1 ? winner : -1;
+}
+
+typedef struct {
+    DWORD pid;
+    HWND found[8];
+    int count;
+} MainScan;
+
+static BOOL CALLBACK scan_main_window(HWND hwnd, LPARAM lp) {
+    MainScan *s = (MainScan *)lp;
+    DWORD wpid = 0;
+    wchar_t title[512], cls[256];
+    size_t len;
+    GetWindowThreadProcessId(hwnd, &wpid);
+    if (wpid != s->pid)
+        return TRUE;
+    if (GetWindow(hwnd, GW_OWNER) != NULL)
+        return TRUE;
+    if (GetWindowTextW(hwnd, title, 512) == 0)
+        return TRUE;
+    if (GetClassNameW(hwnd, cls, 256) == 0)
+        return TRUE;
+    if (wcscmp(title, L"\uCE74\uCE74\uC624\uD1A1") != 0)
+        return TRUE;
+    if (wcsncmp(cls, L"Qt6", 3) != 0)
+        return TRUE;
+    len = wcslen(cls);
+    if (len < 11 || wcscmp(cls + len - 11, L"QWindowIcon") != 0)
+        return TRUE;
+    if (s->count < 8)
+        s->found[s->count++] = hwnd;
+    return TRUE;
+}
+
+/* Discovers the verified main window (mirrors probe's discover_main_window). */
+static HWND discover_main_window(DWORD pid) {
+    MainScan s;
+    s.pid = pid;
+    s.count = 0;
+    EnumWindows(scan_main_window, (LPARAM)&s);
+    if (s.count != 1)
+        return NULL;
+    return s.found[0];
+}
+
+/* ---------------- injection ---------------- */
+typedef struct {
+    HANDLE target;
+    HMODULE payload_base; /* in the TARGET address space */
+    FARPROC entry;        /* ReflowOp address in the TARGET */
+} Session;
+
+/* Frees stale payload copies leaked by earlier runs (exact-path match
+ * in the loader below would otherwise stay ambiguous). Best effort. */
+static void unload_stale_payloads(HANDLE target, const wchar_t *dll_path) {
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    FARPROC free_lib = GetProcAddress(k32, "FreeLibrary");
+    HMODULE mods[1024];
+    DWORD needed = 0;
+    if (free_lib == NULL)
+        return;
+    if (!EnumProcessModules(target, mods, sizeof(mods), &needed))
+        return;
+    for (DWORD i = 0; i < needed / sizeof(HMODULE); i++) {
+        wchar_t name[1024];
+        const wchar_t *leaf;
+        size_t len;
+        HANDLE thread;
+        if (GetModuleFileNameExW(target, mods[i], name, 1023) == 0)
+            continue;
+        if (_wcsicmp(name, dll_path) == 0)
+            continue;
+        leaf = base_name(name);
+        len = wcslen(leaf);
+        {
+            static const wchar_t prefix[] = L"qt6-reflow-payload-";
+            size_t pfx = wcslen(prefix);
+            if (_wcsnicmp(leaf, prefix, pfx) != 0)
+                continue;
+            if (len != pfx + 16 + 4 || _wcsicmp(leaf + len - 4, L".dll") != 0)
+                continue;
+        }
+        thread = CreateRemoteThread(target, NULL, 0, (LPTHREAD_START_ROUTINE)free_lib,
+                                    mods[i], 0, NULL);
+        if (thread == NULL)
+            continue;
+        WaitForSingleObject(thread, 15000);
+        CloseHandle(thread);
+    }
+}
+
+static int inject_payload(HANDLE target, const wchar_t *dll_path, Session *s) {
+    SIZE_T path_bytes = (wcslen(dll_path) + 1) * sizeof(wchar_t);
+    void *remote_path;
+    HANDLE thread;
+    DWORD wait, code = 0;
+    HMODULE mods[1024];
+    DWORD needed = 0;
+    s->target = target;
+    s->payload_base = NULL;
+    s->entry = NULL;
+    unload_stale_payloads(target, dll_path);
+    remote_path = VirtualAllocEx(target, NULL, path_bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (remote_path == NULL) {
+        fprintf(stderr, "remote alloc failed\n");
+        return -1;
+    }
+    if (!WriteProcessMemory(target, remote_path, dll_path, path_bytes, NULL)) {
+        fprintf(stderr, "remote write failed\n");
+        VirtualFreeEx(target, remote_path, 0, MEM_RELEASE);
+        return -1;
+    }
+    thread = CreateRemoteThread(target, NULL, 0,
+                                (LPTHREAD_START_ROUTINE)LoadLibraryW, remote_path, 0, NULL);
+    if (thread == NULL) {
+        fprintf(stderr, "remote LoadLibrary failed to start\n");
+        VirtualFreeEx(target, remote_path, 0, MEM_RELEASE);
+        return -1;
+    }
+    wait = WaitForSingleObject(thread, 30000);
+    GetExitCodeThread(thread, &code);
+    CloseHandle(thread);
+    VirtualFreeEx(target, remote_path, 0, MEM_RELEASE);
+    if (wait != WAIT_OBJECT_0 || code == 0) {
+        fprintf(stderr, "remote LoadLibrary failed\n");
+        return -1;
+    }
+    /* Resolve ReflowOp in the target: match the EXACT staged path
+     * (never a stale previously-loaded copy). */
+    if (EnumProcessModules(target, mods, sizeof(mods), &needed)) {
+        wchar_t name[1024];
+        for (DWORD i = 0; i < needed / sizeof(HMODULE); i++) {
+            if (GetModuleFileNameExW(target, mods[i], name, 1023) == 0)
+                continue;
+            if (_wcsicmp(name, dll_path) != 0)
+                continue;
+            s->payload_base = mods[i];
+            break;
+        }
+    }
+    if (s->payload_base == NULL) {
+        fprintf(stderr, "payload module not found after load\n");
+        return -1;
+    }
+    {
+        HMODULE local = LoadLibraryExW(dll_path, NULL, DONT_RESOLVE_DLL_REFERENCES);
+        FARPROC local_entry;
+        uintptr_t rva;
+        if (local == NULL) {
+            fprintf(stderr, "cannot resolve payload entry\n");
+            return -1;
+        }
+        local_entry = GetProcAddress(local, "ReflowOp");
+        if (local_entry == NULL) {
+            FreeLibrary(local);
+            fprintf(stderr, "payload has no ReflowOp export\n");
+            return -1;
+        }
+        rva = (uintptr_t)local_entry - (uintptr_t)local;
+        FreeLibrary(local);
+        s->entry = (FARPROC)((uintptr_t)s->payload_base + rva);
+    }
+    return 0;
+}
+
+static int unload_payload(Session *s) {
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    FARPROC free_lib;
+    HANDLE thread;
+    DWORD wait;
+    if (s->payload_base == NULL)
+        return 0;
+    /* FreeLibrary's address is identical across processes (system DLL). */
+    free_lib = GetProcAddress(k32, "FreeLibrary");
+    if (free_lib == NULL)
+        return -1;
+    thread = CreateRemoteThread(s->target, NULL, 0, (LPTHREAD_START_ROUTINE)free_lib,
+                                s->payload_base, 0, NULL);
+    if (thread == NULL)
+        return -1;
+    wait = WaitForSingleObject(thread, 15000);
+    CloseHandle(thread);
+    s->payload_base = NULL;
+    return wait == WAIT_OBJECT_0 ? 0 : -1;
+}
+
+/* Runs one op inside the target and reads the block back. */
+static int run_remote_op(Session *s, ReflowBlock *b) {
+    void *remote;
+    HANDLE thread;
+    DWORD wait, code = 0;
+    remote = VirtualAllocEx(s->target, NULL, sizeof(ReflowBlock), MEM_COMMIT | MEM_RESERVE,
+                            PAGE_READWRITE);
+    if (remote == NULL) {
+        fprintf(stderr, "remote block alloc failed\n");
+        return -1;
+    }
+    if (!WriteProcessMemory(s->target, remote, b, sizeof(ReflowBlock), NULL)) {
+        fprintf(stderr, "remote block write failed\n");
+        VirtualFreeEx(s->target, remote, 0, MEM_RELEASE);
+        return -1;
+    }
+    thread = CreateRemoteThread(s->target, NULL, 0, (LPTHREAD_START_ROUTINE)s->entry, remote, 0,
+                                NULL);
+    if (thread == NULL) {
+        fprintf(stderr, "remote op failed to start\n");
+        VirtualFreeEx(s->target, remote, 0, MEM_RELEASE);
+        return -1;
+    }
+    wait = WaitForSingleObject(thread, 30000);
+    GetExitCodeThread(thread, &code);
+    CloseHandle(thread);
+    if (wait != WAIT_OBJECT_0) {
+        fprintf(stderr, "remote op timed out\n");
+        VirtualFreeEx(s->target, remote, 0, MEM_RELEASE);
+        return -1;
+    }
+    {
+        SIZE_T got = 0;
+        if (!ReadProcessMemory(s->target, remote, b, sizeof(ReflowBlock), &got)
+            || got != sizeof(ReflowBlock)) {
+            fprintf(stderr, "remote block readback failed\n");
+            VirtualFreeEx(s->target, remote, 0, MEM_RELEASE);
+            return -1;
+        }
+    }
+    VirtualFreeEx(s->target, remote, 0, MEM_RELEASE);
+    if (b->json_len >= REFLOW_JSON_CAP)
+        return -1;
+    b->json[REFLOW_JSON_CAP - 1] = 0;
+    return (int)code;
+}
+
+/* ---------------- payload DLL staging ---------------- */
+/* The DLL travels inside this EXE as resource 1/"REFLOWDLL" and is
+ * hash-pinned next to the running image (same pattern reflow.rs uses
+ * for the EXE itself). */
+static int stage_payload_dll(const wchar_t *dir, wchar_t *dll_path_out, size_t cap) {
+    HRSRC res;
+    HGLOBAL g;
+    const void *bytes;
+    DWORD size;
+    unsigned char digest[32];
+    char hex[65];
+    ReflowSha256 c;
+    HANDLE f;
+    DWORD written = 0;
+    res = FindResourceW(NULL, MAKEINTRESOURCEW(1), L"REFLOWDLL");
+    if (res == NULL) {
+        fprintf(stderr, "payload resource missing\n");
+        return -1;
+    }
+    g = LoadResource(NULL, res);
+    if (g == NULL)
+        return -1;
+    bytes = LockResource(g);
+    size = SizeofResource(NULL, res);
+    if (bytes == NULL || size < 1024)
+        return -1;
+    reflow_sha256_init(&c);
+    reflow_sha256_update(&c, bytes, size);
+    reflow_sha256_final(&c, digest);
+    hex_of(digest, hex);
+    {
+        char leaf[128];
+        wchar_t wleaf[128];
+        snprintf(leaf, sizeof(leaf), "qt6-reflow-payload-%.16s.dll", hex);
+        MultiByteToWideChar(CP_UTF8, 0, leaf, -1, wleaf, 127);
+        join_path(dll_path_out, cap, dir, wleaf);
+    }
+    {
+        unsigned char have[32];
+        if (sha256_file(dll_path_out, have) == 0 && memcmp(have, digest, 32) == 0)
+            return 0;
+    }
+    CreateDirectoryW(dir, NULL);
+    {
+        wchar_t tmp[32768];
+        join_path_a(tmp, 32767, dir, "payload-tmp.dll");
+        f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (f == INVALID_HANDLE_VALUE)
+            return -1;
+        if (!WriteFile(f, bytes, size, &written, NULL) || written != size) {
+            CloseHandle(f);
+            return -1;
+        }
+        CloseHandle(f);
+        if (!MoveFileExW(tmp, dll_path_out, MOVEFILE_REPLACE_EXISTING))
+            return -1;
+    }
+    return 0;
+}
+
+/* Exclusive single-flight lock (mirrors probe's msvcrt LK_NBLCK). */
+static int acquire_lock(const wchar_t *dir, HANDLE *out) {
+    wchar_t path[32768];
+    HANDLE f;
+    OVERLAPPED ov;
+    join_path_a(path, 32767, dir, REFLOW_LOCK_FILE);
+    CreateDirectoryW(dir, NULL);
+    f = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE)
+        return -1;
+    memset(&ov, 0, sizeof(ov));
+    if (!LockFileEx(f, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov)) {
+        CloseHandle(f);
+        return -1;
+    }
+    *out = f;
+    return 0;
+}
+
+static volatile LONG g_ctrl_break = 0;
+
+static BOOL WINAPI ctrl_handler(DWORD type) {
+    if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT || type == CTRL_CLOSE_EVENT) {
+        InterlockedExchange(&g_ctrl_break, 1);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* Geometry verification after apply (mirrors probe's fences). */
+static int verify_reflow_geometry(double main_w0, double main_h0, double content_h0,
+                                  const ReflowBlock *after) {
+    if (after->main_w != main_w0 || after->main_h != main_h0)
+        return -1;
+    if (after->loader_visible)
+        return -1;
+    if (fabs(after->content_h - after->main_h) > 1.0)
+        return -1;
+    if (after->content_h <= content_h0)
+        return -1;
+    return 0;
+}
+
+static void print_block_json(const ReflowBlock *b) {
+    if (b->json_len > 0 && b->json_len < REFLOW_JSON_CAP)
+        printf("%.*s\n", b->json_len, b->json);
+    fflush(stdout);
+}
+
+int wmain(int argc, wchar_t **argv) {
+    Options o;
+    wchar_t target_dir[32768], dll_path[32768];
+    HANDLE lock = NULL, target = NULL, parent = NULL;
+    Session sess;
+    HWND hwnd;
+    DWORD pid;
+    ReflowBlock before, after, insp, app;
+    int exit_code = 0;
+    memset(&sess, 0, sizeof(sess));
+    if (parse_options(argc, argv, &o) != 0)
+        return 2;
+    if (o.protocol_version) {
+        printf(REFLOW_PROTOCOL "\n");
+        return 0;
+    }
+    if (o.control_dir[0] == 0) {
+        /* Frozen default mirrors probe's evidence/private; the Rust
+         * launcher always passes --control-dir. */
+        wchar_t exe[32768];
+        GetModuleFileNameW(NULL, exe, 32767);
+        wcsncpy(o.control_dir, exe, 32767);
+        {
+            wchar_t *s = wcsrchr(o.control_dir, L'\\');
+            if (s != NULL)
+                *s = 0;
+        }
+    }
+    if (o.stop) {
+        CreateDirectoryW(o.control_dir, NULL);
+        if (write_text_file(o.control_dir, REFLOW_STOP_FILE, REFLOW_STOP_CONTENT) != 0) {
+            fprintf(stderr, "cannot write stop file\n");
+            return 1;
+        }
+        printf("Requested runtime reflow restore and detach.\n");
+        return 0;
+    }
+    if (o.hold && !o.apply) {
+        fprintf(stderr, "--hold requires --apply\n");
+        return 2;
+    }
+    if (o.test_enforcement && !o.apply) {
+        fprintf(stderr, "--test-enforcement requires --apply\n");
+        return 2;
+    }
+    if (o.test_gates) {
+        int gate = reflow_test_gates();
+        printf("{\"valid_candidate_accepted\":%s,\"qt_property_writes\":0}\n",
+               gate == 0 ? "true" : "false");
+        if (gate != 0) {
+            fprintf(stderr, "Fence test failed: case %d\n", gate);
+            return 1;
+        }
+        return 0;
+    }
+    if (o.parent_pid != 0) {
+        parent = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)o.parent_pid);
+        if (parent == NULL) {
+            fprintf(stderr, "Native launcher is no longer running\n");
+            return 1;
+        }
+    }
+    if (o.pid < 0) {
+        o.pid = discover_pid();
+        if (o.pid < 0) {
+            fprintf(stderr, "Expected one running KakaoTalkUI.exe\n");
+            return 1;
+        }
+    }
+    pid = (DWORD)o.pid;
+    if (verified_image(pid, target_dir, 32767) != 0)
+        return 1;
+    if (o.hwnd != 0) {
+        DWORD wpid = 0;
+        hwnd = (HWND)(uintptr_t)o.hwnd;
+        GetWindowThreadProcessId(hwnd, &wpid);
+        if (wpid != pid || !IsWindow(hwnd)) {
+            fprintf(stderr, "Given HWND does not belong to the target\n");
+            return 1;
+        }
+    } else {
+        hwnd = discover_main_window(pid);
+        if (hwnd == NULL) {
+            fprintf(stderr, "Expected one verified main window\n");
+            return 1;
+        }
+    }
+    if (o.apply) {
+        if (acquire_lock(o.control_dir, &lock) != 0) {
+            fprintf(stderr, "A runtime reflow experiment is already active\n");
+            return 1;
+        }
+        {
+            wchar_t stop[32768];
+            join_path_a(stop, 32767, o.control_dir, REFLOW_STOP_FILE);
+            DeleteFileW(stop);
+        }
+    }
+    if (stage_payload_dll(o.control_dir, dll_path, 32767) != 0)
+        return 1;
+    /* The loader reports backslashes; normalize once for exact matching. */
+    for (wchar_t *p = dll_path; *p != 0; p++)
+        if (*p == L'/')
+            *p = L'\\';
+    target = OpenProcess(PROCESS_CREATE_THREAD | PROCESS_VM_OPERATION | PROCESS_VM_WRITE
+                             | PROCESS_VM_READ | PROCESS_QUERY_INFORMATION | SYNCHRONIZE,
+                         FALSE, pid);
+    if (target == NULL) {
+        fprintf(stderr, "cannot open target process\n");
+        return 1;
+    }
+    if (inject_payload(target, dll_path, &sess) != 0)
+        return 1;
+    memset(&insp, 0, sizeof(insp));
+    insp.op = OP_INSPECT;
+    insp.hwnd = (uint64_t)(uintptr_t)hwnd;
+    if (run_remote_op(&sess, &insp) != RES_OK || insp.status != RES_OK) {
+        fprintf(stderr, "initial inspect refused (status %d json_len=%u nodes=%d incomplete=%d)\n",
+                insp.status, insp.json_len, insp.node_count, insp.incomplete);
+        print_block_json(&insp);
+        unload_payload(&sess);
+        CloseHandle(target);
+        if (parent != NULL)
+            CloseHandle(parent);
+        return 1;
+    }
+    if (write_text_file(o.control_dir, REFLOW_INSPECT_FILE, insp.json) != 0) {
+        unload_payload(&sess);
+        return 1;
+    }
+    print_block_json(&insp);
+    if (!o.apply) {
+        unload_payload(&sess);
+        CloseHandle(target);
+        if (parent != NULL)
+            CloseHandle(parent);
+        return 0;
+    }
+    /* Reuse the accepted inspect as the before snapshot. */
+    memcpy(&before, &insp, sizeof(before));
+    {
+        double main_w0, main_h0, content_h0;
+        int failed = 0;
+        memset(&app, 0, sizeof(app));
+        app.op = OP_APPLY;
+        app.hwnd = (uint64_t)(uintptr_t)hwnd;
+        if (run_remote_op(&sess, &app) != RES_OK || app.status != RES_OK) {
+            fprintf(stderr, "apply refused (status %d)\n", app.status);
+            unload_payload(&sess);
+            return 1;
+        }
+        main_w0 = app.main_w;
+        main_h0 = app.main_h;
+        content_h0 = app.content_h;
+        Sleep(1000);
+        memset(&after, 0, sizeof(after));
+        after.op = OP_INSPECT;
+        after.hwnd = (uint64_t)(uintptr_t)hwnd;
+        if (run_remote_op(&sess, &after) != RES_OK || after.status != RES_OK) {
+            fprintf(stderr, "post-apply inspect refused\n");
+            goto restore_and_fail;
+        }
+        if (verify_reflow_geometry(main_w0, main_h0, content_h0, &after) != 0) {
+            fprintf(stderr, "Reflow geometry verification failed; restoring\n");
+            goto restore_and_fail;
+        }
+        {
+            char extra[REFLOW_JSON_CAP + 256];
+            int n = snprintf(extra, sizeof(extra),
+                             ",\"before\":%s,\"after\":%s,\"status\":\"%s\",\"geometry_verified\":true",
+                             before.json_len ? before.json : "null", after.json_len ? after.json : "null",
+                             ST_APPLIED);
+            (void)n;
+            /* before/after can exceed the state buffer; the full result
+             * goes to the artifact file, the state stays small. */
+            if (write_text_file(o.control_dir, REFLOW_APPLY_FILE, extra) != 0) {
+                goto restore_and_fail;
+            }
+            printf("%s\n", extra);
+        }
+        if (o.test_enforcement) {
+            ReflowBlock show, maint, corrected;
+            memset(&show, 0, sizeof(show));
+            show.op = OP_SET_VISIBLE;
+            show.hwnd = (uint64_t)(uintptr_t)hwnd;
+            show.loader_ptr = app.loader_ptr;
+            show.value = 1;
+            if (run_remote_op(&sess, &show) != RES_OK || show.status != RES_OK) {
+                fprintf(stderr, "enforcement probe refused\n");
+                goto restore_and_fail;
+            }
+            Sleep(800);
+            memset(&maint, 0, sizeof(maint));
+            maint.op = OP_MAINTAIN;
+            maint.hwnd = (uint64_t)(uintptr_t)hwnd;
+            maint.loader_ptr = app.loader_ptr;
+            if (run_remote_op(&sess, &maint) != RES_OK) {
+                fprintf(stderr, "enforcement maintain failed\n");
+                goto restore_and_fail;
+            }
+            printf("{\"maintain_valid\":%d,\"maintenance_count\":%d}\n", maint.valid,
+                   maint.maintenance_count);
+            /* Let the QML layout settle (polish frame) before re-measuring;
+             * production maintain re-checks continuously anyway. */
+            Sleep(1000);
+            memset(&corrected, 0, sizeof(corrected));
+            corrected.op = OP_INSPECT;
+            corrected.hwnd = (uint64_t)(uintptr_t)hwnd;
+            if (run_remote_op(&sess, &corrected) != RES_OK || corrected.status != RES_OK) {
+                fprintf(stderr, "enforcement re-inspect refused\n");
+                goto restore_and_fail;
+            }
+            print_block_json(&corrected);
+            if (corrected.loader_visible
+                || fabs(corrected.content_h - corrected.main_h) > 1.0) {
+                fprintf(stderr, "Visibility enforcement failed; restoring\n");
+                goto restore_and_fail;
+            }
+            printf("{\"enforcement_corrected\":true}\n");
+        }
+        {
+            char extra[128];
+            snprintf(extra, sizeof(extra), ",\"target_pid\":%lu,\"geometry_verified\":true",
+                     (unsigned long)pid);
+            if (write_state(o.control_dir, o.session_id, ST_APPLIED, extra) != 0) {
+                goto restore_and_fail;
+            }
+        }
+        if (o.hold) {
+            int tick = 0;
+            SetConsoleCtrlHandler(ctrl_handler, TRUE);
+            printf("Holding native QML reflow. Ctrl+C restores the Loader and detaches.\n");
+            for (;;) {
+                if (g_ctrl_break || stop_requested(o.control_dir))
+                    break;
+                if (parent != NULL && WaitForSingleObject(parent, 0) == WAIT_OBJECT_0)
+                    break;
+                if (WaitForSingleObject(target, 0) == WAIT_OBJECT_0) {
+                    if (write_state(o.control_dir, o.session_id, ST_DETACHED, NULL) != 0)
+                        exit_code = 1;
+                    goto detach_only;
+                }
+                Sleep(200);
+                if (++tick % 3 == 0) {
+                    ReflowBlock m;
+                    memset(&m, 0, sizeof(m));
+                    m.op = OP_MAINTAIN;
+                    m.hwnd = (uint64_t)(uintptr_t)hwnd;
+                    m.loader_ptr = app.loader_ptr;
+                    m.maintenance_count = 0;
+                    if (run_remote_op(&sess, &m) != RES_OK || !m.valid) {
+                        char extra[128];
+                        snprintf(extra, sizeof(extra), ",\"target_pid\":%lu", (unsigned long)pid);
+                        write_state(o.control_dir, o.session_id, ST_REIDENTIFY, extra);
+                        break;
+                    }
+                }
+            }
+            SetConsoleCtrlHandler(ctrl_handler, FALSE);
+        }
+        goto restore_tail;
+restore_and_fail:
+        failed = 1;
+restore_tail: {
+            ReflowBlock res, fin;
+            char extra[160];
+            memset(&res, 0, sizeof(res));
+            res.op = OP_RESTORE;
+            res.hwnd = (uint64_t)(uintptr_t)hwnd;
+            res.loader_ptr = app.loader_ptr;
+            res.value = 1; /* original visibility was visible */
+            if (run_remote_op(&sess, &res) != RES_OK || res.status != RES_OK) {
+                fprintf(stderr, "Restore failed; restart KakaoTalk to reset its original QML\n");
+                snprintf(extra, sizeof(extra), ",\"target_pid\":%lu", (unsigned long)pid);
+                write_state(o.control_dir, o.session_id, ST_RESTORE_FAILED, extra);
+                failed = 1;
+            } else {
+                Sleep(300);
+                memset(&fin, 0, sizeof(fin));
+                fin.op = OP_INSPECT;
+                fin.hwnd = (uint64_t)(uintptr_t)hwnd;
+                if (run_remote_op(&sess, &fin) == RES_OK && fin.status == RES_OK) {
+                    if (write_text_file(o.control_dir, REFLOW_RESTORED_FILE, fin.json) == 0)
+                        print_block_json(&fin);
+                }
+                snprintf(extra, sizeof(extra), ",\"target_pid\":%lu", (unsigned long)pid);
+                if (write_state(o.control_dir, o.session_id, ST_RESTORED, extra) != 0)
+                    failed = 1;
+            }
+            unload_payload(&sess);
+            if (lock != NULL) {
+                UnlockFile(lock, 0, 0, 1, 0);
+                CloseHandle(lock);
+            }
+            {
+                wchar_t stop[32768];
+                join_path_a(stop, 32767, o.control_dir, REFLOW_STOP_FILE);
+                DeleteFileW(stop);
+            }
+            CloseHandle(target);
+            if (parent != NULL)
+                CloseHandle(parent);
+            return failed ? 1 : 0;
+        }
+detach_only:
+        unload_payload(&sess);
+        if (lock != NULL) {
+            UnlockFile(lock, 0, 0, 1, 0);
+            CloseHandle(lock);
+        }
+        CloseHandle(target);
+        if (parent != NULL)
+            CloseHandle(parent);
+        return exit_code;
+    }
+    return 1;
+}
+
+

@@ -74,7 +74,7 @@ fn embed_reflow_helper() {
         if std::env::var("PROFILE").unwrap_or_default() == "release"
             && std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows"
         {
-            panic!("build the bundled runtime first: scripts/build_reflow_helper.ps1 -InstallDependencies");
+            panic!("build the bundled runtime first: scripts/build_native_reflow.ps1");
         }
         "pub const HELPER_BYTES: &[u8] = &[];\n".to_string()
     };

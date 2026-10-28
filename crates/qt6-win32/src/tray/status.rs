@@ -1,0 +1,146 @@
+//! 트레이 표시 스냅샷·문구 (SRP: Win32 없는 순수 렌더링, 단위 테스트).
+
+/// 툴팁·메뉴 헤더용 스냅샷. watch 루프가 매 틱 채워서 넘긴다.
+#[derive(Debug, Clone, Default)]
+pub struct TraySnapshot {
+    /// 차단 모드 (apply_mode).
+    pub enabled: bool,
+    /// 로그인 자동 시작 등록 여부.
+    pub startup: bool,
+    /// 후크 없음 → 주기 재평가 폴백 중.
+    pub hook_degraded: bool,
+    /// 누적 라운드.
+    pub rounds: u64,
+    /// 최근 라운드 확정 광고 수.
+    pub confirmed_ads: u32,
+    /// 누적 은닉 수 (레거시 경로).
+    pub hidden_total: u32,
+    /// 누적 복원 실패 수.
+    pub restore_failures: u32,
+    /// 메인 창 미식별 중.
+    pub main_missing: bool,
+    /// 최근 상태 한 줄 (폴백).
+    pub last_status: String,
+}
+
+/// 알림 영역 툴팁 한 장 (NIF_TIP, 127 wchar 상한).
+pub fn tray_tooltip(snapshot: &TraySnapshot) -> String {
+    let mut text = format!(
+        "카카오톡 Qt6 광고 차단기\n차단 {} · {}라운드 · 광고 {}건 · 숨김 {}건",
+        on_off(snapshot.enabled),
+        snapshot.rounds,
+        snapshot.confirmed_ads,
+        snapshot.hidden_total,
+    );
+    if snapshot.restore_failures > 0 {
+        text.push_str(&format!("\n복원 실패 {}건", snapshot.restore_failures));
+    }
+    if snapshot.hook_degraded {
+        text.push_str("\n후크 없음 · 주기 재평가 중");
+    }
+    if snapshot.main_missing {
+        text.push_str("\n메인 창 미식별(판정 보류)");
+    }
+    truncate_utf16(&text, 127)
+}
+
+/// 메뉴 상단 회색 헤더 줄들.
+pub fn tray_menu_lines(snapshot: &TraySnapshot) -> Vec<String> {
+    let mut lines = vec![
+        "카카오톡 Qt6 광고 차단기".to_string(),
+        format!(
+            "차단 {} · {}라운드 · 광고 {}건 · 숨김 {}건",
+            on_off(snapshot.enabled),
+            snapshot.rounds,
+            snapshot.confirmed_ads,
+            snapshot.hidden_total,
+        ),
+    ];
+    if snapshot.restore_failures > 0 {
+        lines.push(format!(
+            "복원 실패 {}건 (초기화 가능)",
+            snapshot.restore_failures
+        ));
+    }
+    if snapshot.hook_degraded {
+        lines.push("후크 없음 · 주기 재평가 중".into());
+    }
+    if snapshot.main_missing {
+        lines.push("메인 창 미식별(판정 보류)".into());
+    }
+    lines
+}
+
+fn on_off(value: bool) -> &'static str {
+    if value {
+        "ON"
+    } else {
+        "OFF"
+    }
+}
+
+fn truncate_utf16(text: &str, max_units: usize) -> String {
+    if text.encode_utf16().count() <= max_units {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut units = 0usize;
+    for ch in text.chars() {
+        let len = ch.len_utf16();
+        if units + len > max_units {
+            break;
+        }
+        units += len;
+        out.push(ch);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn full() -> TraySnapshot {
+        TraySnapshot {
+            enabled: true,
+            startup: true,
+            hook_degraded: true,
+            rounds: 12,
+            confirmed_ads: 1,
+            hidden_total: 3,
+            restore_failures: 2,
+            main_missing: true,
+            last_status: "관찰 중".into(),
+        }
+    }
+
+    #[test]
+    fn menu_lines_report_counters_and_flags() {
+        let lines = tray_menu_lines(&full());
+        assert!(lines.iter().any(|l| l.contains("차단 ON")));
+        assert!(lines.iter().any(|l| l.contains("12라운드")));
+        assert!(lines.iter().any(|l| l.contains("광고 1건")));
+        assert!(lines.iter().any(|l| l.contains("숨김 3건")));
+        assert!(lines.iter().any(|l| l.contains("복원 실패 2건")));
+        assert!(lines.iter().any(|l| l.contains("후크 없음")));
+        assert!(lines.iter().any(|l| l.contains("메인 창 미식별")));
+    }
+
+    #[test]
+    fn menu_lines_omit_clean_rows() {
+        let lines = tray_menu_lines(&TraySnapshot::default());
+        assert!(!lines.iter().any(|l| l.contains("복원 실패")));
+        assert!(!lines.iter().any(|l| l.contains("후크 없음")));
+        assert!(!lines.iter().any(|l| l.contains("메인 창 미식별")));
+    }
+
+    #[test]
+    fn tooltip_fits_the_win32_limit() {
+        let mut snap = full();
+        snap.rounds = u64::MAX;
+        snap.last_status = "x".repeat(500);
+        let tip = tray_tooltip(&snap);
+        assert!(tip.encode_utf16().count() <= 127);
+        assert!(tip.starts_with("카카오톡 Qt6 광고 차단기"));
+    }
+}

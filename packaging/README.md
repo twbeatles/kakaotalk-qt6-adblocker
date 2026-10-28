@@ -20,17 +20,20 @@ kakaotalk-qt6-adblocker-vX.Y.Z.zip
 `cargo build` 시 바이너리에 리소스로 자동 임베딩됩니다.
 
 ```powershell
-.\scripts\build_reflow_helper.ps1 -InstallDependencies
+.\scripts\build_native_reflow.ps1
 cargo build --release -p qt6-app -p qt6-updater
 ```
 
-기본 레이아웃 제거에 필요한 Frida/Python 실행기는 PyInstaller 단일 EXE로 만든 뒤
-본체에 포함한다. 사용자의 Python 설치는 필요 없다. 빌드 시 실행기가 없으면
-Windows 릴리스 빌드를 중단한다. `QT6_REFLOW_HELPER_PATH`로 다른 빌드 산출물을
-명시할 수 있으며, 그 파일도 본체에 바이트로 포함된다.
+레이아웃 제거 실행기는 C로 직접 작성한 네이티브 단일 EXE다
+(인젝터 + Qt 페이로드 DLL 내장, 약 0.3MB). 빌드에는 MSVC가 필요하며
+추가 런타임 의존성은 없다. 본체에 바이트로 포함되며, 빌드 시 실행기가
+없으면 Windows 릴리스 빌드를 중단한다. `QT6_REFLOW_HELPER_PATH`로 다른
+빌드 산출물을 명시할 수 있으며, 그 파일도 본체에 바이트로 포함된다.
 
 첫 실행 시 `%APPDATA%/KakaoTalkQt6AdBlocker/reflow-runtime/`에 해시별 캐시를
 만들어 실행한다. 본체 종료·트레이 복원·`--stop` 요청은 내부 상태 복원과 연결된다.
+실행 원리·프로토콜은 `native/reflow/` 소스와
+`scripts/experimental/qt_reflow_agent.js` (동작 명세) 참조.
 
 산출물: `target/release/kakaotalk-qt6-adblocker.exe`,
 `target/release/qt6-updater.exe`.
