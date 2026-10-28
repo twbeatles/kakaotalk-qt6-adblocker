@@ -1,0 +1,84 @@
+//! 스냅샷 수집: 대상 PID로 범위를 좁힌 뒤 `WindowNode` 트리 구성.
+//!
+//! 전역 데스크톱 전체 수집 금지 — 검증된 KakaoTalk PID의 창만 수집한다 (I03, I11).
+
+use qt6_core::{find_main_window, WindowNode};
+
+use super::api::Win32Backend;
+
+/// 스냅샷 한계 (I11 BoundedResources).
+pub const MAX_TOP_WINDOWS: usize = 512;
+pub const MAX_CHILD_DEPTH: usize = 4;
+pub const MAX_CHILD_LINKS: usize = 64;
+pub const ADFIT_TOKEN: &str = "AdFit NAS Advertisement";
+
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotStats {
+    pub top_seen: usize,
+    pub top_kept: usize,
+    pub adfit_probes: usize,
+    pub incomplete: usize,
+}
+
+/// 대상 PID의 최상위 창만 수집해 `WindowNode` 목록으로 만든다.
+///
+/// `has_adfit_child`가 `None`이면 불완전 관찰로 표시하고 호출자는 무조작한다.
+pub fn collect_snapshot<B: Win32Backend>(
+    backend: &B,
+    target_pid: u32,
+    stats: &mut SnapshotStats,
+) -> Vec<WindowNode> {
+    let mut tops = backend.enum_top_windows();
+    stats.top_seen = tops.len();
+    tops.truncate(MAX_TOP_WINDOWS);
+
+    let mut out = Vec::new();
+    for hwnd in tops {
+        let Some(pid) = backend.window_pid(hwnd) else {
+            stats.incomplete += 1;
+            continue;
+        };
+        if pid != target_pid {
+            continue;
+        }
+        let Some(mut node) = backend.window_detail(hwnd) else {
+            stats.incomplete += 1;
+            continue;
+        };
+        // 그래프 링크용 자식 목록 (상한 적용). 실패해도 전체를 버리지 않는다.
+        let mut kids = backend.child_windows(hwnd);
+        kids.truncate(MAX_CHILD_LINKS);
+        node.children = kids;
+        stats.adfit_probes += 1;
+        node.has_adfit_child = backend.subtree_has_token(hwnd, ADFIT_TOKEN, MAX_CHILD_DEPTH);
+        if node.has_adfit_child.is_none() {
+            stats.incomplete += 1;
+        }
+        out.push(node);
+    }
+    stats.top_kept = out.len();
+    out.sort_by_key(|n| n.hwnd);
+    out
+}
+
+/// 스냅샷 빌더: 수집 + 메인 창 식별을 한 번에.
+pub struct SnapshotBuilder<'a, B: Win32Backend> {
+    backend: &'a B,
+    target_pid: u32,
+}
+
+impl<'a, B: Win32Backend> SnapshotBuilder<'a, B> {
+    pub fn new(backend: &'a B, target_pid: u32) -> Self {
+        Self {
+            backend,
+            target_pid,
+        }
+    }
+
+    pub fn build(&self) -> (Vec<WindowNode>, Option<WindowNode>, SnapshotStats) {
+        let mut stats = SnapshotStats::default();
+        let nodes = collect_snapshot(self.backend, self.target_pid, &mut stats);
+        let main = find_main_window(&nodes).cloned();
+        (nodes, main, stats)
+    }
+}

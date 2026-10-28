@@ -1,0 +1,898 @@
+//! CLI 진입점: 기본 `--shadow`(관찰 전용), 명시적 `--apply`만 변경한다.
+//!
+//! 종료 코드: 0=정상, 2=지원 외 OS, 3=미검증 빌드, 4=관찰 오류,
+//! 5=복원 실패, 6=권한·타깃 검증 실패.
+
+use std::path::PathBuf;
+
+use clap::Parser;
+use qt6_app::{config, update};
+use qt6_core::LayoutProfile;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "kakaotalk-qt6-adblocker",
+    version,
+    about = "KakaoTalk Qt6 하단 배너 외부 무손상 관리자 (기본 관찰 전용)"
+)]
+struct Cli {
+    /// 환경·프로세스·프로파일 준비 상태 보고.
+    #[arg(long)]
+    self_check: bool,
+
+    /// JSON 출력 (self-check/dump-tree/shadow와 조합).
+    #[arg(long)]
+    json: bool,
+
+    /// 타깃 버전·PID·서명 요약 출력 (민감정보 무기록).
+    #[arg(long)]
+    inspect: bool,
+
+    /// 창 트리를 JSON으로 덤프.
+    #[arg(long)]
+    dump_tree: bool,
+
+    /// 덤프 시 제목 마스킹 (기본 켜짐).
+    #[arg(long, default_value_t = true)]
+    redact: bool,
+
+    /// 관찰만 수행하고 변경 0건 (기본 모드).
+    #[arg(long)]
+    shadow: bool,
+
+    /// 검증된 독립 광고 HWND만 SW_HIDE로 은닉.
+    #[arg(long)]
+    apply: bool,
+
+    /// 서명된 업데이트가 있는지 확인만 한다 (다운로드 없음).
+    #[arg(long)]
+    check_update: bool,
+
+    /// 서명된 업데이트를 다운로드·스테이징 후 헬퍼에 인계하고 종료한다.
+    #[arg(long)]
+    update: bool,
+
+    /// 상주 모드: 이벤트 기반 관찰/적용 루프 (Ctrl+C로 종료 시 복원).
+    /// `--apply`와 함께 주면 검증된 광고만 지속적으로 은닉한다.
+    #[arg(long)]
+    watch: bool,
+
+    /// 로그인 시 상주 관찰(`--watch` 섀도우) 자동 시작 등록.
+    #[arg(long)]
+    register_startup: bool,
+
+    /// 시작프로그램 등록 해제.
+    #[arg(long)]
+    unregister_startup: bool,
+
+    /// 시작프로그램 등록 상태 확인.
+    #[arg(long)]
+    startup_status: bool,
+
+    /// 덤프·섀도우에서 제목 마스킹 비활성화 (로컬 진단용).
+    #[arg(long)]
+    no_redact: bool,
+
+    /// 숨긴 창을 SW_SHOWNA로 복원 후 계속 실행(단발 실행에서는 복원 후 종료).
+    #[arg(long)]
+    off: bool,
+
+    /// 저널 복원 후 종료.
+    #[arg(long)]
+    restore_and_exit: bool,
+
+    /// 프로파일 경로.
+    #[arg(long, default_value = "profiles/beta-26.9.2.447.json")]
+    profile: PathBuf,
+
+    /// 관찰 반복 횟수 (`--shadow` 전용).
+    #[arg(long, default_value_t = 1)]
+    rounds: u32,
+
+    /// 라운드 간 대기 ms (`--shadow` 전용) / `--watch` 주기 재평가 간격 하한.
+    #[arg(long, default_value_t = 500)]
+    interval_ms: u64,
+}
+
+fn exit_code_for(code: i32) -> ! {
+    std::process::exit(code);
+}
+
+fn load_profile(path: &PathBuf) -> Result<LayoutProfile, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("profile read failed: {e}"))?;
+    LayoutProfile::parse_json(&text).map_err(|e| format!("profile invalid: {e}"))
+}
+
+fn main() {
+    let cli = Cli::parse();
+
+    if cli.self_check {
+        run_self_check(&cli);
+        return;
+    }
+
+    if cli.register_startup || cli.unregister_startup || cli.startup_status {
+        run_startup(&cli);
+        return;
+    }
+
+    if cli.check_update {
+        run_check_update(&cli);
+        return;
+    }
+
+    if cli.update {
+        run_update(&cli);
+        return;
+    }
+
+    let profile = match load_profile(&cli.profile) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {e}");
+            exit_code_for(4);
+        }
+    };
+
+    if cli.inspect {
+        run_inspect(&profile, &cli);
+        return;
+    }
+
+    if cli.dump_tree {
+        run_dump_tree(&profile, &cli);
+        return;
+    }
+
+    if cli.restore_and_exit || cli.off {
+        run_restore(&profile, &cli, cli.restore_and_exit);
+        return;
+    }
+
+    if cli.shadow {
+        run_shadow(&profile, &cli);
+        return;
+    }
+
+    if cli.watch {
+        run_watch(&profile, &cli);
+        return;
+    }
+
+    if cli.apply {
+        guard_single_instance();
+        run_apply(&profile, &cli);
+        return;
+    }
+
+    // 기본: shadow.
+    run_shadow(&profile, &cli);
+}
+
+fn run_self_check(cli: &Cli) {
+    let os = std::env::consts::OS;
+    let desktop = qt6_win32::ensure_default_desktop()
+        .map(|_| "ok")
+        .unwrap_or("unavailable");
+    #[cfg(windows)]
+    let targets = qt6_win32::find_pids_by_name("KakaoTalkUI.exe").len();
+    #[cfg(not(windows))]
+    let targets = 0usize;
+    let profile_status = load_profile(&cli.profile)
+        .map(|p| format!("ok({})", p.profile_id))
+        .unwrap_or_else(|e| e);
+    let update_channel = if config::UPDATE_PUBLIC_KEY_B64.is_empty() {
+        "unconfigured (signing key not issued)".to_string()
+    } else {
+        update::MANIFEST_URL.to_string()
+    };
+
+    if cli.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "os": os,
+                "desktop_binding": desktop,
+                "target_processes": targets,
+                "profile": profile_status,
+                "app_version": config::VERSION,
+                "update_channel": update_channel,
+                "rea": "NOT_RUN",
+                "mode": "shadow-capable",
+            })
+        );
+    } else {
+        println!("os: {os}");
+        println!("app_version: {}", config::VERSION);
+        println!("desktop_binding: {desktop}");
+        println!("target_processes(KakaoTalkUI.exe): {targets}");
+        println!("profile: {profile_status}");
+        println!("update_channel: {update_channel}");
+        println!("rea: NOT_RUN (runtime observation only)");
+    }
+}
+
+/// 변경 동작 전 단일 인스턴스 확보. 이미 실행 중이면 종료 코드 6.
+fn guard_single_instance() {
+    #[cfg(windows)]
+    {
+        match qt6_win32::InstanceMutex::acquire() {
+            Ok(_guard) => {
+                // 프로세스 종료까지 유지해야 하므로 의도적으로 해제하지 않는다.
+                std::mem::forget(_guard);
+            }
+            Err(_) => {
+                eprintln!("error: another instance is already running");
+                exit_code_for(6);
+            }
+        }
+    }
+}
+
+fn run_check_update(cli: &Cli) {
+    match update::check_for_update() {
+        Ok(manifest) => {
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "update_available": true,
+                        "version": manifest.version,
+                        "tag": manifest.tag,
+                        "artifact_url": manifest.artifact_url,
+                        "sha256": manifest.sha256,
+                        "size": manifest.size,
+                    })
+                );
+            } else {
+                println!("update available: {} ({})", manifest.version, manifest.tag);
+                println!("artifact: {}", manifest.artifact_url);
+            }
+        }
+        Err(update::UpdateError::NoUpdate) => {
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::json!({"update_available": false, "version": config::VERSION})
+                );
+            } else {
+                println!("already on the latest version ({})", config::VERSION);
+            }
+        }
+        Err(err) => {
+            eprintln!("error: update check failed: {err}");
+            exit_code_for(4);
+        }
+    }
+}
+
+fn run_update(cli: &Cli) {
+    guard_single_instance();
+    if !update::try_begin_update() {
+        eprintln!("error: another update is already in progress");
+        exit_code_for(6);
+    }
+    let result = (|| {
+        let manifest = update::check_for_update()?;
+        if cli.json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "update_available": true,
+                    "version": manifest.version,
+                    "staging": true,
+                })
+            );
+        } else {
+            println!("update found: {}, downloading...", manifest.version);
+        }
+        update::apply_update(&manifest)?;
+        Ok::<_, update::UpdateError>(manifest.version)
+    })();
+    update::end_update();
+    match result {
+        Ok(version) => {
+            // 헬퍼가 교체하려면 이 프로세스가 종료돼야 한다.
+            qt6_app::log::log_event(
+                &config::runtime_paths().log_file,
+                &format!("update staged {version}"),
+            );
+            println!("staged update {version}; exiting so the helper can swap binaries.");
+            std::process::exit(0);
+        }
+        Err(update::UpdateError::NoUpdate) => {
+            println!("already on the latest version ({})", config::VERSION);
+        }
+        Err(err) => {
+            eprintln!("error: update failed: {err}");
+            exit_code_for(4);
+        }
+    }
+}
+
+#[cfg(windows)]
+static WATCH_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+unsafe extern "system" fn watch_ctrl_handler(_event: u32) -> windows::core::BOOL {
+    WATCH_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+    windows::core::BOOL(1)
+}
+
+/// 상주 모드: WinEventHook 이벤트 + 주기 재평가 + 드리프트 중단.
+fn run_watch(profile: &LayoutProfile, cli: &Cli) {
+    #[cfg(not(windows))]
+    {
+        let _ = (profile, cli);
+        eprintln!("error: watch requires Windows (Win32)");
+        exit_code_for(2);
+    }
+    #[cfg(windows)]
+    {
+        use crossbeam_channel::bounded;
+        use qt6_engine::Engine;
+        use qt6_win32::RealWin32;
+
+        guard_single_instance();
+        let _config_guard = match qt6_win32::ConfigMutex::acquire() {
+            Ok(g) => g,
+            Err(_) => {
+                eprintln!("error: configuration is busy (another instance holds it)");
+                exit_code_for(6);
+            }
+        };
+        let apply_mode = cli.apply;
+        let mut pid = match discover_target_pid() {
+            Some(p) => p,
+            None => {
+                eprintln!("error: KakaoTalkUI.exe not running");
+                exit_code_for(6);
+            }
+        };
+        if apply_mode && !verify_current_build(profile, pid) {
+            eprintln!("error: unverified build (hash/signature/path mismatch) — no touch");
+            exit_code_for(3);
+        }
+        unsafe {
+            let _ = windows::Win32::System::Console::SetConsoleCtrlHandler(
+                Some(watch_ctrl_handler),
+                true,
+            );
+        }
+        let _ = qt6_win32::ensure_default_desktop();
+        let mut engine = Engine::new();
+        engine.profile_rule = Some(profile.rules.bottom_banner.clone());
+        engine.profile_allows_mutation = profile.allow_mutation;
+        let paths = config::runtime_paths();
+        engine.load_journal(&paths.journal_file);
+        let mut start = qt6_win32::process_start_time(pid).unwrap_or(0);
+
+        // 후크 전용 스레드 (COM MTA + 메시지 펌프). 설치 실패 시
+        // 주기 재평가 폴백으로 동작한다.
+        let (stop_tx, stop_rx) = bounded::<()>(1);
+        let hook_events = qt6_win32::spawn_hook_thread(pid, 256, stop_rx);
+        if hook_events.is_none() {
+            eprintln!("warning: WinEventHook unavailable; falling back to periodic polling");
+        }
+
+        let tick_ms = cli.interval_ms.max(1000);
+        let mut last_full = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(3600))
+            .unwrap_or_else(std::time::Instant::now);
+        let mut last_drift_check = std::time::Instant::now();
+        let mut suspended = false;
+        let mut rounds: u64 = 0;
+
+        println!(
+            "watch: pid={pid} mode={} (Ctrl+C to stop and restore)",
+            if apply_mode { "apply" } else { "shadow" }
+        );
+        loop {
+            if WATCH_STOP.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            // 이벤트 대기 (디바운스) — 타임아웃이면 주기 재평가로 폴백.
+            let got_event = hook_events
+                .as_ref()
+                .map(|rx| {
+                    // 몰려든 이벤트를 비우고 최신 힌트만 남긴다.
+                    let mut any = false;
+                    while rx.try_recv().is_ok() {
+                        any = true;
+                    }
+                    any
+                })
+                .unwrap_or(false)
+                || hook_events.as_ref().is_some_and(|rx| {
+                    rx.recv_timeout(std::time::Duration::from_millis(200))
+                        .is_ok()
+                });
+            let due_full = last_full.elapsed().as_millis() as u64 >= tick_ms;
+            if !got_event && !due_full {
+                continue;
+            }
+            // 디바운스: 몰려든 이벤트를 한 번의 스냅샷으로 합친다.
+            std::thread::sleep(std::time::Duration::from_millis(
+                qt6_engine::DEBOUNCE_MS.min(tick_ms),
+            ));
+            // PID 재확인: 프로세스 재시작 시 타깃을 다시 찾는다.
+            let cur_start = qt6_win32::process_start_time(pid).unwrap_or(0);
+            if cur_start == 0 || (start != 0 && cur_start != start) {
+                match discover_target_pid() {
+                    Some(p) => {
+                        println!(
+                            "watch: target restarted (old pid={pid} new pid={p}); re-identifying"
+                        );
+                        pid = p;
+                        start = qt6_win32::process_start_time(pid).unwrap_or(0);
+                        suspended = false;
+                        last_drift_check = std::time::Instant::now();
+                    }
+                    None => {
+                        println!("watch: target exited; restoring and stopping");
+                        break;
+                    }
+                }
+            }
+            // I10: 주기적 드리프트 검사. 불일치 시 observe-only로 고정.
+            if last_drift_check.elapsed().as_secs() >= 30 {
+                last_drift_check = std::time::Instant::now();
+                if !verify_current_build(profile, pid) {
+                    if !suspended {
+                        println!("watch: build drift detected — suspending mutations");
+                    }
+                    suspended = true;
+                }
+            }
+            rounds += 1;
+            last_full = std::time::Instant::now();
+            if apply_mode && !suspended {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let probe = RealWin32::new();
+                engine.detect_respawns(&probe, pid, start, now_ms);
+                if engine.respawn_circuit_open {
+                    println!("watch: respawn circuit open — mutations suspended");
+                    suspended = true;
+                    let _ = engine.save_journal(&paths.journal_file);
+                    continue;
+                }
+                let conflicts = qt6_win32::find_conflicting_mutators(std::process::id());
+                engine.conflicting_mutator = !conflicts.is_empty();
+                let mut backend = RealWin32::new();
+                let outcome = engine.apply(&mut backend, pid, start, true);
+                if outcome.mutations > 0 {
+                    let _ = engine.save_journal(&paths.journal_file);
+                    println!(
+                        "watch round {rounds}: hidden={:?} denied={:?}",
+                        outcome.hidden, outcome.denied
+                    );
+                }
+            } else {
+                let backend = RealWin32::new();
+                let rows = engine.shadow(&backend, pid, !suspended);
+                let confirmed = rows.iter().filter(|r| r.decision == "CONFIRMED_AD").count();
+                if confirmed > 0 || rounds.is_multiple_of(12) {
+                    println!("watch round {rounds}: confirmed_ads={confirmed} mutations=0");
+                }
+            }
+            let _ = got_event;
+        }
+
+        let _ = stop_tx.try_send(());
+        // 종료 시 복원 (R07: 소유분만).
+        let mut backend = RealWin32::new();
+        let records = engine.restore(&mut backend, pid, start);
+        let _ = engine.save_journal(&paths.journal_file);
+        let failed = records
+            .iter()
+            .filter(|r| r.status == qt6_engine::RestoreStatus::Failed)
+            .count();
+        println!(
+            "watch: stopped after {rounds} rounds; restored {} window(s)",
+            records.len()
+        );
+        std::process::exit(if failed > 0 { 5 } else { 0 });
+    }
+}
+
+fn discover_target_pid() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        qt6_win32::find_pids_by_name("KakaoTalkUI.exe")
+            .into_iter()
+            .next()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+fn run_inspect(profile: &LayoutProfile, cli: &Cli) {
+    let pid = discover_target_pid();
+    if cli.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "profile_id": profile.profile_id,
+                "channel": profile.channel,
+                "expected_exe": profile.binary.executable_name,
+                "expected_version": profile.binary.product_version,
+                "expected_sha256": profile.binary.sha256,
+                "target_pid": pid,
+                "note": "no PII collected",
+            })
+        );
+        return;
+    }
+    println!("profile: {}", profile.profile_id);
+    println!(
+        "target: {} {}",
+        profile.binary.executable_name, profile.binary.product_version
+    );
+    match pid {
+        Some(p) => println!("target_pid: {p}"),
+        None => println!("target_pid: NOT_FOUND (KakaoTalkUI.exe not running?)"),
+    }
+}
+
+fn run_startup(cli: &Cli) {
+    #[cfg(not(windows))]
+    {
+        let _ = cli;
+        eprintln!("error: startup registration requires Windows (Win32)");
+        exit_code_for(2);
+    }
+    #[cfg(windows)]
+    {
+        use qt6_app::settings::AppSettings;
+        let paths = config::runtime_paths();
+        if cli.unregister_startup {
+            if qt6_win32::delete_run_command() {
+                let mut s = AppSettings::load(&paths.settings_file);
+                s.watch_on_startup = false;
+                let _ = s.save(&paths.settings_file);
+                println!("startup: unregistered");
+            } else {
+                eprintln!("error: failed to remove startup entry");
+                exit_code_for(5);
+            }
+            return;
+        }
+        if cli.register_startup {
+            let exe = std::env::current_exe()
+                .unwrap_or_else(|_| PathBuf::from("kakaotalk-qt6-adblocker.exe"));
+            // 자동 시작은 관찰 전용 --watch (섀도우). 자동 --apply는 등록하지 않는다.
+            let command = format!("\"{}\" --watch", exe.display());
+            if qt6_win32::set_run_command(&command) && qt6_win32::ensure_startup_approved_enabled()
+            {
+                let mut s = AppSettings::load(&paths.settings_file);
+                s.watch_on_startup = true;
+                let _ = s.save(&paths.settings_file);
+                qt6_app::log::log_event(&paths.log_file, "startup registered (watch/shadow)");
+                println!("startup: registered: {command}");
+            } else {
+                eprintln!("error: failed to write startup entry");
+                exit_code_for(5);
+            }
+            return;
+        }
+        match qt6_win32::get_run_command() {
+            Some(cmd) => println!("startup: registered: {cmd}"),
+            None => println!("startup: not registered"),
+        }
+    }
+}
+
+fn effective_redact(cli: &Cli) -> bool {
+    cli.redact && !cli.no_redact
+}
+
+fn mask_title(title: &str, redact: bool) -> String {
+    if !redact {
+        return title.to_string();
+    }
+    const KEEP: [&str; 5] = [
+        "카카오톡",
+        "KakaoTalkUI",
+        "AdFit NAS Advertisement",
+        "Chrome Legacy Window",
+        "Chrome_WidgetWin",
+    ];
+    for k in KEEP {
+        if title.contains(k) {
+            return title.to_string();
+        }
+    }
+    "***".to_string()
+}
+
+fn run_dump_tree(profile: &LayoutProfile, cli: &Cli) {
+    #[cfg(not(windows))]
+    {
+        let _ = profile;
+        eprintln!("error: dump-tree requires Windows (Win32)");
+        exit_code_for(2);
+    }
+    #[cfg(windows)]
+    {
+        use qt6_win32::{RealWin32, SnapshotBuilder};
+        let Some(pid) = discover_target_pid() else {
+            eprintln!("error: KakaoTalkUI.exe not running");
+            exit_code_for(6);
+        };
+        let backend = RealWin32::new();
+        let builder = SnapshotBuilder::new(&backend, pid);
+        let (nodes, main, stats) = builder.build();
+        let tree: Vec<_> = nodes
+            .iter()
+            .map(|n| {
+                serde_json::json!({
+                    "hwnd": n.hwnd,
+                    "pid": n.pid,
+                    "class": n.class_name,
+                    "title": mask_title(&n.title, effective_redact(cli)),
+                    "visible": n.visible,
+                    "rect": n.rect,
+                    "owner": n.owner,
+                    "ex_style": format!("{:#X}", n.ex_style),
+                    "has_adfit_child": n.has_adfit_child,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::json!({
+                "profile_id": profile.profile_id,
+                "target_pid": pid,
+                "main_hwnd": main.map(|m| m.hwnd),
+                "stats": {"top_seen": stats.top_seen, "top_kept": stats.top_kept, "incomplete": stats.incomplete},
+                "windows": tree,
+            })
+        );
+    }
+}
+
+fn poll_rounds(cli: &Cli) -> u32 {
+    cli.rounds.max(1)
+}
+
+fn run_shadow(profile: &LayoutProfile, cli: &Cli) {
+    #[cfg(not(windows))]
+    {
+        let _ = profile;
+        eprintln!("error: shadow observation requires Windows (Win32)");
+        exit_code_for(2);
+    }
+    #[cfg(windows)]
+    {
+        use qt6_engine::Engine;
+        use qt6_win32::RealWin32;
+        let Some(pid) = discover_target_pid() else {
+            eprintln!("error: KakaoTalkUI.exe not running");
+            exit_code_for(6);
+        };
+        if qt6_win32::ensure_default_desktop().is_err() {
+            eprintln!("warning: desktop binding unavailable, continuing");
+        }
+        let backend = RealWin32::new();
+        let mut engine = Engine::new();
+        engine.profile_rule = Some(profile.rules.bottom_banner.clone());
+        engine.profile_allows_mutation = profile.allow_mutation;
+        // 빌드 검증은 해시·서명 확인 후 true. 무조작이므로 보수적으로
+        // 검증 실패해도 shadow는 계속한다 (관찰 전용).
+        let build_verified = verify_current_build(profile, pid);
+        for round in 0..poll_rounds(cli) {
+            let rows = engine.shadow(&backend, pid, build_verified);
+            let confirmed = rows.iter().filter(|r| r.decision == "CONFIRMED_AD").count();
+            if cli.json || round == 0 {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "mode": "shadow",
+                        "round": round,
+                        "target_pid": pid,
+                        "confirmed_ads": confirmed,
+                        "mutations": 0,
+                        "rows": rows,
+                    })
+                );
+            } else {
+                println!("round {round}: confirmed_ads={confirmed} mutations=0");
+            }
+            if round + 1 < poll_rounds(cli) {
+                std::thread::sleep(std::time::Duration::from_millis(cli.interval_ms));
+            }
+        }
+        let _ = backend;
+    }
+}
+
+#[cfg(windows)]
+fn verify_current_build(profile: &LayoutProfile, pid: u32) -> bool {
+    use qt6_engine::verifier::sha256_file_hex;
+    use qt6_engine::{ProcessInfo, TargetVerifier};
+    // qt6-win32 프로세스 헬퍼 재사용 (참조 저장소 process.rs 이식분).
+    let (exe_path, start) = match (
+        qt6_win32::image_path_of_pid(pid),
+        qt6_win32::process_start_time(pid),
+    ) {
+        (Some(p), Some(s)) => (p, s),
+        _ => return false,
+    };
+    let sha = sha256_file_hex(&exe_path).unwrap_or_default();
+    let verifier = TargetVerifier::new(profile.clone());
+    verifier
+        .verify(
+            &ProcessInfo {
+                pid,
+                exe_path,
+                process_start: start,
+            },
+            &sha,
+            Some(&profile.binary.signer_thumbprint),
+            None, // 버전 검사는 별도 경로(선택): 해시 일치면 통과
+        )
+        .is_ok()
+}
+
+fn run_apply(profile: &LayoutProfile, cli: &Cli) {
+    #[cfg(not(windows))]
+    {
+        let _ = profile;
+        eprintln!("error: apply requires Windows (Win32)");
+        exit_code_for(2);
+    }
+    #[cfg(windows)]
+    {
+        use qt6_engine::Engine;
+        use qt6_win32::RealWin32;
+        let Some(pid) = discover_target_pid() else {
+            eprintln!("error: KakaoTalkUI.exe not running");
+            exit_code_for(6);
+        };
+        // I15: 설정 트랜잭션 직렬화. 5초 대기 후에도 못 잡으면 중단.
+        let _config_guard = match qt6_win32::ConfigMutex::acquire() {
+            Ok(g) => g,
+            Err(_) => {
+                eprintln!("error: configuration is busy (another instance holds it)");
+                exit_code_for(6);
+            }
+        };
+        if !verify_current_build(profile, pid) {
+            eprintln!("error: unverified build (hash/signature/path mismatch) — no touch");
+            exit_code_for(3);
+        }
+        if !profile.allow_mutation {
+            eprintln!(
+                "warning: profile allow_mutation=false; explicit --apply continues only for verified build"
+            );
+        }
+        let _ = qt6_win32::ensure_default_desktop();
+        let mut backend = RealWin32::new();
+        let start = qt6_win32::process_start_time(pid).unwrap_or(0);
+        let mut engine = Engine::new();
+        engine.profile_rule = Some(profile.rules.bottom_banner.clone());
+        engine.profile_allows_mutation = profile.allow_mutation;
+        let paths = config::runtime_paths();
+        engine.load_journal(&paths.journal_file);
+        // I16: 이전 실행분이 같은 프로세스에서 다시 보이면 재등장 기록.
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let respawns = engine.detect_respawns(&backend, pid, start, now_ms);
+        if engine.respawn_circuit_open {
+            let _ = engine.save_journal(&paths.journal_file);
+            println!(
+                "{}",
+                serde_json::json!({
+                    "mode": "apply",
+                    "hidden": [],
+                    "mutations": 0,
+                    "respawns_detected": respawns,
+                    "stopped": "RespawnCircuitOpen: ad reappears on its own; mutation suspended",
+                })
+            );
+            return;
+        }
+        // I15: 경쟁 뮤테이터 실행 중이면 새 mutation 중단.
+        let conflicts = qt6_win32::find_conflicting_mutators(std::process::id());
+        engine.conflicting_mutator = !conflicts.is_empty();
+        let outcome = engine.apply(&mut backend, pid, start, true);
+        let save_err = engine
+            .save_journal(&paths.journal_file)
+            .err()
+            .map(|e| e.to_string());
+        qt6_app::log::log_event(
+            &paths.log_file,
+            &format!(
+                "apply pid={pid} mutations={} hidden={:?} denied={:?}",
+                outcome.mutations, outcome.hidden, outcome.denied
+            ),
+        );
+        println!(
+            "{}",
+            serde_json::json!({
+                "mode": "apply",
+                "hidden": outcome.hidden,
+                "denied": outcome.denied.iter().map(|(h, r)| serde_json::json!({"hwnd": h, "reason": r})).collect::<Vec<_>>(),
+                "mutations": outcome.mutations,
+                "profile_override": outcome.profile_override,
+                "respawns_detected": respawns,
+                "conflicting_mutators": conflicts.iter().map(|(p, n)| serde_json::json!({"pid": p, "image": n})).collect::<Vec<_>>(),
+                "journal": paths.journal_file,
+                "journal_save_error": save_err,
+                "note": "run --off or --restore-and-exit (or restart KakaoTalk) to restore",
+            })
+        );
+        let _ = cli;
+    }
+}
+
+fn run_restore(profile: &LayoutProfile, cli: &Cli, exit_after: bool) {
+    #[cfg(not(windows))]
+    {
+        let _ = (profile, exit_after);
+        eprintln!("error: restore requires Windows (Win32)");
+        exit_code_for(2);
+    }
+    #[cfg(windows)]
+    {
+        use qt6_engine::Engine;
+        use qt6_win32::RealWin32;
+        let _ = profile;
+        let mut backend = RealWin32::new();
+        let mut engine = Engine::new();
+        let paths = config::runtime_paths();
+        let (journal, loaded) = {
+            let (j, ok) = qt6_engine::RestoreJournal::load(&paths.journal_file);
+            (j, ok)
+        };
+        engine.journal = journal;
+        let (current_pid, current_start) = match discover_target_pid() {
+            Some(pid) => (pid, qt6_win32::process_start_time(pid).unwrap_or(0)),
+            None => (0, 0),
+        };
+        let records = engine.restore(&mut backend, current_pid, current_start);
+        let save_err = engine
+            .save_journal(&paths.journal_file)
+            .err()
+            .map(|e| e.to_string());
+        qt6_app::log::log_event(
+            &config::runtime_paths().log_file,
+            &format!("restore records={}", records.len()),
+        );
+        let failed = records
+            .iter()
+            .filter(|r| r.status == qt6_engine::RestoreStatus::Failed)
+            .count();
+        if cli.json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "mode": if exit_after { "restore-and-exit" } else { "off" },
+                    "journal_loaded": loaded,
+                    "journal": paths.journal_file,
+                    "records": records,
+                    "journal_save_error": save_err,
+                })
+            );
+        } else if records.is_empty() {
+            println!("nothing to restore (journal empty or target not running).");
+        } else {
+            for r in &records {
+                println!("hwnd={} {:?}: {}", r.hwnd, r.status, r.detail);
+            }
+        }
+        // R05: 복원 실패가 있으면 종료 코드 5.
+        if exit_after {
+            std::process::exit(if failed > 0 { 5 } else { 0 });
+        } else if failed > 0 {
+            exit_code_for(5);
+        }
+    }
+}

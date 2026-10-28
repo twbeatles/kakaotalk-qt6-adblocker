@@ -1,0 +1,351 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KakaoTalkQt6TestOracleCatalog",
+  "version": 1,
+  "cases": [
+    {
+      "case_id": "C01-bottom-banner-positive",
+      "partition": "holdout",
+      "description": "Standard Qt6 bottom banner owned by main window containing AdFit WebView2 child",
+      "target": {
+        "hwnd": 199652,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "KakaoTalkUI",
+        "visible": true,
+        "style": 2516582400,
+        "ex_style": 134217728,
+        "owner": 134160,
+        "rect": { "left": 1277, "top": 906, "right": 1917, "bottom": 1031 },
+        "has_adfit_child": true
+      },
+      "main_window": {
+        "hwnd": 134160,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "카카오톡",
+        "visible": true,
+        "owner": 0,
+        "rect": { "left": 1269, "top": 0, "right": 1925, "bottom": 1039 }
+      },
+      "expected": {
+        "decision": "CONFIRMED_AD",
+        "proposed_action": "HIDE",
+        "is_safe_to_hide": true
+      }
+    },
+    {
+      "case_id": "N01-main-window-negative",
+      "partition": "holdout",
+      "description": "Main KakaoTalk window must NEVER be hidden even if title or class matches partially",
+      "target": {
+        "hwnd": 134160,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "카카오톡",
+        "visible": true,
+        "style": 2529624064,
+        "ex_style": 256,
+        "owner": 0,
+        "rect": { "left": 1269, "top": 0, "right": 1925, "bottom": 1039 },
+        "has_adfit_child": false
+      },
+      "main_window": null,
+      "expected": {
+        "decision": "IGNORE",
+        "proposed_action": "NONE",
+        "is_safe_to_hide": false
+      }
+    },
+    {
+      "case_id": "N02-normal-chat-popup-negative",
+      "partition": "holdout",
+      "description": "Normal chat room window or profile popup owned by main or desktop",
+      "target": {
+        "hwnd": 724854,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "홍길동",
+        "visible": true,
+        "style": 2529624064,
+        "ex_style": 256,
+        "owner": 0,
+        "rect": { "left": 500, "top": 200, "right": 1000, "bottom": 800 },
+        "has_adfit_child": false
+      },
+      "main_window": {
+        "hwnd": 134160,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "카카오톡",
+        "visible": true,
+        "owner": 0,
+        "rect": { "left": 1269, "top": 0, "right": 1925, "bottom": 1039 }
+      },
+      "expected": {
+        "decision": "IGNORE",
+        "proposed_action": "NONE",
+        "is_safe_to_hide": false
+      }
+    },
+    {
+      "case_id": "N03-different-process-negative",
+      "partition": "holdout",
+      "description": "Another Qt application window on the system (e.g. AMD Install Manager or user app)",
+      "target": {
+        "hwnd": 589854,
+        "pid": 820,
+        "class_name": "Qt690QWindowIcon",
+        "title": "AMD Install Manager",
+        "visible": true,
+        "style": 2529624064,
+        "ex_style": 256,
+        "owner": 0,
+        "rect": { "left": 880, "top": 436, "right": 1744, "bottom": 1016 },
+        "has_adfit_child": false
+      },
+      "main_window": null,
+      "expected": {
+        "decision": "IGNORE",
+        "proposed_action": "NONE",
+        "is_safe_to_hide": false
+      }
+    },
+    {
+      "case_id": "C02",
+      "notes": "Upper height boundary (140px): still CONFIRMED.",
+      "target": {
+        "hwnd": 199653,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "KakaoTalkUI",
+        "visible": true,
+        "style": 2516582400,
+        "ex_style": 134217728,
+        "owner": 134160,
+        "rect": { "left": 1277, "top": 891, "right": 1917, "bottom": 1031 },
+        "has_adfit_child": true
+      },
+      "main_window": {
+        "hwnd": 134160,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "카카오톡",
+        "visible": true,
+        "style": 2525491200,
+        "ex_style": 256,
+        "owner": 0,
+        "rect": { "left": 1269, "top": 0, "right": 1925, "bottom": 1039 }
+      },
+      "expected": {
+        "decision": "CONFIRMED_AD",
+        "proposed_action": "HIDE",
+        "is_safe_to_hide": true
+      }
+    },
+    {
+      "case_id": "B01",
+      "notes": "Height 109 (one below range): geometry fails, never CONFIRMED.",
+      "target": {
+        "hwnd": 199654,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "KakaoTalkUI",
+        "visible": true,
+        "style": 2516582400,
+        "ex_style": 134217728,
+        "owner": 134160,
+        "rect": { "left": 1277, "top": 922, "right": 1917, "bottom": 1031 },
+        "has_adfit_child": true
+      },
+      "main_window": {
+        "hwnd": 134160,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "카카오톡",
+        "visible": true,
+        "style": 2525491200,
+        "ex_style": 256,
+        "owner": 0,
+        "rect": { "left": 1269, "top": 0, "right": 1925, "bottom": 1039 }
+      },
+      "expected": {
+        "decision": "OBSERVE_ONLY",
+        "proposed_action": "NONE",
+        "is_safe_to_hide": false
+      }
+    },
+    {
+      "case_id": "B02",
+      "notes": "Height 141 (one above range): geometry fails, never CONFIRMED.",
+      "target": {
+        "hwnd": 199655,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "KakaoTalkUI",
+        "visible": true,
+        "style": 2516582400,
+        "ex_style": 134217728,
+        "owner": 134160,
+        "rect": { "left": 1277, "top": 890, "right": 1917, "bottom": 1031 },
+        "has_adfit_child": true
+      },
+      "main_window": {
+        "hwnd": 134160,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "카카오톡",
+        "visible": true,
+        "style": 2525491200,
+        "ex_style": 256,
+        "owner": 0,
+        "rect": { "left": 1269, "top": 0, "right": 1925, "bottom": 1039 }
+      },
+      "expected": {
+        "decision": "OBSERVE_ONLY",
+        "proposed_action": "NONE",
+        "is_safe_to_hide": false
+      }
+    },
+    {
+      "case_id": "E01",
+      "notes": "Missing WS_EX_NOACTIVATE: strong signal absent, never CONFIRMED.",
+      "target": {
+        "hwnd": 199656,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "KakaoTalkUI",
+        "visible": true,
+        "style": 2516582400,
+        "ex_style": 256,
+        "owner": 134160,
+        "rect": { "left": 1277, "top": 906, "right": 1917, "bottom": 1031 },
+        "has_adfit_child": true
+      },
+      "main_window": {
+        "hwnd": 134160,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "카카오톡",
+        "visible": true,
+        "style": 2525491200,
+        "ex_style": 256,
+        "owner": 0,
+        "rect": { "left": 1269, "top": 0, "right": 1925, "bottom": 1039 }
+      },
+      "expected": {
+        "decision": "OBSERVE_ONLY",
+        "proposed_action": "NONE",
+        "is_safe_to_hide": false
+      }
+    },
+    {
+      "case_id": "A01",
+      "notes": "No AdFit child (token missing): weak signal only, never CONFIRMED.",
+      "target": {
+        "hwnd": 199657,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "KakaoTalkUI",
+        "visible": true,
+        "style": 2516582400,
+        "ex_style": 134217728,
+        "owner": 134160,
+        "rect": { "left": 1277, "top": 906, "right": 1917, "bottom": 1031 },
+        "has_adfit_child": false
+      },
+      "main_window": {
+        "hwnd": 134160,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "카카오톡",
+        "visible": true,
+        "style": 2525491200,
+        "ex_style": 256,
+        "owner": 0,
+        "rect": { "left": 1269, "top": 0, "right": 1925, "bottom": 1039 }
+      },
+      "expected": {
+        "decision": "OBSERVE_ONLY",
+        "proposed_action": "NONE",
+        "is_safe_to_hide": false
+      }
+    },
+    {
+      "case_id": "N05",
+      "notes": "Login/security window (unowned): normal view, no touch.",
+      "target": {
+        "hwnd": 301001,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "카카오톡",
+        "visible": true,
+        "style": 2525491200,
+        "ex_style": 256,
+        "owner": 0,
+        "rect": { "left": 760, "top": 240, "right": 1160, "bottom": 840 },
+        "has_adfit_child": false
+      },
+      "main_window": null,
+      "expected": {
+        "decision": "IGNORE",
+        "proposed_action": "NONE",
+        "is_safe_to_hide": false
+      }
+    },
+    {
+      "case_id": "N06",
+      "notes": "Update toast (unowned popup from beta updater): not the ad surface.",
+      "target": {
+        "hwnd": 301002,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "업데이트 알림",
+        "visible": true,
+        "style": 2516582400,
+        "ex_style": 256,
+        "owner": 0,
+        "rect": { "left": 1500, "top": 900, "right": 1900, "bottom": 1020 },
+        "has_adfit_child": false
+      },
+      "main_window": {
+        "hwnd": 134160,
+        "pid": 5708,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "카카오톡",
+        "visible": true,
+        "style": 2525491200,
+        "ex_style": 256,
+        "owner": 0,
+        "rect": { "left": 1269, "top": 0, "right": 1925, "bottom": 1039 }
+      },
+      "expected": {
+        "decision": "IGNORE",
+        "proposed_action": "NONE",
+        "is_safe_to_hide": false
+      }
+    },
+    {
+      "case_id": "N08",
+      "notes": "Unknown process reusing banner shape: PID boundary is engine-level, pure eval ignores unowned.",
+      "target": {
+        "hwnd": 199658,
+        "pid": 9999,
+        "class_name": "Qt6103QWindowIcon",
+        "title": "KakaoTalkUI",
+        "visible": true,
+        "style": 2516582400,
+        "ex_style": 134217728,
+        "owner": 0,
+        "rect": { "left": 1277, "top": 906, "right": 1917, "bottom": 1031 },
+        "has_adfit_child": true
+      },
+      "main_window": null,
+      "expected": {
+        "decision": "IGNORE",
+        "proposed_action": "NONE",
+        "is_safe_to_hide": false
+      }
+    }
+  ]
+}

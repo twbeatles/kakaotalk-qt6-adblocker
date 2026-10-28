@@ -1,0 +1,40 @@
+//! `qt6-win32`: Win32 관찰·안전 액션 어댑터.
+
+pub mod api;
+pub mod desktop;
+pub mod fake;
+#[cfg(windows)]
+pub mod hook;
+#[cfg(windows)]
+pub mod process;
+#[cfg(windows)]
+pub mod real;
+#[cfg(windows)]
+pub mod single_instance;
+pub mod snapshot;
+#[cfg(windows)]
+pub mod startup;
+
+pub use api::{Win32Backend, Win32Error};
+pub use desktop::ensure_default_desktop;
+pub use fake::FakeWin32;
+#[cfg(windows)]
+pub use hook::{dropped_count, run_message_pump, spawn_hook_thread, WinEvent, WinEventHook};
+#[cfg(windows)]
+pub use process::{
+    find_conflicting_mutators, image_path_of_pid, is_process_alive, kakaotalk_ui_pids, process_ids,
+    process_start_time, try_process_ids, PidWatch, KAKAO_QT6_EXE, KNOWN_COMPETING_MUTATORS,
+};
+#[cfg(windows)]
+pub use real::{find_pids_by_name, RealWin32};
+#[cfg(windows)]
+pub use single_instance::{AlreadyRunning, ConfigMutex, InstanceMutex};
+pub use snapshot::{
+    collect_snapshot, SnapshotBuilder, SnapshotStats, ADFIT_TOKEN, MAX_CHILD_DEPTH,
+    MAX_CHILD_LINKS, MAX_TOP_WINDOWS,
+};
+#[cfg(windows)]
+pub use startup::{
+    delete_run_command, ensure_startup_approved_enabled, get_run_command, probe_run_key_readable,
+    probe_run_key_writable, set_run_command,
+};

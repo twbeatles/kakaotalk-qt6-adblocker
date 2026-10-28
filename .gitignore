@@ -1,0 +1,18 @@
+# Target binaries and large installers
+KakaoTalk_Setup.exe
+*.exe
+*.dll
+
+# Rust build artifacts
+target/
+**/*.rs.bk
+Cargo.lock
+
+# Private research evidence (screenshots, PII dumps)
+evidence/private/
+*.log
+
+# IDE and temp files
+.idea/
+.vscode/
+*.tmp

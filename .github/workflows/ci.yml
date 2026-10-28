@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  quality-gates:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests (incl. independent oracle contract)
+        run: cargo test --workspace
+
+      - name: Privacy scan (no PII dumps, installers, or logs tracked)
+        shell: pwsh
+        run: |
+          $bad = @()
+          $bad += git ls-files | Where-Object { $_ -match '^(evidence/private/|.*\.log$|.*\.bak$|KakaoTalk_Setup\.exe$)' }
+          if ($bad.Count -gt 0) {
+            Write-Error "privacy gate failed: tracked sensitive artifacts:`n$($bad -join "`n")"
+            exit 1
+          }
+          Write-Host "privacy gate: clean"

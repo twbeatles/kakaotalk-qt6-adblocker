@@ -1,0 +1,261 @@
+//! `RestoreJournal`: 당사 프로세스가 실제로 숨긴 창만 복원한다 (I08).
+//!
+//! - 첫 원본 스냅샷을 유지한다: 같은 창에 대한 2회 hide는 덮어쓰지 않는다 (R06).
+//! - 복원 전 PID·생성시각·클래스를 재확인한다 (I09).
+//! - 결과는 `Restored/AlreadyGone/NotOwned/Failed`로 구분 보고한다 (R01~R07).
+
+use qt6_win32::{Win32Backend, Win32Error};
+use serde::{Deserialize, Serialize};
+
+/// 저널 항목.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JournalEntry {
+    pub hwnd: i64,
+    pub pid: u32,
+    pub process_start: u64,
+    pub class_name: String,
+    /// 은닉 직전 가시 상태. 이미 숨겨져 있었으면 복원 시 SHOWNA 금지
+    /// (앱 상태를 바꾸지 않는다).
+    pub was_visible: bool,
+    pub hidden_at_ms: u64,
+    pub restored: bool,
+}
+
+/// 저널 파일 형식 버전.
+pub const JOURNAL_SCHEMA_VERSION: u32 = 1;
+/// respawn 추적 상한 (I11).
+pub const MAX_RESPAWN_HITS: usize = 64;
+/// respawn 차단 윈도우 (I16): 60초 내 5회 재등장 시 해당 지면 중단.
+pub const RESPAWN_WINDOW_MS: u64 = 60_000;
+pub const RESPAWN_TRIP_COUNT: u32 = 5;
+
+/// 디스크 영속 형식.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct JournalFile {
+    schema_version: u32,
+    entries: Vec<JournalEntry>,
+    respawn_hits_ms: Vec<u64>,
+}
+
+/// 복원 결과 코드.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RestoreStatus {
+    Restored,
+    AlreadyGone,
+    NotOwned,
+    Failed,
+}
+
+/// 항목별 복원 보고.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestoreRecord {
+    pub hwnd: i64,
+    pub status: RestoreStatus,
+    pub detail: String,
+}
+
+#[derive(Debug, Default)]
+pub struct RestoreJournal {
+    entries: Vec<JournalEntry>,
+    respawn_hits_ms: Vec<u64>,
+}
+
+impl RestoreJournal {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 디스크에서 불러온다. 없거나 손상됐으면 빈 저널 + `false`.
+    /// 손상된 파일은 `.corrupt-<ts>.bak`으로 옮기고 기본값으로 자가 치유한다.
+    pub fn load(path: &std::path::Path) -> (Self, bool) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(_) => return (Self::default(), false),
+        };
+        match serde_json::from_str::<JournalFile>(&text) {
+            Ok(f) if f.schema_version == JOURNAL_SCHEMA_VERSION => {
+                // 오래된 타격은 차단기를 열면 안 되므로 현재 윈도우로 정리.
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(u64::MAX);
+                let mut j = Self {
+                    entries: f.entries,
+                    respawn_hits_ms: f.respawn_hits_ms,
+                };
+                j.prune_respawn(now.saturating_sub(RESPAWN_WINDOW_MS));
+                j.respawn_hits_ms.sort_unstable();
+                j.respawn_hits_ms.truncate(MAX_RESPAWN_HITS);
+                (j, true)
+            }
+            _ => {
+                let bak = path.with_extension(format!(
+                    "corrupt-{}.bak",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0)
+                ));
+                let _ = std::fs::rename(path, bak);
+                (Self::default(), false)
+            }
+        }
+    }
+
+    /// 재등장 기록. 60초 윈도우 초과분은 버리고 64개로 상한(I11/I16).
+    /// 윈도우 내 개수가 `trips` 이상이면 true(차단기 개방).
+    pub fn note_respawn(&mut self, at_ms: u64, trips: u32, window_ms: u64) -> bool {
+        self.respawn_hits_ms.push(at_ms);
+        self.prune_respawn(at_ms.saturating_sub(window_ms).saturating_add(1));
+        // 순서 섞임(out-of-order at_ms) 방어: 정렬 후 상한 적용.
+        self.respawn_hits_ms.sort_unstable();
+        self.respawn_hits_ms
+            .truncate(MAX_RESPAWN_HITS.max(trips as usize));
+        self.respawn_hits_ms.len() as u32 >= trips
+    }
+
+    fn prune_respawn(&mut self, cutoff: u64) {
+        self.respawn_hits_ms.retain(|t| *t >= cutoff);
+    }
+
+    pub fn respawn_hit_count(&self) -> usize {
+        self.respawn_hits_ms.len()
+    }
+
+    /// 원자적 저장: 임시파일 + rename.
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = JournalFile {
+            schema_version: JOURNAL_SCHEMA_VERSION,
+            entries: self.entries.clone(),
+            respawn_hits_ms: self.respawn_hits_ms.clone(),
+        };
+        let text = serde_json::to_string_pretty(&file)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn pending(&self) -> Vec<&JournalEntry> {
+        self.entries.iter().filter(|e| !e.restored).collect()
+    }
+
+    /// 숨기기 직전 상태 기록. 이미 기록된 창은 첫 스냅샷 유지(R06).
+    /// 반환값: 새로 기록했으면 true, 기존 항목이면 false.
+    pub fn record_hide(
+        &mut self,
+        hwnd: i64,
+        pid: u32,
+        process_start: u64,
+        class_name: &str,
+        was_visible: bool,
+        now_ms: u64,
+    ) -> bool {
+        if self
+            .entries
+            .iter()
+            .any(|e| e.hwnd == hwnd && e.pid == pid && !e.restored)
+        {
+            return false;
+        }
+        self.entries.push(JournalEntry {
+            hwnd,
+            pid,
+            process_start,
+            class_name: class_name.to_string(),
+            was_visible,
+            hidden_at_ms: now_ms,
+            restored: false,
+        });
+        true
+    }
+
+    /// 저널에 기록된 창만 복원한다. 소유권 재확인 실패 시 `NotOwned`.
+    pub fn restore_all<B: Win32Backend>(
+        &mut self,
+        backend: &mut B,
+        current_pid: u32,
+        current_process_start: u64,
+    ) -> Vec<RestoreRecord> {
+        let mut out = Vec::new();
+        for entry in self.entries.iter_mut().filter(|e| !e.restored) {
+            // I09: PID·프로세스 시작시각이 바뀌면 다른 창의 번호 재사용으로 보고 복원 금지.
+            if entry.pid != current_pid || entry.process_start != current_process_start {
+                out.push(RestoreRecord {
+                    hwnd: entry.hwnd,
+                    status: RestoreStatus::NotOwned,
+                    detail: "pid or process-start mismatch (handle reuse fence)".to_string(),
+                });
+                continue;
+            }
+            if !backend.is_window(entry.hwnd) {
+                entry.restored = true;
+                out.push(RestoreRecord {
+                    hwnd: entry.hwnd,
+                    status: RestoreStatus::AlreadyGone,
+                    detail: "window already destroyed by owner".to_string(),
+                });
+                continue;
+            }
+            if !entry.was_visible {
+                // 은닉 전부터 숨겨져 있었다: SHOWNA로 보이면 앱 상태 변경이므로 손대지 않는다.
+                entry.restored = true;
+                out.push(RestoreRecord {
+                    hwnd: entry.hwnd,
+                    status: RestoreStatus::Restored,
+                    detail: "was already hidden before hide; left as-is".to_string(),
+                });
+                continue;
+            }
+            match backend.window_pid(entry.hwnd) {
+                Some(pid) if pid == entry.pid => {}
+                _ => {
+                    out.push(RestoreRecord {
+                        hwnd: entry.hwnd,
+                        status: RestoreStatus::NotOwned,
+                        detail: "hwnd now belongs to another pid".to_string(),
+                    });
+                    continue;
+                }
+            }
+            match backend.show_window_noactivate(entry.hwnd) {
+                Ok(()) => {
+                    entry.restored = true;
+                    out.push(RestoreRecord {
+                        hwnd: entry.hwnd,
+                        status: RestoreStatus::Restored,
+                        detail: "SW_SHOWNA ok".to_string(),
+                    });
+                }
+                Err(Win32Error::Gone(_)) => {
+                    entry.restored = true;
+                    out.push(RestoreRecord {
+                        hwnd: entry.hwnd,
+                        status: RestoreStatus::AlreadyGone,
+                        detail: "gone during restore".to_string(),
+                    });
+                }
+                Err(e) => {
+                    out.push(RestoreRecord {
+                        hwnd: entry.hwnd,
+                        status: RestoreStatus::Failed,
+                        detail: e.to_string(),
+                    });
+                }
+            }
+        }
+        out
+    }
+}

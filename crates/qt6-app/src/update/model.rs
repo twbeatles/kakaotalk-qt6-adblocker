@@ -1,0 +1,43 @@
+//! 업데이트 채널 상수·타입 (참조 `updater/model.rs` 이식, 독립 채널).
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// 서명 매니페스트 위치 (독립 채널; 릴리스 게시 전에는 fail-closed).
+pub const MANIFEST_URL: &str =
+    "https://github.com/twbeatles/kakaotalk-qt6-adblocker/releases/latest/download/update.json";
+pub const USER_AGENT: &str = "KakaoTalkQt6AdBlocker-Updater";
+pub const RELEASE_DOWNLOAD_PREFIX: &str =
+    "https://github.com/twbeatles/kakaotalk-qt6-adblocker/releases/download/";
+pub const ARTIFACT_FILE_NAME: &str = "kakaotalk-qt6-adblocker.exe";
+pub const HELPER_FILE_NAME: &str = "qt6-updater.exe";
+pub(super) const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+pub(super) const MAX_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
+pub(super) const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const HTTP_TOTAL_TIMEOUT: Duration = Duration::from_secs(90);
+pub(super) static UPDATE_IN_PROGRESS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+pub(super) static STAGING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateManifest {
+    pub version: String,
+    pub tag: String,
+    pub artifact_url: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct StagedUpdate {
+    pub helper: PathBuf,
+    pub current_exe: PathBuf,
+    pub replacement: PathBuf,
+    /// 다운로드 시 검증됐고 헬퍼가 교체 직전에 재확인한다.
+    pub sha256: String,
+    /// 프로세스 간 업데이트 락. 헬퍼가 교체 완료/실패 확정 시 지운다.
+    pub lock_path: PathBuf,
+    /// 재실행 인스턴스에 넘길 플래그.
+    pub relaunch_args: Vec<String>,
+}

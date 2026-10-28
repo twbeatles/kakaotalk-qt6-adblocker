@@ -1,0 +1,30 @@
+{
+  "$schema": "./schema.json",
+  "schema_version": 1,
+  "profile_id": "kakaotalk-qt6-beta-26.9.2.447",
+  "channel": "beta",
+  "binary": {
+    "executable_name": "KakaoTalkUI.exe",
+    "product_version": "26.9.2.447",
+    "sha256": "3D9DC1F71D93920E872FBE4F4A0DB0028A9C8FF489C06F1F0EB837A83BB317C9",
+    "signer_thumbprint": "78957C119943F858427D3819A212A73CCA068923"
+  },
+  "rules": {
+    "bottom_banner": {
+      "strategy": "hide_owned_popup",
+      "target_class_pattern": "^Qt6.*QWindowIcon$",
+      "owner_class_pattern": "^Qt6.*QWindowIcon$",
+      "owner_title": "카카오톡",
+      "window_title": "KakaoTalkUI",
+      "required_ex_style_mask": 134217728,
+      "expected_height_range": [110, 140],
+      "child_ad_token": "AdFit NAS Advertisement",
+      "action": "ShowWindowHide"
+    },
+    "rich_popup": {
+      "strategy": "observe_only",
+      "action": "None"
+    }
+  },
+  "allow_mutation": false
+}

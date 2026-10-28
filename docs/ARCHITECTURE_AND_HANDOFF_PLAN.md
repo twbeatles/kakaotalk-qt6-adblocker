@@ -1,0 +1,216 @@
+# KakaoTalk Qt6 광고 차단기 아키텍처 및 구현 핸드오프 지침서 (ARCHITECTURE_AND_HANDOFF_PLAN.md)
+
+> **문서 버전:** 1.0 / 2026-10-28 KST  
+> **대상 독자:** 후속 코딩 에이전트 (Codex, Claude Code 등) 및 Rust 엔지니어  
+> **목적:** REA 역공학 및 실기 측정을 통해 규명된 Qt6 카카오톡 광고 구조를 바탕으로, 비파괴·외부 프로세스형 Rust 광고 관리 도구를 즉시 구현할 수 있도록 완전한 사양과 설계 청사진을 제공한다.
+
+---
+
+## 1. 시스템 아키텍처 개요
+
+### 1.1 권장 크레이트 계층 구조 (Rust Workspace)
+```text
+kakaotalk-qt6-adblocker/
+ ├─ Cargo.toml                  # Workspace 루트
+ ├─ profiles/
+ │   ├─ schema.json             # 프로파일 JSON 스키마
+ │   └─ beta-26.9.2.447.json    # 검증된 Qt6 베타 프로파일
+ ├─ tests/
+ │   ├─ oracle/                 # 독립 오라클 정답 정의
+ │   └─ fixtures/               # positive / negative 합성 픽스처
+ ├─ crates/
+ │   ├─ qt6-core/               # 순수 평가·신호 판정·데이터 모델 (No I/O)
+ │   ├─ qt6-win32/              # Win32 창 열거, 스레드 데스크톱 전환, WinEventHook, 안전 API
+ │   ├─ qt6-engine/             # 상태 머신 (관찰 → 판정 → 안전 게이트 → 적용 → 복원)
+ │   └─ qt6-app/                # CLI 인자 파싱, 로깅, 섀도우 모드, 복원 명령
+```
+
+### 1.2 모듈별 책임 경계
+1. **`qt6-core` (Pure Core):**
+   - Win32 API나 파일 시스템 호출이 전혀 없는 순수 Rust 라이브러리.
+   - 창 그래프(`WindowGraph`), 노드 정보(`WindowNode`), 신호(`AdSignals`), 판정 결과(`Decision`) 정의.
+   - 프로파일(`LayoutProfile`) 파싱 및 시그니처 매칭 로직.
+2. **`qt6-win32` (OS 추상화):**
+   - `WinSta0\default` 데스크톱 접근 및 윈도우 스냅샷 수집.
+   - PID 스코프 기반 `SetWinEventHook` 설치 및 메시지 펌프 (`MsgWaitForMultipleObjects`).
+   - `ShowWindow(SW_HIDE)` / `ShowWindow(SW_SHOWNA)` 래퍼.
+   - 테스트용 `FakeWin32` 트레이트 및 모의 객체 제공.
+3. **`qt6-engine` (오케스트레이션):**
+   - 타깃 프로세스(`KakaoTalkUI.exe`) 탐색 및 서명/해시 검증.
+   - 이벤트 수신 시 디바운스(Debounce, 200ms) 및 스냅샷 기반 재평가.
+   - **`MutationSafetyGate`**: 소유자(Owner)가 없는 메인 창이나 정상 대화창의 은닉을 원천 차단.
+   - **`RestoreJournal`**: 숨긴 창 목록을 메모리 저널로 유지하고 종료 시 원상 복원.
+4. **`qt6-app` (엔트리포인트):**
+   - CLI 명령어 제공 (`--inspect`, `--dump-tree`, `--shadow`, `--apply`, `--restore-and-exit`).
+   - 기본 실행 모드는 `--shadow` (관찰만 수행, mutation 0건).
+
+---
+
+## 2. 핵심 데이터 모델 및 판정 파이프라인
+
+### 2.1 WindowNode 및 신호 구조체
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowNode {
+    pub hwnd: i64,
+    pub pid: u32,
+    pub class_name: String,
+    pub title: String,
+    pub visible: bool,
+    pub rect: Rect,
+    pub style: u32,
+    pub ex_style: u32,
+    pub owner: i64,
+    pub parent: i64,
+    pub children: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AdSignals {
+    pub is_owned_popup: bool,
+    pub owner_is_main_kakao: bool,
+    pub class_is_qt_window: bool,
+    pub ex_style_has_noactivate: bool,
+    pub has_adfit_child: bool,
+    pub matches_bottom_geometry: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    Ignore,
+    ObserveOnly,
+    ConfirmedAd(i64), // 은닉 대상 HWND
+    Unsupported,
+}
+```
+
+### 2.2 순수 판정 함수 (Pure Decision Logic)
+```rust
+pub fn evaluate_window(node: &WindowNode, main_window: Option<&WindowNode>) -> Decision {
+    // 가드 1: 메인 윈도우 자체이거나 소유자가 없는 최상위 창은 절대 은닉 불가
+    if node.owner == 0 || node.title == "카카오톡" {
+        return Decision::Ignore;
+    }
+
+    let mut signals = AdSignals::default();
+    signals.is_owned_popup = node.owner != 0;
+    signals.class_is_qt_window = node.class_name.starts_with("Qt6") && node.class_name.ends_with("QWindowIcon");
+    signals.ex_style_has_noactivate = (node.ex_style & 0x08000000) != 0;
+
+    if let Some(main) = main_window {
+        signals.owner_is_main_kakao = (node.owner == main.hwnd);
+        // 메인 창의 클라이언트 하단 125px 부근에 위치하는지 검사
+        let bottom_dist = (main.rect.bottom - node.rect.bottom).abs();
+        let height = node.rect.bottom - node.rect.top;
+        signals.matches_bottom_geometry = bottom_dist <= 16 && (height >= 110 && height <= 140);
+    }
+
+    // 강한 신호 조합: 메인 창이 소유 + Qt6 클래스 + WS_EX_NOACTIVATE + 하단 기하학 일치
+    if signals.owner_is_main_kakao && signals.class_is_qt_window && signals.ex_style_has_noactivate && signals.matches_bottom_geometry {
+        Decision::ConfirmedAd(node.hwnd)
+    } else {
+        Decision::Ignore
+    }
+}
+```
+
+---
+
+## 3. 이벤트 기반 반응 루프 및 데스크톱 전환
+
+### 3.1 WinSta0\default 스레드 데스크톱 바인딩
+서비스나 샌드박스 세션에서 Win32 창을 열거할 때 빈 목록이 반환되는 문제를 방지하기 위해, 전담 워커 스레드 생성 시 `OpenDesktop("default")` 및 `SetThreadDesktop`을 필수로 적용해야 합니다.
+
+```rust
+// 전담 MTA 스레드에서 창 열거 및 훅 실행
+std::thread::spawn(move || {
+    unsafe {
+        let desk = OpenDesktopW(w!("default"), 0, false, DESKTOP_ALL);
+        if !desk.is_null() {
+            SetThreadDesktop(desk);
+        }
+        // 창 열거 또는 WinEventHook 메시지 펌프 실행
+    }
+});
+```
+
+### 3.2 WinEventHook 설정
+```rust
+// KakaoTalkUI.exe PID에 한정하여 이벤트 구독
+SetWinEventHook(
+    EVENT_OBJECT_CREATE,
+    EVENT_OBJECT_LOCATIONCHANGE,
+    None,
+    Some(hook_proc),
+    target_pid,
+    0,
+    WINEVENT_OUTOFCONTEXT,
+);
+```
+
+---
+
+## 4. 프로파일 명세 (`profiles/beta-26.9.2.447.json`)
+
+```json
+{
+  "schema_version": 1,
+  "profile_id": "kakaotalk-qt6-beta-26.9.2.447",
+  "channel": "beta",
+  "binary": {
+    "executable_name": "KakaoTalkUI.exe",
+    "product_version": "26.9.2.447",
+    "sha256": "3D9DC1F71D93920E872FBE4F4A0DB0028A9C8FF489C06F1F0EB837A83BB317C9",
+    "signer_thumbprint": "78957C119943F858427D3819A212A73CCA068923"
+  },
+  "rules": {
+    "bottom_banner": {
+      "strategy": "hide_owned_popup",
+      "target_class_pattern": "^Qt6.*QWindowIcon$",
+      "owner_class_pattern": "^Qt6.*QWindowIcon$",
+      "owner_title": "카카오톡",
+      "window_title": "KakaoTalkUI",
+      "required_ex_style_mask": 134217728,
+      "expected_height_range": [110, 140],
+      "child_ad_token": "AdFit NAS Advertisement",
+      "action": "ShowWindowHide"
+    }
+  },
+  "allow_mutation": false
+}
+```
+
+---
+
+## 5. CLI 명령어 규격
+
+| 명령 | 기능 설명 |
+|---|---|
+| `--self-check --json` | 환경, 데스크톱 바인딩, 타깃 프로세스 감지 상태 보고 |
+| `--inspect` | 현재 실행 중인 카카오톡 버전, PID, 서명, 발견된 창 트리 요약 출력 |
+| `--dump-tree --redact` | 전체 창 트리를 JSON 형식으로 덤프 (민감 텍스트 자동 마스킹) |
+| `--shadow` | **기본 모드**. 이벤트를 감시하고 차단 판정 결과만 로그/JSON으로 출력하며 실제 조작은 0건 |
+| `--apply` | 사용자가 명시한 경우에만 검증된 독립 광고 HWND를 `SW_HIDE`로 은닉 |
+| `--off` | 차단 동작을 끄고 현재 프로세스가 숨긴 모든 창을 `SW_SHOWNA`로 즉시 복원 |
+| `--restore-and-exit` | 복원 저널에 기록된 모든 창을 원상 복원한 후 프로세스 정상 종료 |
+
+---
+
+## 6. 후속 에이전트를 위한 단계별 구현 가이드
+
+1. **Step 1: Workspace 및 크레이트 뼈대 생성**
+   - 루트 `Cargo.toml`에 `qt6-core`, `qt6-win32`, `qt6-engine`, `qt6-app` 등록.
+   - Windows 의존성 크레이트: `windows = { version = "0.58", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }`, `crossbeam-channel = "0.5"`, `serde`, `serde_json`, `clap`.
+2. **Step 2: `qt6-core` 구현 및 독립 오라클 테스트 작성**
+   - `model.rs`, `signals.rs`, `evaluate.rs` 작성.
+   - `tests/fixtures/`의 합성 픽스처(정상 대화창, 광고 배너, 모방 창 등 10종)에 대해 단위 테스트 통과 검증.
+3. **Step 3: `qt6-win32` 데스크톱 스위처 및 창 스냅샷 구현**
+   - MTA 스레드 기반 `WinSta0\default` 데스크톱 전환.
+   - `EnumWindows` 및 `EnumChildWindows`를 통한 `WindowNode` 트리 빌더 작성.
+   - `FakeWin32`를 구현하여 CI 환경에서도 Win32 API 없이 100% 모의 테스트 가능하도록 구성.
+4. **Step 4: `qt6-engine` 상태 머신 및 복원 저널 구현**
+   - `TargetVerifier`로 서명/해시 검증.
+   - `RestoreJournal`로 `SW_HIDE` 적용 전 상태 기록 및 종료 시 복원 핸들러(`Ctrl+C` 트랩) 등록.
+5. **Step 5: `qt6-app` CLI 통합 및 섀도우 모드 검증**
+   - `--shadow` 모드로 실행하여 실제 카카오톡 배너 감지 이벤트가 실시간으로 로깅되는지 확인.
+   - `--apply` 플래그 추가 시 광고 창이 안전하게 은닉되고 대화방/친구목록에 이상이 없는지 확인.

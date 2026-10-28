@@ -1,0 +1,142 @@
+//! 버전 기반 프로파일 파싱 (`profiles/*.json`).
+//!
+//! 새 해시/빌드는 자동 적용하지 않고 먼저 shadow 로 진입한다 (fail-closed).
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ProfileError {
+    #[error("invalid schema_version {0}: expected 1")]
+    SchemaVersion(i64),
+    #[error("invalid sha256: must be 64 hex chars")]
+    Sha256,
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LayoutProfile {
+    pub schema_version: i64,
+    pub profile_id: String,
+    pub channel: String,
+    pub binary: BinaryIdentity,
+    pub rules: SurfaceRules,
+    #[serde(default)]
+    pub allow_mutation: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BinaryIdentity {
+    pub executable_name: String,
+    pub product_version: String,
+    pub sha256: String,
+    pub signer_thumbprint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SurfaceRules {
+    pub bottom_banner: BottomBannerRule,
+    #[serde(default)]
+    pub rich_popup: Option<RichPopupRule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BottomBannerRule {
+    pub strategy: String,
+    pub target_class_pattern: String,
+    pub owner_class_pattern: String,
+    pub owner_title: String,
+    pub window_title: String,
+    pub required_ex_style_mask: u32,
+    pub expected_height_range: (i32, i32),
+    pub child_ad_token: String,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RichPopupRule {
+    #[serde(default = "default_observe_strategy")]
+    pub strategy: String,
+    #[serde(default = "default_none_action")]
+    pub action: String,
+}
+
+fn default_observe_strategy() -> String {
+    "observe_only".to_string()
+}
+
+fn default_none_action() -> String {
+    "None".to_string()
+}
+
+/// `^...$` 앵커와 `.*` 와일드카드만 지원하는 최소 패턴 매치
+/// (정규식 의존성 없이 프로파일의 `^Qt6.*QWindowIcon$` 형태를 해석).
+pub fn pattern_matches(pattern: &str, text: &str) -> bool {
+    let mut pat = pattern;
+    let anchored_start = pat.starts_with('^');
+    if anchored_start {
+        pat = &pat[1..];
+    }
+    let anchored_end = pat.ends_with('$');
+    if anchored_end {
+        pat = &pat[..pat.len() - 1];
+    }
+    let parts: Vec<&str> = pat.split(".*").collect();
+    if parts.iter().all(|p| p.is_empty()) {
+        return true;
+    }
+    let mut rest = text;
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        match rest.find(part) {
+            Some(pos) => {
+                if i == 0 && anchored_start && pos != 0 {
+                    return false;
+                }
+                rest = &rest[pos + part.len()..];
+            }
+            None => return false,
+        }
+    }
+    if anchored_end {
+        // 마지막 비어있지 않은 조각이 텍스트 끝에 닿아야 한다.
+        if let Some(last) = parts.iter().rev().find(|p| !p.is_empty()) {
+            return text.ends_with(last);
+        }
+    }
+    true
+}
+
+impl LayoutProfile {
+    pub fn parse_json(text: &str) -> Result<Self, ProfileError> {
+        let profile: Self = serde_json::from_str(text)?;
+        profile.validate()?;
+        Ok(profile)
+    }
+
+    pub fn validate(&self) -> Result<(), ProfileError> {
+        if self.schema_version != 1 {
+            return Err(ProfileError::SchemaVersion(self.schema_version));
+        }
+        let sha = self.binary.sha256.trim();
+        if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(ProfileError::Sha256);
+        }
+        Ok(())
+    }
+
+    /// 실행 파일명이 프로파일 대상과 일치하는지 (대소문자 무시).
+    pub fn matches_executable(&self, file_name: &str) -> bool {
+        self.binary
+            .executable_name
+            .eq_ignore_ascii_case(file_name.trim())
+    }
+
+    /// 디스크 해시가 프로파일과 일치하는지 (대소문자 무시).
+    pub fn matches_hash(&self, sha256_hex: &str) -> bool {
+        self.binary.sha256.eq_ignore_ascii_case(sha256_hex.trim())
+    }
+}

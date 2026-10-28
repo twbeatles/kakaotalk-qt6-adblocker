@@ -1,0 +1,24 @@
+[workspace]
+members = ["crates/qt6-core", "crates/qt6-win32", "crates/qt6-engine", "crates/qt6-app", "crates/qt6-updater"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+version = "0.1.0"
+
+[workspace.dependencies]
+qt6-core = { path = "crates/qt6-core" }
+qt6-win32 = { path = "crates/qt6-win32" }
+qt6-engine = { path = "crates/qt6-engine" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0" }
+thiserror = { version = "2.0" }
+crossbeam-channel = { version = "0.5" }
+clap = { version = "4.6", features = ["derive"] }
+sha2 = { version = "0.11" }
+hex = { version = "0.4" }
+base64 = { version = "0.23" }
+ed25519-dalek = { version = "3.0" }
+ureq = { version = "3.4" }
+windows = { version = "0.62" }
