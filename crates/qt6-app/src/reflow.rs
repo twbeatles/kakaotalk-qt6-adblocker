@@ -17,6 +17,61 @@ pub fn bundled_helper_available() -> bool {
     !HELPER_BYTES.is_empty()
 }
 
+fn control_dir_for(appdata: &Path) -> PathBuf {
+    appdata.join("reflow-runtime")
+}
+
+fn read_state_status(control_dir: &Path) -> Option<(String, String)> {
+    let text = fs::read(control_dir.join("qt-reflow-state.json")).ok()?;
+    let state: serde_json::Value = serde_json::from_slice(&text).ok()?;
+    let session = state.get("session_id")?.as_str()?.to_string();
+    let status = state.get("status")?.as_str()?.to_string();
+    Some((session, status))
+}
+
+/// 이전 세션의 비정상 종료 흔적을 감지한다.
+///
+/// 제어 상태가 `APPLIED_EXPERIMENT`로 멈춰 있으면 이전 프로세스가 복원 없이
+/// 죽은 것이다(정상 종료는 반드시 `RESTORED`·`TARGET_DETACHED`를 남긴다).
+/// 단일 인스턴스 가드가 살아있는 동시 실행을 막으므로, 이 흔적은 잔재다.
+/// 반환값: 잔재 세션 id.
+pub fn detect_unclean_shutdown(appdata: &Path) -> Option<String> {
+    let (session, status) = read_state_status(&control_dir_for(appdata))?;
+    if status == "APPLIED_EXPERIMENT" {
+        Some(session)
+    } else {
+        None
+    }
+}
+
+/// 상주 중지 요청 파일이 있는지. 초기화 대기 중에도 매 틱 확인해
+/// `--stop` 반응성을 유지한다 (30초 대기에 갇히지 않는다).
+pub fn stop_requested(appdata: &Path) -> bool {
+    appdata.join("watch-stop.request").is_file()
+}
+
+/// 잔재 헬퍼에게 복원 후 분리를 요청한다. 이전 프로세스가 죽어 자식만
+/// 고아가 됐을 수 있으므로, 최대 `wait`까지 `RESTORED`·`TARGET_DETACHED`를
+/// 기다린다. 응답이 없어도 호출자는 새로 시작한다.
+pub fn nudge_stale_helper_to_restore(appdata: &Path, wait: Duration) {
+    let control_dir = control_dir_for(appdata);
+    if fs::write(control_dir.join("qt-reflow.stop"), b"restore-and-detach").is_err() {
+        return;
+    }
+    let deadline = Instant::now() + wait;
+    loop {
+        match read_state_status(&control_dir) {
+            Some((_, status)) if status == "RESTORED" || status == "TARGET_DETACHED" => break,
+            _ => {}
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = fs::remove_file(control_dir.join("qt-reflow.stop"));
+}
+
 #[derive(Default)]
 pub struct ReflowRuntime {
     child: Option<Child>,
@@ -94,7 +149,12 @@ impl ReflowRuntime {
         self.child = Some(child);
         self.target = Some((pid, start));
         let deadline = Instant::now() + Duration::from_secs(30);
+        let appdata = self.control_dir.parent().unwrap_or(Path::new("."));
         loop {
+            if stop_requested(appdata) {
+                let _ = self.stop();
+                return Err("중지 요청으로 레이아웃 초기화 중단".to_string());
+            }
             if self.state_is("APPLIED_EXPERIMENT") {
                 return Ok(());
             }
@@ -159,5 +219,78 @@ impl ReflowRuntime {
 impl Drop for ReflowRuntime {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn appdata_with_state(status: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "qt6adb-reflow-{}-{}",
+            std::process::id(),
+            STATUS_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        fs::create_dir_all(control_dir_for(&dir)).unwrap();
+        fs::write(
+            control_dir_for(&dir).join("qt-reflow-state.json"),
+            serde_json::json!({"session_id": "s-1", "status": status}).to_string(),
+        )
+        .unwrap();
+        dir
+    }
+
+    static STATUS_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    #[test]
+    fn unclean_shutdown_detected_only_for_applied_experiment() {
+        let dir = appdata_with_state("APPLIED_EXPERIMENT");
+        assert_eq!(detect_unclean_shutdown(&dir), Some("s-1".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        for status in ["RESTORED", "TARGET_DETACHED"] {
+            let dir = appdata_with_state(status);
+            assert_eq!(detect_unclean_shutdown(&dir), None);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn missing_or_corrupt_state_is_not_unclean() {
+        let dir =
+            std::env::temp_dir().join(format!("qt6adb-reflow-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(detect_unclean_shutdown(&dir), None);
+
+        fs::create_dir_all(control_dir_for(&dir)).unwrap();
+        fs::write(
+            control_dir_for(&dir).join("qt-reflow-state.json"),
+            b"{not json",
+        )
+        .unwrap();
+        assert_eq!(detect_unclean_shutdown(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stop_request_tracks_request_file() {
+        let dir = std::env::temp_dir().join(format!("qt6adb-reflow-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!stop_requested(&dir));
+        fs::write(dir.join("watch-stop.request"), b"stop-and-restore").unwrap();
+        assert!(stop_requested(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nudge_waits_for_restore_then_cleans_stop_file() {
+        let dir = appdata_with_state("RESTORED");
+        nudge_stale_helper_to_restore(&dir, Duration::from_secs(2));
+        // 응답이 있으면 즉시 끝나고 요청 파일이 남지 않는다.
+        assert!(!control_dir_for(&dir).join("qt-reflow.stop").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

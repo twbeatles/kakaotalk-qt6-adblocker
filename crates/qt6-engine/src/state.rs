@@ -76,6 +76,9 @@ pub struct Engine {
     pub candidates: std::collections::HashMap<i64, String>,
     /// 감사 액션 로그 (상한 적용).
     pub actions: Vec<ActionRecord>,
+    /// 마지막 스냅샷에서 메인 창을 찾지 못했는지.
+    /// true면 기하학·소유자 신호가 없어 강한 판정이 나올 수 없다.
+    pub last_snapshot_main_missing: bool,
 }
 
 impl Engine {
@@ -88,7 +91,13 @@ impl Engine {
             profile_allows_mutation: true,
             candidates: std::collections::HashMap::new(),
             actions: Vec::new(),
+            last_snapshot_main_missing: false,
         }
+    }
+
+    /// 마지막 스냅샷에서 메인 창을 찾지 못했는지.
+    pub fn main_missing(&self) -> bool {
+        self.last_snapshot_main_missing
     }
 
     fn log_action(&mut self, hwnd: i64, action: &str, reason: &str) {
@@ -218,6 +227,7 @@ impl Engine {
         let mut stats = qt6_win32::SnapshotStats::default();
         let nodes = collect_snapshot(backend, target_pid, &mut stats);
         let main = find_main_window(&nodes);
+        self.last_snapshot_main_missing = main.is_none();
         // I06: 스냅샷 전체 불완전이면 게이트에 전달한다.
         let snapshot_incomplete = stats.incomplete > 0;
         let mut rows = Vec::with_capacity(nodes.len());
@@ -246,6 +256,9 @@ impl Engine {
                 profile_allows: self.profile_allows(),
             });
         }
+        // 죽은 hwnd가 수일 상주에 쌓이지 않게 현 스냅샷만 유지한다.
+        let live: std::collections::HashSet<i64> = nodes.iter().map(|n| n.hwnd).collect();
+        self.candidates.retain(|hwnd, _| live.contains(hwnd));
         rows
     }
 
@@ -260,6 +273,7 @@ impl Engine {
         let mut stats = qt6_win32::SnapshotStats::default();
         let nodes = collect_snapshot(backend, target_pid, &mut stats);
         let main = find_main_window(&nodes);
+        self.last_snapshot_main_missing = main.is_none();
         let mut outcome = ApplyOutcome {
             hidden: Vec::new(),
             denied: Vec::new(),
@@ -319,6 +333,9 @@ impl Engine {
                 }
             }
         }
+        // 죽은 hwnd가 수일 상주에 쌓이지 않게 현 스냅샷만 유지한다.
+        let live: std::collections::HashSet<i64> = nodes.iter().map(|n| n.hwnd).collect();
+        self.candidates.retain(|hwnd, _| live.contains(hwnd));
         outcome
     }
 

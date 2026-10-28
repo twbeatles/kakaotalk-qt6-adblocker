@@ -7,6 +7,35 @@ fn cli() -> Command {
     cmd
 }
 
+fn cli_with_appdata() -> (Command, std::path::PathBuf) {
+    let appdata = std::env::temp_dir().join(format!(
+        "qt6adb-stop-{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let mut cmd = cli();
+    cmd.env("APPDATA", &appdata);
+    (cmd, appdata)
+}
+
+#[test]
+fn stop_request_is_acknowledged_without_touching_real_appdata() {
+    // 임시 APPDATA에서만 동작하므로 실제 사용자 데이터를 건드리지 않는다.
+    let (mut cmd, appdata) = cli_with_appdata();
+    let output = cmd.arg("--stop").output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("stop requested"), "{stdout}");
+    let request = appdata
+        .join("KakaoTalkQt6AdBlocker")
+        .join("watch-stop.request");
+    assert!(request.is_file());
+    let _ = std::fs::remove_dir_all(&appdata);
+}
+
 #[test]
 fn bundled_profile_loads_outside_checkout() {
     let output = cli().args(["--self-check", "--json"]).output().unwrap();

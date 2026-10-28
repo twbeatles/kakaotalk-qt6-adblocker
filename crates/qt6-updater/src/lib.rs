@@ -115,8 +115,15 @@ pub fn should_relaunch_previous(err: &HelperError) -> bool {
     !matches!(err, HelperError::WaitTimeout(_))
 }
 
+/// 재실행 직후 조기 종료를 감지하는 유예 시간.
+/// spawn 성공 직후 죽는 바이너리를 "성공"으로 보고하지 않기 위함이다.
+pub const RELAUNCH_EARLY_EXIT_GRACE: Duration = Duration::from_secs(2);
+
 /// `current`(실패·롤백 후 이전 버전)를 시작한다.
 /// 자식에게 handshake/부트로더 마커가 새지 않도록 환경을 살균한다.
+///
+/// spawn에 성공해도 유예 시간 안에 자식이 죽으면 `false`를 돌려준다.
+/// 살아남은 자식은 그대로 두고 `true`를 돌려준다.
 pub fn relaunch_previous(current: &Path, args: &[String]) -> bool {
     if !current.is_file() {
         return false;
@@ -124,19 +131,36 @@ pub fn relaunch_previous(current: &Path, args: &[String]) -> bool {
     let mut cmd = Command::new(current);
     cmd.args(args);
     sanitize_command_env(&mut cmd);
-    match cmd.spawn() {
-        Ok(_) => {
-            eprintln!(
-                "relaunch: relaunched previous version {}",
-                current.display()
-            );
-            true
-        }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
         Err(err) => {
             eprintln!("relaunch: failed to start previous version: {err}");
-            false
+            return false;
         }
+    };
+    let deadline = std::time::Instant::now() + RELAUNCH_EARLY_EXIT_GRACE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                eprintln!("relaunch: previous version exited early: {status}");
+                return false;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                eprintln!("relaunch: failed to poll previous version: {err}");
+                return false;
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
+    eprintln!(
+        "relaunch: relaunched previous version {}",
+        current.display()
+    );
+    true
 }
 
 /// 설치된 실행 파일 옆의 표준 백업 (`app.exe` → `app.exe.old`).
@@ -435,5 +459,39 @@ mod tests {
         cmd.args(["/c", "exit 0"]);
         let err = launch_verified(&mut cmd, Some(Duration::from_secs(30))).unwrap_err();
         assert!(err.contains("app exited before readiness"), "{err}");
+    }
+
+    /// 즉시 죽는 이전 버전은 재실행 성공으로 보고하지 않는다.
+    #[test]
+    #[cfg(windows)]
+    fn relaunch_reports_early_exit_as_failure() {
+        let comspec =
+            std::env::var("ComSpec").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".into());
+        assert!(!relaunch_previous(
+            Path::new(&comspec),
+            &["/c".to_string(), "exit 3".to_string()],
+        ));
+    }
+
+    /// 유예 시간을 넘겨 살아남은 이전 버전은 성공으로 보고한다.
+    #[test]
+    #[cfg(windows)]
+    fn relaunch_reports_surviving_child_as_success() {
+        let comspec =
+            std::env::var("ComSpec").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".into());
+        // ping 6회 ≈ 5초 > 유예 2초. timeout.exe는 stdin 리다이렉션 시 즉시
+        // 종료되므로(테스트 하네스 환경) ping을 쓴다.
+        assert!(relaunch_previous(
+            Path::new(&comspec),
+            &[
+                "/c".to_string(),
+                "ping".to_string(),
+                "-n".to_string(),
+                "6".to_string(),
+                "127.0.0.1".to_string(),
+                ">".to_string(),
+                "nul".to_string(),
+            ],
+        ));
     }
 }

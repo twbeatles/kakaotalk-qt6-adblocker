@@ -34,6 +34,34 @@ pub struct JournalEntry {
 
 /// 저널 파일 형식 버전.
 pub const JOURNAL_SCHEMA_VERSION: u32 = 1;
+/// 손상 백업 보관 상한. 진단용으로 최신만 남긴다.
+pub const MAX_CORRUPT_BACKUPS: usize = 3;
+
+/// 오래된 손상 백업을 지운다. 파일명에 epoch 초가 들어가므로 사전순이 시간순이다.
+fn prune_corrupt_backups(path: &std::path::Path) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return;
+    };
+    let prefix = format!("{stem}.corrupt-");
+    let mut baks: Vec<std::fs::DirEntry> = std::fs::read_dir(parent)
+        .map(|r| r.filter_map(|e| e.ok()).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e: &std::fs::DirEntry| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".bak"))
+        })
+        .collect();
+    baks.sort_by_key(|e| e.file_name());
+    while baks.len() > MAX_CORRUPT_BACKUPS {
+        let _ = std::fs::remove_file(baks[0].path());
+        baks.remove(0);
+    }
+}
 /// respawn 추적 상한 (I11).
 pub const MAX_RESPAWN_HITS: usize = 64;
 /// respawn 차단 윈도우 (I16): 60초 내 5회 재등장 시 해당 지면 중단.
@@ -108,6 +136,7 @@ impl RestoreJournal {
                         .unwrap_or(0)
                 ));
                 let _ = std::fs::rename(path, bak);
+                prune_corrupt_backups(path);
                 (Self::default(), false)
             }
         }
@@ -161,6 +190,32 @@ impl RestoreJournal {
 
     pub fn pending(&self) -> Vec<&JournalEntry> {
         self.entries.iter().filter(|e| !e.restored).collect()
+    }
+
+    /// 죽은 세대(이전 프로세스)의 미복원 항목을 정리한다.
+    ///
+    /// pid·시작시각 펜스(I09)상 현 프로세스가 복원할 수 없으므로,
+    /// `NotOwned`로 종료한다. `restore_all`이 재시작 뒤에 내놓을 판정과
+    /// 동일하므로 보고 의미가 바뀌지 않고, 저널이 세대마다 커지는 것을
+    /// 막는다. 반환된 보고는 호출자가 최종 복원 보고에 합친다.
+    pub fn retire_stale_generations(
+        &mut self,
+        current_pid: u32,
+        current_process_start: u64,
+    ) -> Vec<RestoreRecord> {
+        let mut out = Vec::new();
+        for entry in self.entries.iter_mut().filter(|e| !e.restored) {
+            if entry.pid == current_pid && entry.process_start == current_process_start {
+                continue;
+            }
+            entry.restored = true;
+            out.push(RestoreRecord {
+                hwnd: entry.hwnd,
+                status: RestoreStatus::NotOwned,
+                detail: "stale generation retired (pid or process-start mismatch)".to_string(),
+            });
+        }
+        out
     }
 
     /// 숨기기 직전 상태 기록. 이미 기록된 창은 첫 스냅샷 유지(R06).

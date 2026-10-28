@@ -126,6 +126,35 @@ pub fn update_in_progress() -> bool {
     UPDATE_IN_PROGRESS.load(Ordering::SeqCst)
 }
 
+/// 24시간 이상 된 설치 임시본(`.qt6adb-install-*.tmp`)을 치운다.
+/// 프로세스 kill로 `PendingFile` Drop이 실행되지 않은 잔재용이다.
+/// `%TEMP%`가 아닌 실행 파일 옆 폴더를 대상으로 한다.
+pub fn sweep_stale_install_temps(dir: &Path) {
+    let entries = std::fs::read_dir(dir)
+        .map(|r| r.collect::<Vec<_>>())
+        .unwrap_or_default();
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with(".qt6adb-install-") && name.ends_with(".tmp")) {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .map(|d| d.as_secs() > 24 * 3600)
+            .unwrap_or(false);
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// 업데이트 후 재실행에 넘길 플래그. 현재는 전달하지 않는다.
 /// `--apply` 같은 변경 플래그가 업데이트를 계기로 자동 재개되면 안 된다.
 pub fn relaunch_args_from<I, S>(_args: I) -> Vec<String>
@@ -136,24 +165,36 @@ where
     Vec::new()
 }
 
+/// 앱 폴더에서만 헬퍼를 찾는다 (출시 경로).
+fn resolve_helper_in_dir(dir: &Path) -> Option<PathBuf> {
+    let cand = dir.join(HELPER_FILE_NAME);
+    helper_looks_valid(&cand).then_some(cand)
+}
+
 pub fn resolve_helper(current_exe: &Path) -> Result<PathBuf, UpdateError> {
     let current_dir = current_exe.parent().unwrap_or_else(|| Path::new("."));
-    let mut candidates = vec![current_dir.join(HELPER_FILE_NAME)];
-    candidates.extend([
-        current_dir.join("target/release").join(HELPER_FILE_NAME),
-        current_dir.join("target/debug").join(HELPER_FILE_NAME),
-        current_dir.join("../target/release").join(HELPER_FILE_NAME),
-        current_dir.join("../target/debug").join(HELPER_FILE_NAME),
-        current_dir
-            .join("../../target/release")
-            .join(HELPER_FILE_NAME),
-        current_dir
-            .join("../../target/debug")
-            .join(HELPER_FILE_NAME),
-    ]);
-    for cand in &candidates {
-        if helper_looks_valid(cand) {
-            return Ok(cand.clone());
+    if let Some(found) = resolve_helper_in_dir(current_dir) {
+        return Ok(found);
+    }
+    // 개발 빌드에서만 소스 트리 산출물을 허용한다. 출시 패키지의 헬퍼
+    // 누락을 개발 산출물로 가리지 않기 위함이다.
+    if cfg!(debug_assertions) {
+        let candidates = [
+            current_dir.join("target/release").join(HELPER_FILE_NAME),
+            current_dir.join("target/debug").join(HELPER_FILE_NAME),
+            current_dir.join("../target/release").join(HELPER_FILE_NAME),
+            current_dir.join("../target/debug").join(HELPER_FILE_NAME),
+            current_dir
+                .join("../../target/release")
+                .join(HELPER_FILE_NAME),
+            current_dir
+                .join("../../target/debug")
+                .join(HELPER_FILE_NAME),
+        ];
+        for cand in &candidates {
+            if helper_looks_valid(cand) {
+                return Ok(cand.clone());
+            }
         }
     }
     Err(UpdateError::Message(
@@ -240,6 +281,9 @@ pub fn prepare_update(manifest: &UpdateManifest) -> Result<StagedUpdate, UpdateE
     let lock = acquire_update_lock()?;
     let current_exe = std::env::current_exe()
         .map_err(|e| UpdateError::Message(format!("현재 실행 파일 경로 확인 실패: {e}")))?;
+    if let Some(dir) = current_exe.parent() {
+        sweep_stale_install_temps(dir);
+    }
     let helper_src = match resolve_helper(&current_exe) {
         Ok(h) => h,
         Err(e) => {
@@ -405,6 +449,22 @@ mod tests {
     }
 
     #[test]
+    fn resolve_helper_in_dir_ignores_non_mz() {
+        let dir = std::env::temp_dir().join(format!("qt6adb_helper_indir_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(resolve_helper_in_dir(&dir).is_none());
+        std::fs::write(dir.join("qt6-updater.exe"), b"not-an-exe").unwrap();
+        assert!(resolve_helper_in_dir(&dir).is_none());
+        std::fs::write(dir.join("qt6-updater.exe"), b"MZ-helper-bytes").unwrap();
+        assert_eq!(
+            resolve_helper_in_dir(&dir).unwrap(),
+            dir.join("qt6-updater.exe")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn try_begin_update_is_single_flight() {
         end_update();
         assert!(try_begin_update());
@@ -427,5 +487,32 @@ mod tests {
     #[test]
     fn sweep_stale_staging_never_panics() {
         sweep_stale_staging();
+    }
+
+    #[test]
+    fn sweep_stale_install_temps_keeps_fresh_and_foreign() {
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("qt6adb_install_sweep_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join(".qt6adb-install-1-2.tmp");
+        let fresh = dir.join(".qt6adb-install-3-4.tmp");
+        let foreign = dir.join("app.exe.old");
+        std::fs::write(&stale, b"x").unwrap();
+        std::fs::write(&fresh, b"x").unwrap();
+        std::fs::write(&foreign, b"x").unwrap();
+        // 25시간 전으로 되돌린다.
+        let old = SystemTime::now() - Duration::from_secs(25 * 3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        sweep_stale_install_temps(&dir);
+        assert!(!stale.exists(), "stale install temp must be swept");
+        assert!(fresh.exists(), "fresh install temp must survive");
+        assert!(foreign.exists(), "foreign files must survive");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

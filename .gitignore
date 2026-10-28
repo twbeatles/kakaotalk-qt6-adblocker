@@ -6,7 +6,9 @@ KakaoTalk_Setup.exe
 # Rust build artifacts
 target/
 **/*.rs.bk
-Cargo.lock
+# NOTE: Cargo.lock is intentionally tracked (binary workspace): reproducible
+# release builds for the self-update channel. Run `git add -f Cargo.lock` once
+# if it was ignored before this note.
 
 # Private research evidence (screenshots, PII dumps)
 evidence/private/

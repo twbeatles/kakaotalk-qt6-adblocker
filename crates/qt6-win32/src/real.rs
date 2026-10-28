@@ -129,16 +129,24 @@ fn child_list(hwnd: HWND) -> Option<Vec<i64>> {
     }
 }
 
-fn subtree_title_match(hwnd: HWND, token: &str, depth: usize) -> Option<bool> {
+/// 서브트리 탐색 총 방문 상한. 비정상적으로 넓은 창 트리에서 라운드가
+/// 멈추지 않도록, 초과 시 불완전(`None` → 호출자는 무조작)으로 보고한다.
+pub const MAX_SUBTREE_VISITS: usize = 8192;
+
+fn subtree_title_match(hwnd: HWND, token: &str, depth: usize, budget: &mut usize) -> Option<bool> {
     if depth == 0 {
         return Some(false);
     }
+    if *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
     if window_text(hwnd).contains(token) {
         return Some(true);
     }
     let kids = child_list(hwnd)?;
     for kid in kids.iter().take(256) {
-        match subtree_title_match(i64_to_hwnd(*kid), token, depth - 1) {
+        match subtree_title_match(i64_to_hwnd(*kid), token, depth - 1, budget) {
             Some(true) => return Some(true),
             None => return None,
             Some(false) => {}
@@ -154,6 +162,18 @@ pub struct RealWin32;
 impl RealWin32 {
     pub fn new() -> Self {
         Self
+    }
+
+    /// 테스트·진단용: 방문 상한을 직접 지정한 토큰 탐색.
+    pub fn subtree_has_token_with_budget(
+        &self,
+        hwnd: i64,
+        token: &str,
+        max_depth: usize,
+        budget: usize,
+    ) -> Option<bool> {
+        let mut budget = budget;
+        subtree_title_match(i64_to_hwnd(hwnd), token, max_depth.max(1), &mut budget)
     }
 }
 
@@ -178,7 +198,7 @@ impl Win32Backend for RealWin32 {
     }
 
     fn subtree_has_token(&self, hwnd: i64, token: &str, max_depth: usize) -> Option<bool> {
-        subtree_title_match(i64_to_hwnd(hwnd), token, max_depth.max(1))
+        self.subtree_has_token_with_budget(hwnd, token, max_depth, MAX_SUBTREE_VISITS)
     }
 
     fn hide_window(&mut self, hwnd: i64) -> Result<(), Win32Error> {
@@ -234,4 +254,29 @@ pub fn find_pids_by_name(exe_name: &str) -> Vec<u32> {
             v
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exhausted_budget_reports_incomplete() {
+        let backend = RealWin32::new();
+        // 상한 0이면 어떤 창도 방문하지 않고 불완전(None)을 보고한다.
+        assert_eq!(
+            backend.subtree_has_token_with_budget(1, "AdFit NAS Advertisement", 4, 0),
+            None
+        );
+        // 존재할 수 없는 창은 자식 열거 실패로 불완전(None)이다.
+        assert_eq!(
+            backend.subtree_has_token_with_budget(
+                i64::MAX,
+                "AdFit NAS Advertisement",
+                4,
+                MAX_SUBTREE_VISITS
+            ),
+            None
+        );
+    }
 }

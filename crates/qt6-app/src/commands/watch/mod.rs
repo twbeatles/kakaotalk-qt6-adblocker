@@ -1,0 +1,118 @@
+//! 상주 감시 명령 (SRP: 이벤트 기반 관찰/적용 루프만 담당).
+//!
+//! DIP: 오케스트레이션(`run_watch`)은 단계(`round`)와 상태(`session`)의
+//! 좁은 인터페이스에만 의존한다. 단계별 상세는 각 모듈이 소유한다 (OCP).
+
+pub mod round;
+pub mod session;
+
+use qt6_core::LayoutProfile;
+
+use crate::cli::Cli;
+
+/// 상주 모드: WinEventHook 이벤트 + 주기 재평가 + 드리프트 중단.
+pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
+    #[cfg(not(windows))]
+    {
+        let _ = (profile, cli);
+        eprintln!("error: watch requires Windows (Win32)");
+        crate::runtime::exit_code_for(2);
+    }
+    #[cfg(windows)]
+    {
+        let mut session = session::WatchSession::begin(profile, cli);
+        loop {
+            if crate::runtime::WATCH_STOP.load(std::sync::atomic::Ordering::SeqCst)
+                || std::fs::remove_file(session.paths.appdata_dir.join("watch-stop.request"))
+                    .is_ok()
+            {
+                break;
+            }
+            // 라운드 소요 관측 (동작 변경 없음, 진단용 최대값만 기록).
+            let round_start = std::time::Instant::now();
+            // 트레이 메시지 펌프 + 메뉴 명령 수신.
+            let menu = round::pump_tray(&session);
+            // 이벤트 대기 (디바운스) — 타임아웃이면 주기 재평가로 폴백.
+            if !round::wait_for_event(&session) {
+                continue;
+            }
+            // PID 재확인: 프로세스 재시작 시 타깃을 다시 찾는다.
+            if session.refresh_target_on_restart() {
+                break;
+            }
+            // I10: 주기적 드리프트 검사. 불일치 시 observe-only로 고정.
+            session.check_drift();
+            // 트레이 메뉴: 수동 복원.
+            if menu.restore {
+                round::handle_menu_restore(&mut session);
+            }
+            // 트레이 메뉴: 1회 적용 (명시적 승인 — 검증·게이트는 그대로).
+            let plan = round::plan_round(&mut session, menu.apply);
+            session.rounds += 1;
+            session.last_full = std::time::Instant::now();
+            if plan.do_apply && !session.no_reflow {
+                round::run_reflow_step(&mut session, plan.menu_round);
+            } else if plan.do_apply {
+                if round::run_legacy_apply_step(&mut session, plan.menu_round) {
+                    continue;
+                }
+            } else {
+                round::run_shadow_step(&mut session);
+            }
+            round::sync_tooltip(&mut session);
+            session.max_round_ms = session.max_round_ms.max(round_start.elapsed().as_millis());
+        }
+
+        teardown(session);
+    }
+}
+
+/// 종료 시 복원 (R07: 소유분만). 죽은 소유자 항목은 먼저 정리한다.
+#[cfg(windows)]
+fn teardown(mut session: session::WatchSession) {
+    use qt6_win32::RealWin32;
+
+    let _ = session.stop_tx.try_send(());
+    let layout_restore_failed = session.reflow.stop().is_err();
+    let mut backend = RealWin32::new();
+    let mut records = match qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE) {
+        Some(live) => session
+            .engine
+            .journal
+            .prune_dead_entries(session.pid, &live),
+        None => Vec::new(),
+    };
+    records.extend(
+        session
+            .engine
+            .restore(&mut backend, session.pid, session.start),
+    );
+    // 재시작 시 정리된 구세대 보고를 합친다 (정보 유실 방지).
+    records.extend(session.retired);
+    let _ = session.engine.save_journal(&session.paths.journal_file);
+    let failed = records
+        .iter()
+        .filter(|r| r.status == qt6_engine::RestoreStatus::Failed)
+        .count();
+    if let Some((t, _)) = &session.tray {
+        let okc = records
+            .iter()
+            .filter(|r| r.status == qt6_engine::RestoreStatus::Restored)
+            .count();
+        t.notify(
+            "카카오톡 Qt6 광고 차단기",
+            &format!("종료합니다: {okc}개 창 복원"),
+        );
+    }
+    println!(
+        "watch: stopped after {} rounds; restored {} window(s); max round {}ms",
+        session.rounds,
+        records.len(),
+        session.max_round_ms,
+    );
+    std::process::exit(if failed > 0 || layout_restore_failed {
+        5
+    } else {
+        0
+    });
+}

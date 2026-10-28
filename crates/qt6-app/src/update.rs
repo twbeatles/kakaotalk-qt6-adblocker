@@ -20,7 +20,8 @@ pub use manifest::{expected_artifact_url, is_valid_artifact_url, parse_and_verif
 pub use model::{StagedUpdate, UpdateManifest, MANIFEST_URL, RELEASE_DOWNLOAD_PREFIX, USER_AGENT};
 pub use staging::{
     acquire_update_lock, apply_update, discard_staged, end_update, launch_helper, prepare_update,
-    relaunch_args_from, resolve_helper, stage_helper, sweep_stale_staging, try_begin_update,
-    unique_staging_path, unix_now, update_in_progress, update_lock_path, UpdateLock,
+    relaunch_args_from, resolve_helper, stage_helper, sweep_stale_install_temps,
+    sweep_stale_staging, try_begin_update, unique_staging_path, unix_now, update_in_progress,
+    update_lock_path, UpdateLock,
 };
 pub use version::{is_newer, version_tuple};

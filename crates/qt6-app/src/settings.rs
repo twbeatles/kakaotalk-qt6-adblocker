@@ -16,6 +16,34 @@ fn unique_tmp(path: &Path) -> std::path::PathBuf {
 }
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
+/// 손상 백업 보관 상한. 진단용으로 최신만 남긴다.
+pub const MAX_CORRUPT_BACKUPS: usize = 3;
+
+/// 오래된 손상 백업을 지운다. 파일명에 epoch 초가 들어가므로 사전순이 시간순이다.
+fn prune_corrupt_backups(path: &Path) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return;
+    };
+    let prefix = format!("{stem}.corrupt-");
+    let mut baks: Vec<std::fs::DirEntry> = std::fs::read_dir(parent)
+        .map(|r| r.filter_map(|e| e.ok()).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e: &std::fs::DirEntry| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".bak"))
+        })
+        .collect();
+    baks.sort_by_key(|e| e.file_name());
+    while baks.len() > MAX_CORRUPT_BACKUPS {
+        let _ = std::fs::remove_file(baks[0].path());
+        baks.remove(0);
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -52,6 +80,7 @@ impl AppSettings {
                         .unwrap_or(0)
                 ));
                 let _ = std::fs::rename(path, bak);
+                prune_corrupt_backups(path);
                 Self::default()
             }
         }
@@ -74,6 +103,36 @@ impl AppSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrupt_backups_are_capped() {
+        let dir = std::env::temp_dir().join(format!("qt6adb-settings-bak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for ts in [
+            1000000000u64,
+            1000000001,
+            1000000002,
+            1000000003,
+            1000000004,
+        ] {
+            std::fs::write(dir.join(format!("s.corrupt-{ts}.bak")), b"{}").unwrap();
+        }
+        let path = dir.join("s.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        let _ = AppSettings::load(&path);
+        let baks: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(".bak")))
+            .collect();
+        assert_eq!(baks.len(), 3);
+        assert!(baks.iter().any(|e| e
+            .file_name()
+            .to_str()
+            .is_some_and(|n| !n.contains("100000000"))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn corrupt_settings_self_heal() {

@@ -1,0 +1,76 @@
+//! 복원 명령 (SRP: 저널 복원만 담당).
+
+use qt6_core::LayoutProfile;
+
+use crate::cli::Cli;
+use crate::runtime::{discover_target_pid, exit_code_for};
+
+pub fn run_restore(profile: &LayoutProfile, cli: &Cli, exit_after: bool) {
+    #[cfg(not(windows))]
+    {
+        let _ = (profile, exit_after);
+        eprintln!("error: restore requires Windows (Win32)");
+        exit_code_for(2);
+    }
+    #[cfg(windows)]
+    {
+        use qt6_engine::Engine;
+        use qt6_win32::RealWin32;
+        let _ = profile;
+        let mut backend = RealWin32::new();
+        let mut engine = Engine::new();
+        let paths = qt6_app::config::runtime_paths();
+        let (journal, loaded) = {
+            let (j, ok) = qt6_engine::RestoreJournal::load(&paths.journal_file);
+            (j, ok)
+        };
+        engine.journal = journal;
+        let (current_pid, current_start) = match discover_target_pid() {
+            Some(pid) => (pid, qt6_win32::process_start_time(pid).unwrap_or(0)),
+            None => (0, 0),
+        };
+        // 죽은 소유자 항목 정리: 영원히 복원 불가하므로 복원 시도 전에
+        // AlreadyGone으로 종료한다. 열거 실패(None)면 오판 방지로 건너뛴다.
+        let mut records = match qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE) {
+            Some(live) => engine.journal.prune_dead_entries(current_pid, &live),
+            None => Vec::new(),
+        };
+        records.extend(engine.restore(&mut backend, current_pid, current_start));
+        let save_err = engine
+            .save_journal(&paths.journal_file)
+            .err()
+            .map(|e| e.to_string());
+        qt6_app::log::log_event(
+            &qt6_app::config::runtime_paths().log_file,
+            &format!("restore records={}", records.len()),
+        );
+        let failed = records
+            .iter()
+            .filter(|r| r.status == qt6_engine::RestoreStatus::Failed)
+            .count();
+        if cli.json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "mode": if exit_after { "restore-and-exit" } else { "off" },
+                    "journal_loaded": loaded,
+                    "journal": paths.journal_file,
+                    "records": records,
+                    "journal_save_error": save_err,
+                })
+            );
+        } else if records.is_empty() {
+            println!("nothing to restore (journal empty or target not running).");
+        } else {
+            for r in &records {
+                println!("hwnd={} {:?}: {}", r.hwnd, r.status, r.detail);
+            }
+        }
+        // R05: 복원 실패가 있으면 종료 코드 5.
+        if exit_after {
+            std::process::exit(if failed > 0 { 5 } else { 0 });
+        } else if failed > 0 {
+            exit_code_for(5);
+        }
+    }
+}

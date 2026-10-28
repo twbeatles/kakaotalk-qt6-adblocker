@@ -1,0 +1,285 @@
+//! 상주 세션 상태 (SRP: watch 루프의 가변 상태를 한 곳에 모은다).
+//!
+//! ISP: 라운드 단계(`super::round`)는 이 구조체의 좁은 메서드만 호출한다.
+
+#![allow(dead_code)]
+
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender};
+use qt6_core::LayoutProfile;
+use qt6_engine::Engine;
+
+use crate::cli::Cli;
+
+/// 상주 루프의 모든 가변 상태. `run_watch`의 지역 변수 묶음이다.
+pub struct WatchSession {
+    pub pid: u32,
+    pub start: u64,
+    pub apply_mode: bool,
+    pub tray_mode: bool,
+    pub suspended: bool,
+    pub suspend_streak: u32,
+    pub rounds: u64,
+    pub tick_ms: u64,
+    pub no_reflow: bool,
+    pub last_full: Instant,
+    pub last_drift_check: Instant,
+    pub last_status: String,
+    pub last_tooltip: String,
+    pub layout_error: Option<String>,
+    /// 마지막으로 보고한 후크 드롭 누적값 (증가분 계산용).
+    pub last_dropped: usize,
+    /// 관측된 라운드 최대 소요(ms). 시간 예산 진단용으로만 쓴다.
+    pub max_round_ms: u128,
+    pub engine: Engine,
+    /// 타깃 재시작 시 정리된 구세대 보고. 종료 시 복원 보고에 합친다.
+    pub retired: Vec<qt6_engine::RestoreRecord>,
+    pub reflow: qt6_app::reflow::ReflowRuntime,
+    pub paths: qt6_app::config::RuntimePaths,
+    pub profile: LayoutProfile,
+    pub hook_events: Option<Receiver<qt6_win32::WinEvent>>,
+    pub stop_tx: Sender<()>,
+    pub tray: Option<(qt6_win32::TrayHandle, Receiver<qt6_win32::TrayCommand>)>,
+}
+
+impl WatchSession {
+    /// 초기 탐색·검증·후크·트레이 설치까지 수행한다.
+    /// 실패 조건에서는 기존 동작대로 프로세스를 종료한다.
+    #[cfg(windows)]
+    pub fn begin(profile: &LayoutProfile, cli: &Cli) -> Self {
+        use crossbeam_channel::bounded;
+
+        crate::runtime::guard_single_instance();
+        let _config_guard = match qt6_win32::ConfigMutex::acquire() {
+            Ok(g) => g,
+            Err(_) => {
+                eprintln!("error: configuration is busy (another instance holds it)");
+                crate::runtime::exit_code_for(6);
+            }
+        };
+        // 가드는 세션 전체에 유지해야 하므로 의도적으로 해제하지 않는다.
+        std::mem::forget(_config_guard);
+
+        let apply_mode = cli.apply;
+        // 트레이 모드: `--tray` 강제, 또는 콘솔 없는 실행(더블클릭·로그인).
+        let mut has_console = crate::runtime::ensure_console();
+        if cli.tray && has_console {
+            // 상주 시작: 콘솔을 떼어 터미널 프롬프트에 복귀시킨다.
+            unsafe {
+                let _ = windows::Win32::System::Console::FreeConsole();
+            }
+            has_console = false;
+        }
+        let tray_mode = cli.tray || !has_console;
+        let _ = has_console;
+        let pid = match crate::runtime::discover_target_pid() {
+            Some(p) => p,
+            None => {
+                eprintln!("error: KakaoTalkUI.exe not running");
+                crate::runtime::exit_code_for(6);
+            }
+        };
+        if apply_mode && !crate::runtime::verify_current_build(profile, pid) {
+            eprintln!("error: unverified build (hash/signature/path mismatch) — no touch");
+            crate::runtime::exit_code_for(3);
+        }
+        // 후크 전용 스레드 기동(내부 최대 5초 대기)과 아래 초기화·검증을 겹쳐
+        // 시작 지연을 줄인다. 결과는 실제 필요 지점에서 합류한다.
+        let (stop_tx, stop_rx) = bounded::<()>(1);
+        let hook_join = std::thread::spawn(move || qt6_win32::spawn_hook_thread(pid, 256, stop_rx));
+        unsafe {
+            let _ = windows::Win32::System::Console::SetConsoleCtrlHandler(
+                Some(crate::runtime::watch_ctrl_handler),
+                true,
+            );
+        }
+        let _ = qt6_win32::ensure_default_desktop();
+        let mut engine = Engine::new();
+        engine.profile_rule = Some(profile.rules.bottom_banner.clone());
+        engine.profile_allows_mutation = profile.allow_mutation;
+        let paths = qt6_app::config::runtime_paths();
+        // 이전 세션의 비정상 종료 흔적: 복원 없이 끝난 내부 변경이 남아 있을
+        // 수 있으므로 잔재 헬퍼 정리를 시도하고 재시작 권고를 남긴다.
+        if let Some(stale) = qt6_app::reflow::detect_unclean_shutdown(&paths.appdata_dir) {
+            println!(
+                "watch: previous session ended without restore (session {stale}); asking stale helper to detach"
+            );
+            qt6_app::reflow::nudge_stale_helper_to_restore(
+                &paths.appdata_dir,
+                Duration::from_secs(5),
+            );
+            let notice = "이전 실행이 비정상 종료되어 레이아웃 잔재 가능: 광고 영역이 이상하면 카카오톡 재시작";
+            qt6_app::log::log_event(&paths.log_file, notice);
+            println!("watch: {notice}");
+        }
+        let reflow = qt6_app::reflow::ReflowRuntime::default();
+        let watch_stop = paths.appdata_dir.join("watch-stop.request");
+        let _ = std::fs::remove_file(&watch_stop);
+        engine.load_journal(&paths.journal_file);
+        let start = qt6_win32::process_start_time(pid).unwrap_or(0);
+
+        // 위에서 미리 기동한 후크 설치에 합류한다 (COM MTA + 메시지 펌프).
+        // 설치 실패 시 주기 재평가 폴백으로 동작한다.
+        let hook_events = hook_join.join().unwrap_or(None);
+        if hook_events.is_none() {
+            eprintln!("warning: WinEventHook unavailable; falling back to periodic polling");
+        }
+
+        let tick_ms = cli.interval_ms.max(1000);
+        let last_full = Instant::now()
+            .checked_sub(Duration::from_secs(3600))
+            .unwrap_or_else(Instant::now);
+        let last_drift_check = Instant::now();
+
+        // 트레이 아이콘 등록 (실패하면 헤드리스로 계속).
+        let tray = if tray_mode {
+            match qt6_win32::TrayHandle::install("카카오톡 Qt6 광고 차단기") {
+                Ok(pair) => Some(pair),
+                Err(e) => {
+                    eprintln!("warning: tray unavailable ({e}); running headless");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some((t, _)) = &tray {
+            t.notify(
+                "카카오톡 Qt6 광고 차단기",
+                if apply_mode {
+                    "백그라운드에서 광고를 감시·차단합니다"
+                } else {
+                    "백그라운드에서 관찰 중입니다 (변경 없음)"
+                },
+            );
+        }
+
+        println!(
+            "watch: pid={pid} mode={} tray={} (Ctrl+C to stop and restore)",
+            if apply_mode { "apply" } else { "shadow" },
+            if tray_mode { "on" } else { "off" }
+        );
+        qt6_app::log::log_event(
+            &paths.log_file,
+            &format!(
+                "watch started target_pid={pid} mode={} tray={}",
+                if apply_mode { "apply" } else { "shadow" },
+                if tray_mode { "on" } else { "off" }
+            ),
+        );
+
+        // apply_mode는 메뉴 조작으로 바뀔 수 있어 세션에 보관한다.
+        Self {
+            pid,
+            start,
+            apply_mode,
+            tray_mode,
+            suspended: false,
+            suspend_streak: 0,
+            rounds: 0,
+            tick_ms,
+            no_reflow: cli.no_reflow,
+            last_full,
+            last_drift_check,
+            last_status: String::from("감시 시작"),
+            last_tooltip: String::new(),
+            layout_error: None,
+            last_dropped: 0,
+            max_round_ms: 0,
+            engine,
+            retired: Vec::new(),
+            reflow,
+            paths,
+            profile: profile.clone(),
+            hook_events,
+            stop_tx,
+            tray,
+        }
+    }
+
+    /// 주기적 드리프트 검사. 불일치 시 observe-only로 고정하고,
+    /// 일시적 실패는 연속 3회 성공 시 해제한다 (영구 고착 방지).
+    #[cfg(windows)]
+    pub fn check_drift(&mut self) {
+        if self.last_drift_check.elapsed().as_secs() < 30 {
+            return;
+        }
+        self.last_drift_check = Instant::now();
+        // 평소에는 가벼운 변경 감지로 1초대 차단을 피한다. 실패 의심 시에만
+        // 전체 검증(서명 포함)으로 확정한다 (일시 읽기 오류 오판 방지).
+        let verified = if crate::runtime::quick_verify_build(&self.profile, self.pid) {
+            true
+        } else {
+            crate::runtime::verify_current_build(&self.profile, self.pid)
+        };
+        let (next_suspended, next_streak) =
+            crate::runtime::next_suspend_state(self.suspended, self.suspend_streak, verified);
+        if next_suspended && !self.suspended {
+            let _ = self.reflow.stop();
+            println!("watch: build drift detected — suspending mutations");
+        }
+        if !next_suspended && self.suspended {
+            println!("watch: build re-verified (3 consecutive passes) — resuming");
+        }
+        self.suspended = next_suspended;
+        self.suspend_streak = next_streak;
+    }
+
+    /// PID 재확인: 프로세스 재시작 시 타깃을 다시 찾는다.
+    /// 반환 `true`면 타깃이 사라져 루프를 종료해야 한다.
+    #[cfg(windows)]
+    pub fn refresh_target_on_restart(&mut self) -> bool {
+        use crossbeam_channel::bounded;
+
+        let cur_start = qt6_win32::process_start_time(self.pid).unwrap_or(0);
+        if cur_start != 0 && (self.start == 0 || cur_start == self.start) {
+            return false;
+        }
+        match crate::runtime::discover_target_pid() {
+            Some(p) => {
+                if p != self.pid {
+                    println!(
+                        "watch: target restarted (old pid={} new pid={p}); re-identifying",
+                        self.pid
+                    );
+                    // 구 후크는 죽은 pid에 묶여 있으므로 스레드를 멈추고
+                    // 새 pid에 다시 건다. 실패하면 주기 재평가 폴백.
+                    let _ = self.stop_tx.try_send(());
+                    let (new_stop_tx, new_stop_rx) = bounded::<()>(1);
+                    self.stop_tx = new_stop_tx;
+                    self.hook_events = qt6_win32::spawn_hook_thread(p, 256, new_stop_rx);
+                    if self.hook_events.is_none() {
+                        println!(
+                            "warning: WinEventHook unavailable; falling back to periodic polling"
+                        );
+                    }
+                    self.pid = p;
+                }
+                self.start = qt6_win32::process_start_time(self.pid).unwrap_or(0);
+                // 구세대 저널 정리: 현 세대가 복원할 수 없는 항목은
+                // NotOwned로 종료하고 보고는 teardown에 합친다.
+                let retired = self
+                    .engine
+                    .journal
+                    .retire_stale_generations(self.pid, self.start);
+                if !retired.is_empty() {
+                    println!(
+                        "watch: retired {} stale journal entries from previous generation",
+                        retired.len()
+                    );
+                    self.retired.extend(retired);
+                }
+                let _ = self.reflow.stop();
+                self.suspended = !crate::runtime::verify_current_build(&self.profile, self.pid);
+                self.suspend_streak = 0;
+                self.last_drift_check = Instant::now();
+                false
+            }
+            None => {
+                println!("watch: target exited; restoring and stopping");
+                true
+            }
+        }
+    }
+}

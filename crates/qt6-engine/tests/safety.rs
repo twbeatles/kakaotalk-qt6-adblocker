@@ -218,6 +218,23 @@ fn restore_leaves_previously_hidden_window_alone() {
 }
 
 #[test]
+fn missing_main_window_is_reported_not_silent() {
+    // 메인 창이 없으면 강한 판정이 나올 수 없고, 그 사실이 노출되어야 한다.
+    let mut engine = Engine::new();
+    let mut fake = FakeWin32::new();
+    fake.add_window(banner(), vec![(1, "AdFit NAS Advertisement".to_string())]);
+    let rows = engine.shadow(&fake, 5708, true);
+    assert!(engine.main_missing());
+    assert!(rows.iter().all(|r| r.decision != "CONFIRMED_AD"));
+    // 메인 창이 있으면 플래그가 내려간다.
+    let mut engine = Engine::new();
+    let fake = backend_with_banner();
+    let rows = engine.shadow(&fake, 5708, true);
+    assert!(!engine.main_missing());
+    assert!(rows.iter().any(|r| r.decision == "CONFIRMED_AD"));
+}
+
+#[test]
 fn unknown_pid_collects_nothing() {
     // U-case: 스냅샷이 타깃 PID 범위로 잘리므로 미지의 프로세스는 손대지 않는다.
     let mut engine = Engine::new();
@@ -299,6 +316,73 @@ fn profile_parses_and_rejects_bad_schema() {
     assert!(LayoutProfile::parse_json(PROFILE_JSON).is_ok());
     let bad = PROFILE_JSON.replace("\"schema_version\": 1", "\"schema_version\": 2");
     assert!(LayoutProfile::parse_json(&bad).is_err());
+}
+
+#[test]
+fn retire_stale_generations_bounds_journal_across_restarts() {
+    use qt6_engine::RestoreJournal;
+    let mut j = RestoreJournal::new();
+    j.record_hide(199652, 5708, 111, "Qt6103QWindowIcon", true, 1); // 구세대
+    j.record_hide(134160, 5708, 222, "Qt6103QWindowIcon", true, 2); // 현세대
+                                                                    // 현 세대가 아닌 항목만 NotOwned로 종료된다 (restore_all 판정과 동일).
+    let retired = j.retire_stale_generations(5708, 222);
+    assert_eq!(retired.len(), 1);
+    assert_eq!(retired[0].hwnd, 199652);
+    assert_eq!(retired[0].status, RestoreStatus::NotOwned);
+    assert_eq!(j.pending().len(), 1);
+    assert_eq!(j.pending()[0].hwnd, 134160);
+    // 멱등: 재실행해도 추가 정리 없음.
+    assert!(j.retire_stale_generations(5708, 222).is_empty());
+    // 현 세대 항목은 종료 시 정상 복원된다.
+    let mut fake = backend_with_banner();
+    let records = j.restore_all(&mut fake, 5708, 222);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].status, RestoreStatus::Restored);
+}
+
+#[test]
+fn corrupt_journal_backups_are_capped() {
+    use qt6_engine::RestoreJournal;
+    let dir = std::env::temp_dir().join(format!("qt6adb-jbak-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for ts in [
+        1000000000u64,
+        1000000001,
+        1000000002,
+        1000000003,
+        1000000004,
+    ] {
+        std::fs::write(dir.join(format!("j.corrupt-{ts}.bak")), b"{}").unwrap();
+    }
+    let path = dir.join("j.json");
+    std::fs::write(&path, b"{not json").unwrap();
+    let (_j, ok) = RestoreJournal::load(&path);
+    assert!(!ok);
+    let baks: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(".bak")))
+        .collect();
+    assert_eq!(baks.len(), 3);
+    // 방금 만든 백업(현재 epoch, 가장 큼)이 보존된다.
+    assert!(baks.iter().any(|e| e
+        .file_name()
+        .to_str()
+        .is_some_and(|n| !n.contains("100000000"))));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn candidates_track_only_live_snapshot() {
+    let mut engine = Engine::new();
+    let fake = backend_with_banner();
+    let _ = engine.shadow(&fake, 5708, true);
+    assert_eq!(engine.candidates.len(), 2);
+    // 빈 스냅샷 뒤에는 죽은 hwnd가 남지 않는다.
+    let empty = FakeWin32::new();
+    let _ = engine.shadow(&empty, 5708, true);
+    assert!(engine.candidates.is_empty());
 }
 
 #[test]

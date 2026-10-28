@@ -84,6 +84,35 @@ fn happy_path_swaps_and_cleans_up() {
 }
 
 #[test]
+fn stale_backup_is_overwritten_not_blocking() {
+    // 롤백 잔재(`.old`)가 있어도 다음 업데이트는 성공해야 한다.
+    // `fs::rename`은 Windows에서도 목적지를 덮어쓰므로 막히지 않는다.
+    // (한때 "막힌다"는 가설로 반증 시도했으나 구·신 코드 모두 통과로 기각됨.)
+    let dir = tmp_case("stale-same");
+    let current = dir.join("kakaotalk-qt6-adblocker.exe");
+    let replacement = dir.join("new.exe");
+    std::fs::write(&current, b"V1").unwrap();
+    std::fs::write(backup_path_for(&current), b"V1").unwrap();
+    std::fs::write(&replacement, b"V2").unwrap();
+
+    update_executable_with(
+        &current,
+        &replacement,
+        0,
+        Duration::from_secs(5),
+        &UpdateOptions {
+            relaunch: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(std::fs::read(&current).unwrap(), b"V2");
+    assert!(!backup_path_for(&current).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn empty_replacement_is_rejected() {
     let dir = tmp_case("empty");
     let current = dir.join("app.exe");

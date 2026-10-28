@@ -17,7 +17,8 @@
 Windows PC용 **새로운 카카오톡 베타(Qt6 기반) 전용 광고 차단기**입니다.
 
 **기본 실행은 광고 소재와 하단 흰 공간을 함께 제거합니다.** 창 크기를 유지하면서
-채팅 목록이 아래까지 확장됩니다. 검증된 EXE·Qt DLL과 내부 광고 Loader를 확인한 뒤,
+채팅 목록이 아래까지 확장됩니다. 실행 파일의 이름·SHA-256·내장 서명 신뢰 체인과
+광고 창의 소유·클래스·하단 기하학·AdFit 자식 관계를 확인한 뒤,
 내장된 Frida 실행기를 카카오톡 프로세스에 로드해 Qt 레이아웃 속성을 변경합니다.
 설치된 카카오톡 EXE·DLL, `hosts`, DNS 및 네트워크 설정은 변경하지 않습니다.
 
@@ -87,7 +88,9 @@ Windows PC용 **새로운 카카오톡 베타(Qt6 기반) 전용 광고 차단�
 ## ✨ 핵심 동작
 
 - **하단 공간 제거가 기본값:** 광고 Loader를 레이아웃에서 제외해 목록이 남은 높이를 채웁니다.
-- **검증된 빌드만 변경:** EXE와 Qt DLL 네 개의 해시, QML id·클래스·부모 관계를 확인합니다.
+- **검증된 빌드만 변경:** 실행 파일명·SHA-256·내장 서명 신뢰 체인·프로세스 시작시각을 확인하고,
+  광고 창의 소유·클래스 패턴·제목·NOACTIVATE·하단 기하학·AdFit 자식을 프로파일 규칙으로 판정합니다.
+  빌드 시점에는 QML 리소스와 타깃 EXE 해시를 고정합니다.
 - **복원과 종료 연결:** 트레이의 복원·종료 또는 `--stop`으로 내부 변경을 복원하고 실행기를 해제합니다.
 - **단독 EXE 실행:** 내부 실행기는 EXE에 포함되며 첫 실행 때 사용자 앱 데이터 폴더에 풉니다.
 - **명시적 대안:** `--no-reflow`는 기존 Win32 창 숨김, `--shadow`는 변경 없는 관찰입니다.
@@ -163,6 +166,26 @@ start "" "%~dp0kakaotalk-qt6-adblocker.exe" --tray
 | `.\kakaotalk-qt6-adblocker.exe --self-check` | 현재 PC 환경 및 카카오톡 프로세스 준비 상태 점검 |
 | `.\kakaotalk-qt6-adblocker.exe --check-update` | 최신 버전 업데이트가 있는지 확인 |
 | `.\kakaotalk-qt6-adblocker.exe --update` | 최신 버전으로 자동 업데이트 적용 |
+| `.\kakaotalk-qt6-adblocker.exe --inspect` | 타깃 버전·PID·서명 요약 출력 (민감정보 무기록) |
+| `.\kakaotalk-qt6-adblocker.exe --dump-tree` | 창 트리를 JSON으로 덤프 (제목은 기본 마스킹) |
+| `.\kakaotalk-qt6-adblocker.exe --off` | 숨긴 창을 복원 후 계속 실행(단발에서는 복원 후 종료) |
+| `.\kakaotalk-qt6-adblocker.exe --json` | `--self-check`·`--dump-tree`·`--shadow` 결과를 JSON으로 출력 |
+| `.\kakaotalk-qt6-adblocker.exe --profile <파일>` | 사용자 지정 프로파일 사용 (생략하면 내장 검증 프로파일) |
+| `.\kakaotalk-qt6-adblocker.exe --redact` / `--no-redact` | 덤프·섀도우 제목 마스킹 켜기(기본값) / 끄기 |
+| `.\kakaotalk-qt6-adblocker.exe --rounds N --interval-ms M` | `--shadow` 관찰 반복 횟수·간격 조절 |
+
+### 종료 코드
+
+스크립트·스케줄러 연동용입니다.
+
+| 코드 | 의미 |
+| :--- | :--- |
+| 0 | 정상 |
+| 2 | 지원 외 OS (Windows 전용 기능) |
+| 3 | 미검증 빌드 (해시·서명·경로 불일치 — 변경 없이 종료) |
+| 4 | 관찰 오류 (프로파일·업데이트 확인 실패 등) |
+| 5 | 복원 실패 |
+| 6 | 권한·타깃 검증 실패 (다른 인스턴스 실행 중·타깃 없음 등) |
 
 ---
 
