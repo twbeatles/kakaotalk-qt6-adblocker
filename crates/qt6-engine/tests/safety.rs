@@ -430,3 +430,26 @@ fn concurrent_saves_never_corrupt_journal() {
     assert_eq!(loaded.len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn restored_entries_are_not_persisted() {
+    use qt6_engine::RestoreJournal;
+    let dir = std::env::temp_dir().join(format!("qt6adb-journal-compact-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("j.json");
+    let mut j = RestoreJournal::new();
+    for hwnd in 0..1000 {
+        j.record_hide(500_000 + hwnd, 5708, 12345, "Qt6103QWindowIcon", true, 1);
+    }
+    // 다른 세대의 미복원 항목은 남아야 한다.
+    j.record_hide(77, 4242, 999, "Qt6103QWindowIcon", true, 2);
+    let mut fake = backend_with_banner();
+    let records = j.restore_all(&mut fake, 5708, 12345);
+    assert_eq!(records.len(), 1001);
+    j.save(&path).unwrap();
+    let (loaded, ok) = RestoreJournal::load(&path);
+    assert!(ok);
+    assert_eq!(loaded.len(), 1, "only the unrestored entry survives");
+    assert_eq!(loaded.pending()[0].hwnd, 77);
+    let _ = std::fs::remove_dir_all(&dir);
+}

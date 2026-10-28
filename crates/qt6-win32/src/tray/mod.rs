@@ -1,6 +1,6 @@
 //! 트레이 상주 아이콘 (Windows 전용, raw Win32, 외부 의존성 없음).
 //!
-//! 메시지 전용 창 + `Shell_NotifyIconW`로 트레이 아이콘을 등록하고,
+//! 숨김 최상위 창 + `Shell_NotifyIconW`로 트레이 아이콘을 등록하고,
 //! 우클릭 메뉴 명령을 채널로 전달한다. 실제 판정·적용은 호출자(watch 루프)가
 //! 수행한다. 아이콘은 실행 파일에 내장된 첫 번째 아이콘을 쓰고,
 //! 없으면 시스템 기본 아이콘으로 대체한다.
@@ -16,6 +16,7 @@ pub mod command;
 pub mod shell;
 pub mod status;
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -42,6 +43,28 @@ const WM_TRAYICON: u32 = WM_APP + 1;
 const TRAY_UID: u32 = 1;
 
 static TRAY_TX: Mutex<Option<Sender<TrayCommand>>> = Mutex::new(None);
+/// 탐색기 재시작 알림(`TaskbarCreated`) 메시지 번호. 창 프로시저가 비교한다.
+static TASKBAR_MSG: AtomicU32 = AtomicU32::new(0);
+/// 탐색기 재시작 후 아이콘 재등록 요청 (창 프로시저 → `pump`).
+static READD_ICON: AtomicBool = AtomicBool::new(false);
+/// "복원 후 종료" 클릭. 채널과 별도로 남겨, 긴 대기 중인 호출자도
+/// 메뉴 루프를 거치지 않고 확인할 수 있게 한다.
+static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// 로그오프·종료(`WM_ENDSESSION`) 시 반환 전에 실행할 정리 작업.
+/// 이 메시지에서 돌아가면 OS가 프로세스를 끝내므로 동기로 실행한다.
+static END_SESSION_HANDLER: Mutex<Option<fn()>> = Mutex::new(None);
+
+/// 로그오프·시스템 종료 시 호출할 정리 함수를 등록한다.
+pub fn set_end_session_handler(handler: fn()) {
+    if let Ok(mut slot) = END_SESSION_HANDLER.lock() {
+        *slot = Some(handler);
+    }
+}
+
+/// 트레이 "복원 후 종료"가 눌렸는가.
+pub fn quit_requested() -> bool {
+    QUIT_REQUESTED.load(Ordering::SeqCst)
+}
 static TRAY_SNAPSHOT: Mutex<TraySnapshot> = Mutex::new(TraySnapshot {
     enabled: false,
     startup: false,
@@ -103,8 +126,25 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_COMMAND => {
             let id = wparam.0 & 0xFFFF;
             if let Some(cmd) = TrayCommand::from_id(id) {
+                if cmd == TrayCommand::Quit {
+                    QUIT_REQUESTED.store(true, Ordering::SeqCst);
+                }
                 send_cmd(cmd);
             }
+            LRESULT(0)
+        }
+        WM_QUERYENDSESSION => LRESULT(1),
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                let handler = END_SESSION_HANDLER.lock().ok().and_then(|slot| *slot);
+                if let Some(handler) = handler {
+                    handler();
+                }
+            }
+            LRESULT(0)
+        }
+        _ if msg != 0 && msg == TASKBAR_MSG.load(Ordering::Relaxed) => {
+            READD_ICON.store(true, Ordering::SeqCst);
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -225,16 +265,19 @@ impl TrayHandle {
             };
             // 이미 등록돼 있으면 무시하고 창 생성으로 진행한다.
             let _ = RegisterClassExW(&wc);
+            // 메시지 전용 창(HWND_MESSAGE)은 브로드캐스트를 받지 못한다.
+            // `WM_ENDSESSION`(로그오프 정리)과 `TaskbarCreated`(탐색기 재시작 후
+            // 아이콘 재등록)를 받으려면 보이지 않는 최상위 창이어야 한다.
             let hwnd = CreateWindowExW(
-                WINDOW_EX_STYLE(0),
+                WS_EX_TOOLWINDOW,
                 class,
                 w!(""),
-                WINDOW_STYLE(0),
+                WS_POPUP,
                 0,
                 0,
                 0,
                 0,
-                Some(HWND_MESSAGE),
+                None,
                 None,
                 Some(instance),
                 None,
@@ -257,6 +300,8 @@ impl TrayHandle {
                 *slot = Some(tx);
             }
             let taskbar_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
+            TASKBAR_MSG.store(taskbar_msg, Ordering::Relaxed);
+            QUIT_REQUESTED.store(false, Ordering::SeqCst);
             let handle = Self {
                 hwnd,
                 owns_icon,
@@ -350,6 +395,11 @@ impl TrayHandle {
                     let _ = DispatchMessageW(&msg);
                 }
             }
+        }
+        // 브로드캐스트는 창 프로시저로 직접 전달되므로 플래그로 넘겨받는다.
+        if READD_ICON.swap(false, Ordering::SeqCst) {
+            let tip = self.tip.lock().map(|t| t.clone()).unwrap_or_default();
+            let _ = self.add_once(&tip);
         }
     }
 }

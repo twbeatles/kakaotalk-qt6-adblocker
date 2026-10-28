@@ -23,8 +23,8 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
         let mut session = session::WatchSession::begin(profile, cli);
         loop {
             if crate::runtime::WATCH_STOP.load(std::sync::atomic::Ordering::SeqCst)
-                || std::fs::remove_file(session.paths.appdata_dir.join("watch-stop.request"))
-                    .is_ok()
+                || qt6_win32::quit_requested()
+                || std::fs::remove_file(session.paths.watch_stop_request()).is_ok()
             {
                 break;
             }
@@ -54,7 +54,12 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
             session.rounds += 1;
             session.last_full = std::time::Instant::now();
             if plan.do_apply && !session.no_reflow {
-                round::run_reflow_step(&mut session, plan.menu_round);
+                // 실패 뒤 백오프 대기 중이면 이번 라운드는 관찰만 한다.
+                if plan.menu_round || session.reflow_retry.due(std::time::Instant::now()) {
+                    round::run_reflow_step(&mut session, plan.menu_round);
+                } else {
+                    round::run_shadow_step(&mut session);
+                }
             } else if plan.do_apply {
                 if round::run_legacy_apply_step(&mut session, plan.menu_round) {
                     continue;
@@ -76,7 +81,16 @@ fn teardown(mut session: session::WatchSession) {
     use qt6_win32::RealWin32;
 
     let _ = session.stop_tx.try_send(());
-    let layout_restore_failed = session.reflow.stop().is_err();
+    // 복원 응답을 기다리는 동안에도 트레이가 응답하게 한다.
+    let tray = &session.tray;
+    let layout_restore_failed = session
+        .reflow
+        .stop_with(|| {
+            if let Some((t, _)) = tray {
+                t.pump();
+            }
+        })
+        .is_err();
     let mut backend = RealWin32::new();
     let mut records = match qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE) {
         Some(live) => session
@@ -113,6 +127,8 @@ fn teardown(mut session: session::WatchSession) {
         records.len(),
         session.max_round_ms,
     );
+    // `exit`는 Drop을 건너뛰므로 트레이 아이콘을 먼저 지운다 (유령 아이콘 방지).
+    drop(session.tray.take());
     std::process::exit(if failed > 0 || layout_restore_failed {
         5
     } else {

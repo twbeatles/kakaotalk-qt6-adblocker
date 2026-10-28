@@ -3,9 +3,25 @@
 #[cfg(windows)]
 pub static WATCH_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// 콘솔 닫기·로그오프·종료 이벤트에서 처리기가 버티는 시간.
+/// 처리기가 반환하면 OS가 곧바로 프로세스를 끝내므로, 그동안 메인 루프가
+/// 복원(`teardown`)을 마치고 스스로 종료하게 한다 (OS 제한 약 5초 안).
 #[cfg(windows)]
-pub unsafe extern "system" fn watch_ctrl_handler(_event: u32) -> windows::core::BOOL {
+pub const CLOSE_EVENT_GRACE: std::time::Duration = std::time::Duration::from_millis(4500);
+
+/// 반환하면 프로세스가 종료되는 콘솔 이벤트인가 (닫기·로그오프·종료).
+pub fn is_terminating_console_event(event: u32) -> bool {
+    // CTRL_CLOSE_EVENT=2, CTRL_LOGOFF_EVENT=5, CTRL_SHUTDOWN_EVENT=6
+    matches!(event, 2 | 5 | 6)
+}
+
+#[cfg(windows)]
+pub unsafe extern "system" fn watch_ctrl_handler(event: u32) -> windows::core::BOOL {
     WATCH_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+    if is_terminating_console_event(event) {
+        // 복원이 끝나면 메인 스레드의 `process::exit`가 이 대기도 끝낸다.
+        std::thread::sleep(CLOSE_EVENT_GRACE);
+    }
     windows::core::BOOL(1)
 }
 
@@ -31,7 +47,17 @@ pub fn next_suspend_state(suspended: bool, streak: u32, verified: bool) -> (bool
 
 #[cfg(test)]
 mod tests {
-    use super::next_suspend_state;
+    use super::{is_terminating_console_event, next_suspend_state};
+
+    #[test]
+    fn only_close_logoff_shutdown_wait_for_teardown() {
+        // Ctrl+C·Ctrl+Break는 프로세스를 끝내지 않으므로 기다리지 않는다.
+        assert!(!is_terminating_console_event(0));
+        assert!(!is_terminating_console_event(1));
+        for event in [2, 5, 6] {
+            assert!(is_terminating_console_event(event));
+        }
+    }
 
     #[test]
     fn suspend_latches_on_failure_and_releases_after_three_passes() {

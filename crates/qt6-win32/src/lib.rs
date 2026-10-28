@@ -46,6 +46,6 @@ pub use startup::{
 };
 #[cfg(windows)]
 pub use tray::{
-    set_tray_snapshot, shell_open, tray_menu_lines, tray_tooltip, TrayCommand, TrayHandle,
-    TraySnapshot,
+    quit_requested, set_end_session_handler, set_tray_snapshot, shell_open, tray_menu_lines,
+    tray_tooltip, TrayCommand, TrayHandle, TraySnapshot,
 };

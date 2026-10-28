@@ -98,7 +98,16 @@ pub fn handle_menu_restore(session: &mut WatchSession) {
     use qt6_win32::RealWin32;
 
     session.apply_mode = false;
-    session.layout_error = session.reflow.stop().err();
+    let tray = &session.tray;
+    session.layout_error = session
+        .reflow
+        .stop_with(|| {
+            if let Some((t, _)) = tray {
+                t.pump();
+            }
+        })
+        .err();
+    session.reflow_retry.reset();
     let mut backend = RealWin32::new();
     let recs = session
         .engine
@@ -149,8 +158,10 @@ pub fn plan_round(session: &mut WatchSession, menu_apply: bool) -> RoundPlan {
             session.suspended = true;
             session.suspend_streak = 0;
         } else {
+            // 명시적 재적용: 실패 이력·백오프 없이 바로 다시 시도한다.
             session.apply_mode = true;
             session.layout_error = None;
+            session.reflow_retry.reset();
             do_apply = true;
             menu_round = true;
         }
@@ -166,30 +177,72 @@ pub fn plan_round(session: &mut WatchSession, menu_apply: bool) -> RoundPlan {
 pub fn run_reflow_step(session: &mut WatchSession, menu_round: bool) {
     let conflicts = qt6_win32::find_conflicting_mutators(std::process::id());
     let result = if conflicts.is_empty() {
-        session
-            .reflow
-            .ensure_running(session.pid, session.start, &session.paths.appdata_dir)
+        // 헬퍼 초기화 대기(최대 30초) 중에도 트레이를 펌프하고,
+        // 트레이 종료·Ctrl+C면 초기화를 중단한다.
+        let tray = &session.tray;
+        session.reflow.ensure_running(
+            session.pid,
+            session.start,
+            &session.paths.appdata_dir,
+            || {
+                if let Some((t, _)) = tray {
+                    t.pump();
+                }
+                crate::runtime::WATCH_STOP.load(std::sync::atomic::Ordering::SeqCst)
+                    || qt6_win32::quit_requested()
+            },
+        )
     } else {
         Err("다른 광고 차단기가 실행 중이므로 레이아웃 변경 중지".to_string())
     };
+    let now = std::time::Instant::now();
     match result {
-        Ok(()) => session.last_status = "하단 광고 영역 제거 · 채팅 목록 확장 중".to_string(),
-        Err(error) => {
-            let _ = session.reflow.stop();
-            session.apply_mode = false;
-            session.last_status = format!("레이아웃 정리 중단: {error}");
-            session.layout_error = Some(session.last_status.clone());
-            qt6_app::log::log_event(&session.paths.log_file, &session.last_status);
-            if let Some((t, _)) = &session.tray {
-                t.notify("레이아웃 정리 실패", &session.last_status);
-            }
+        Ok(()) => {
+            session.reflow_retry.on_success(now);
+            session.layout_error = None;
+            session.last_status = "하단 광고 영역 제거 · 채팅 목록 확장 중".to_string();
         }
+        Err(error) => record_reflow_failure(session, &error, now),
     }
     if menu_round {
         if let Some((t, _)) = &session.tray {
             t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
         }
     }
+}
+
+/// 레이아웃 정리 실패 기록.
+///
+/// 사용자 의도(`apply_mode`)는 바꾸지 않는다: 일시적 실패(GUI 지연, 메인
+/// 콘텐츠 재생성)는 백오프로 다시 시도하고, 한도에 이르면 명시적 재적용까지
+/// 멈춘다. 풍선은 첫 실패와 한도 도달 때만 띄운다 (재시도마다 알리지 않음).
+#[cfg(windows)]
+pub fn record_reflow_failure(session: &mut WatchSession, error: &str, now: std::time::Instant) {
+    let _ = session.reflow.stop();
+    let retry = session.reflow_retry.on_failure(now);
+    session.last_status = match retry {
+        Some(delay) => format!(
+            "레이아웃 정리 중단: {error} · {}초 후 다시 시도",
+            delay.as_secs()
+        ),
+        None => format!(
+            "레이아웃 정리 중단: {error} · 재시도 한도 도달, 트레이 [지금 광고 적용]으로 다시 시도"
+        ),
+    };
+    session.layout_error = Some(session.last_status.clone());
+    qt6_app::log::log_event(&session.paths.log_file, &session.last_status);
+    if session.reflow_retry.failures() == 1 || retry.is_none() {
+        if let Some((t, _)) = &session.tray {
+            t.notify("레이아웃 정리 실패", &session.last_status);
+        }
+    }
+}
+
+/// 로그인 자동 시작에 등록할 모드: 관찰 전용이면 true.
+/// 런타임 실패가 아니라 사용자 의도(`apply_mode`)만 따른다.
+#[cfg(windows)]
+pub fn startup_registers_shadow(session: &WatchSession) -> bool {
+    !session.apply_mode
 }
 
 /// 레거시 외부 은닉 경로 (`--no-reflow`).
@@ -308,10 +361,12 @@ pub fn handle_menu_toggle_enabled(session: &mut WatchSession) {
     if session.apply_mode {
         session.apply_mode = false;
         session.layout_error = session.reflow.stop().err();
+        session.reflow_retry.reset();
         session.last_status = "차단 중지 · 관찰 유지".to_string();
     } else if crate::runtime::verify_current_build(&session.profile, session.pid) {
         session.apply_mode = true;
         session.layout_error = None;
+        session.reflow_retry.reset();
         session.last_status = "차단 시작".to_string();
     } else {
         session.suspended = true;
@@ -324,7 +379,8 @@ pub fn handle_menu_toggle_enabled(session: &mut WatchSession) {
 }
 
 /// 트레이 메뉴: 로그인 자동 시작 등록 토글.
-/// 현재 실행 모드를 그대로 등록한다 (차단 중이면 정리 모드, 관찰 중이면 관찰 모드).
+/// 사용자가 고른 실행 모드를 등록한다 (차단을 켜 두었으면 정리 모드, 껐으면
+/// 관찰 모드). 일시적인 정리 실패는 등록 모드에 영향을 주지 않는다.
 #[cfg(windows)]
 pub fn handle_menu_startup(session: &mut WatchSession) {
     use crate::commands::startup::{
@@ -336,7 +392,7 @@ pub fn handle_menu_startup(session: &mut WatchSession) {
             Err(error) => session.last_status = format!("시작프로그램 해제 실패: {error}"),
         }
     } else {
-        match register_login_startup(!session.apply_mode) {
+        match register_login_startup(startup_registers_shadow(session)) {
             Ok(cmd) => session.last_status = format!("시작프로그램 등록됨: {cmd}"),
             Err(error) => session.last_status = format!("시작프로그램 등록 실패: {error}"),
         }
@@ -432,7 +488,7 @@ pub fn handle_menu_check_update(session: &mut WatchSession) {
     std::thread::spawn(move || {
         let message = match qt6_app::update::check_for_update() {
             Ok(manifest) => format!(
-                "새 버전 v{}가 출시되었습니다. --update로 적용하세요.",
+                "새 버전 v{}가 출시되었습니다. --update를 실행하면 이 상주 감시기를 복원·종료한 뒤 업데이트합니다.",
                 manifest.version
             ),
             Err(qt6_app::update::UpdateError::NoUpdate) => {
@@ -505,6 +561,7 @@ mod tests {
             restore_failures: 0,
             update_check: None,
             reflow: qt6_app::reflow::ReflowRuntime::default(),
+            reflow_retry: qt6_app::reflow::ReflowRetry::default(),
             paths: qt6_app::config::RuntimePaths {
                 appdata_dir: appdata.clone(),
                 settings_file: appdata.join("s.json"),
@@ -576,6 +633,42 @@ mod tests {
             assert_eq!(opened.as_slice(), [RELEASES_URL]);
         }
         assert_eq!(session.last_status, "릴리스 페이지 열기 실패");
+    }
+
+    #[test]
+    fn reflow_failure_keeps_user_intent_and_startup_mode() {
+        let mut session = idle_session();
+        session.apply_mode = true;
+        let now = std::time::Instant::now();
+        record_reflow_failure(&mut session, "레이아웃 실행기가 종료됨: 0", now);
+        // 실패는 의도를 끄지 않는다: 시작프로그램은 계속 정리 모드로 등록된다.
+        assert!(session.apply_mode);
+        assert!(!startup_registers_shadow(&session));
+        assert!(session.layout_error.is_some());
+        // 백오프 동안은 재시도하지 않고, 간격이 지나면 다시 시도한다.
+        assert!(!session.reflow_retry.due(now));
+        assert!(session
+            .reflow_retry
+            .due(now + qt6_app::reflow::RETRY_DELAYS[0]));
+        // 사용자가 명시적으로 끄면 그때만 관찰 모드로 등록된다.
+        session.apply_mode = false;
+        assert!(startup_registers_shadow(&session));
+    }
+
+    #[test]
+    fn retry_limit_halts_until_explicit_reapply() {
+        let mut session = idle_session();
+        session.apply_mode = true;
+        let now = std::time::Instant::now();
+        for _ in 0..=qt6_app::reflow::RETRY_DELAYS.len() {
+            record_reflow_failure(&mut session, "x", now);
+        }
+        assert!(session.reflow_retry.halted());
+        assert!(session.apply_mode, "halting never flips the user's intent");
+        assert!(session
+            .layout_error
+            .as_deref()
+            .is_some_and(|e| e.contains("재시도 한도")));
     }
 
     #[test]

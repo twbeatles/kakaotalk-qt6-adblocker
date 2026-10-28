@@ -118,8 +118,9 @@ impl RestoreJournal {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
                     .unwrap_or(u64::MAX);
+                // 복원 완료 항목은 다시 쓰이지 않는다: 이전 버전이 남긴 것도 버린다.
                 let mut j = Self {
-                    entries: f.entries,
+                    entries: f.entries.into_iter().filter(|e| !e.restored).collect(),
                     respawn_hits_ms: f.respawn_hits_ms,
                 };
                 j.prune_respawn(now.saturating_sub(RESPAWN_WINDOW_MS));
@@ -163,13 +164,21 @@ impl RestoreJournal {
     }
 
     /// 원자적 저장: 임시파일 + rename.
+    ///
+    /// 미복원 항목만 기록한다. 복원 완료 항목은 다시 읽히지 않으므로,
+    /// 남기면 장기 사용 시 파일과 라운드당 처리 비용만 커진다.
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let file = JournalFile {
             schema_version: JOURNAL_SCHEMA_VERSION,
-            entries: self.entries.clone(),
+            entries: self
+                .entries
+                .iter()
+                .filter(|e| !e.restored)
+                .cloned()
+                .collect(),
             respawn_hits_ms: self.respawn_hits_ms.clone(),
         };
         let text = serde_json::to_string_pretty(&file)

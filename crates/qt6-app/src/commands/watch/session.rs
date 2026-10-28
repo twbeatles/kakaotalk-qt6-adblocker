@@ -16,6 +16,9 @@ use crate::cli::Cli;
 pub struct WatchSession {
     pub pid: u32,
     pub start: u64,
+    /// 사용자 의도: 차단(정리)을 원하는가. CLI·트레이 메뉴로만 바뀐다.
+    /// 런타임 실패는 `layout_error`·`reflow_retry`로 표현하고 이 값을
+    /// 건드리지 않는다 (시작프로그램 등록 등 영구 설정이 이 값을 따른다).
     pub apply_mode: bool,
     pub tray_mode: bool,
     pub suspended: bool,
@@ -44,6 +47,8 @@ pub struct WatchSession {
     /// 백그라운드 업데이트 확인 결과 수신단.
     pub update_check: Option<crossbeam_channel::Receiver<String>>,
     pub reflow: qt6_app::reflow::ReflowRuntime,
+    /// 레이아웃 정리 실패 시 백오프 재시도 상태.
+    pub reflow_retry: qt6_app::reflow::ReflowRetry,
     pub paths: qt6_app::config::RuntimePaths,
     pub profile: LayoutProfile,
     pub hook_events: Option<Receiver<qt6_win32::WinEvent>>,
@@ -81,16 +86,55 @@ impl WatchSession {
         }
         let tray_mode = cli.tray || !has_console;
         let _ = has_console;
+        let paths = qt6_app::config::runtime_paths();
+        // 이전 실행이 남긴 중지 요청은 이번 세션(대기 포함)을 끝내면 안 된다.
+        let _ = std::fs::remove_file(paths.watch_stop_request());
+
+        // 트레이를 먼저 설치한다: 카카오톡을 기다리는 동안에도 아이콘으로
+        // 상태를 보이고 메뉴로 종료할 수 있어야 한다 (실패하면 헤드리스).
+        let tray = if tray_mode {
+            match qt6_win32::TrayHandle::install("카카오톡 Qt6 광고 차단기") {
+                Ok(pair) => Some(pair),
+                Err(e) => {
+                    eprintln!("warning: tray unavailable ({e}); running headless");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if tray.is_some() {
+            qt6_win32::set_end_session_handler(on_end_session);
+        }
+
+        // 상주(트레이) 모드는 카카오톡이 아직 없으면 기다린다: 로그인 자동
+        // 시작은 카카오톡보다 먼저 뜰 수 있다. 콘솔 실행은 기존대로 종료한다.
         let pid = match crate::runtime::discover_target_pid() {
             Some(p) => p,
+            None if tray_mode => match wait_for_target(tray.as_ref(), &paths) {
+                Some(p) => p,
+                None => {
+                    println!("watch: stopped while waiting for KakaoTalkUI.exe");
+                    // `exit`는 Drop을 건너뛰므로 트레이 아이콘을 먼저 지운다.
+                    drop(tray);
+                    std::process::exit(0);
+                }
+            },
             None => {
                 eprintln!("error: KakaoTalkUI.exe not running");
                 crate::runtime::exit_code_for(6);
             }
         };
+        // 미검증 빌드: 콘솔은 변경 없이 종료(3), 상주는 관찰만 하며 남는다
+        // (카카오톡 자체 업데이트 뒤 로그인마다 조용히 사라지지 않게).
+        let mut suspended = false;
         if apply_mode && !crate::runtime::verify_current_build(profile, pid) {
-            eprintln!("error: unverified build (hash/signature/path mismatch) — no touch");
-            crate::runtime::exit_code_for(3);
+            if !tray_mode {
+                eprintln!("error: unverified build (hash/signature/path mismatch) — no touch");
+                crate::runtime::exit_code_for(3);
+            }
+            eprintln!("warning: unverified build (hash/signature/path mismatch) — observe only");
+            suspended = true;
         }
         // 후크 전용 스레드 기동(내부 최대 5초 대기)과 아래 초기화·검증을 겹쳐
         // 시작 지연을 줄인다. 결과는 실제 필요 지점에서 합류한다.
@@ -106,7 +150,6 @@ impl WatchSession {
         let mut engine = Engine::new();
         engine.profile_rule = Some(profile.rules.bottom_banner.clone());
         engine.profile_allows_mutation = profile.allow_mutation;
-        let paths = qt6_app::config::runtime_paths();
         // 이전 세션의 비정상 종료 흔적: 복원 없이 끝난 내부 변경이 남아 있을
         // 수 있으므로 잔재 헬퍼 정리를 시도하고 재시작 권고를 남긴다.
         if let Some(stale) = qt6_app::reflow::detect_unclean_shutdown(&paths.appdata_dir) {
@@ -122,8 +165,6 @@ impl WatchSession {
             println!("watch: {notice}");
         }
         let reflow = qt6_app::reflow::ReflowRuntime::default();
-        let watch_stop = paths.appdata_dir.join("watch-stop.request");
-        let _ = std::fs::remove_file(&watch_stop);
         engine.load_journal(&paths.journal_file);
         let start = qt6_win32::process_start_time(pid).unwrap_or(0);
 
@@ -140,22 +181,12 @@ impl WatchSession {
             .unwrap_or_else(Instant::now);
         let last_drift_check = Instant::now();
 
-        // 트레이 아이콘 등록 (실패하면 헤드리스로 계속).
-        let tray = if tray_mode {
-            match qt6_win32::TrayHandle::install("카카오톡 Qt6 광고 차단기") {
-                Ok(pair) => Some(pair),
-                Err(e) => {
-                    eprintln!("warning: tray unavailable ({e}); running headless");
-                    None
-                }
-            }
-        } else {
-            None
-        };
         if let Some((t, _)) = &tray {
             t.notify(
                 "카카오톡 Qt6 광고 차단기",
-                if apply_mode {
+                if suspended {
+                    "지원 확인되지 않은 카카오톡 빌드: 관찰만 합니다 (변경 없음)"
+                } else if apply_mode {
                     "백그라운드에서 광고를 감시·차단합니다"
                 } else {
                     "백그라운드에서 관찰 중입니다 (변경 없음)"
@@ -183,7 +214,7 @@ impl WatchSession {
             start,
             apply_mode,
             tray_mode,
-            suspended: false,
+            suspended,
             suspend_streak: 0,
             rounds: 0,
             tick_ms,
@@ -202,6 +233,7 @@ impl WatchSession {
             restore_failures: 0,
             update_check: None,
             reflow,
+            reflow_retry: qt6_app::reflow::ReflowRetry::default(),
             paths,
             profile: profile.clone(),
             hook_events,
@@ -248,7 +280,17 @@ impl WatchSession {
         if cur_start != 0 && (self.start == 0 || cur_start == self.start) {
             return false;
         }
-        match crate::runtime::discover_target_pid() {
+        let found = match crate::runtime::discover_target_pid() {
+            Some(p) => Some(p),
+            // 상주 모드: 종료가 아니라 복원 후 다음 카카오톡을 기다린다.
+            None if self.tray_mode => {
+                println!("watch: target exited; restoring and waiting for KakaoTalkUI.exe");
+                self.release_target();
+                wait_for_target(self.tray.as_ref(), &self.paths)
+            }
+            None => None,
+        };
+        match found {
             Some(p) => {
                 if p != self.pid {
                     println!(
@@ -283,6 +325,9 @@ impl WatchSession {
                     self.retired.extend(retired);
                 }
                 let _ = self.reflow.stop();
+                // 새 세대는 실패 이력 없이 시작한다 (사용자 의도는 유지).
+                self.reflow_retry.reset();
+                self.layout_error = None;
                 self.suspended = !crate::runtime::verify_current_build(&self.profile, self.pid);
                 self.suspend_streak = 0;
                 self.last_drift_check = Instant::now();
@@ -293,5 +338,150 @@ impl WatchSession {
                 true
             }
         }
+    }
+
+    /// 타깃이 사라졌을 때: 레이아웃 헬퍼를 정리하고 죽은 세대의 저널을
+    /// 닫은 뒤 대기 상태를 표시한다.
+    #[cfg(windows)]
+    fn release_target(&mut self) {
+        let _ = self.reflow.stop();
+        if let Some(live) = qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE) {
+            let pruned = self.engine.journal.prune_dead_entries(0, &live);
+            if !pruned.is_empty() {
+                self.retired.extend(pruned);
+                let _ = self.engine.save_journal(&self.paths.journal_file);
+            }
+        }
+        self.confirmed_last = 0;
+        self.last_status = WAITING_STATUS.to_string();
+        super::round::sync_tooltip(self);
+        if let Some((t, _)) = &self.tray {
+            t.notify(
+                "카카오톡 Qt6 광고 차단기",
+                "카카오톡이 종료됨: 다시 실행되면 이어서 차단합니다",
+            );
+        }
+    }
+}
+
+/// 대기 중 상태 문구 (툴팁·풍선).
+pub const WAITING_STATUS: &str = "카카오톡 실행 대기 중";
+
+/// 대기 중 타깃 재탐색 간격.
+pub const TARGET_PROBE_INTERVAL: Duration = Duration::from_secs(1);
+
+/// 타깃 대기의 순수 핵심: `discover`가 PID를 내놓거나 `stop`이 참이 될
+/// 때까지 `idle`로 쉬며 반복한다. 중지면 `None`.
+pub fn wait_for_target_with(
+    mut discover: impl FnMut() -> Option<u32>,
+    mut stop: impl FnMut() -> bool,
+    mut idle: impl FnMut(),
+) -> Option<u32> {
+    loop {
+        if stop() {
+            return None;
+        }
+        if let Some(pid) = discover() {
+            return Some(pid);
+        }
+        idle();
+    }
+}
+
+/// 카카오톡이 실행될 때까지 트레이를 살려 둔 채 기다린다.
+/// 트레이 종료·`--stop`·Ctrl+C면 `None`.
+#[cfg(windows)]
+pub fn wait_for_target(
+    tray: Option<&(qt6_win32::TrayHandle, Receiver<qt6_win32::TrayCommand>)>,
+    paths: &qt6_app::config::RuntimePaths,
+) -> Option<u32> {
+    use std::sync::atomic::Ordering;
+
+    println!("watch: waiting for KakaoTalkUI.exe");
+    qt6_app::log::log_event(&paths.log_file, "watch waiting for target");
+    if let Some((t, _)) = tray {
+        t.set_tooltip(&format!("카카오톡 Qt6 광고 차단기\n{WAITING_STATUS}"));
+    }
+    let mut last_probe: Option<Instant> = None;
+    wait_for_target_with(
+        || {
+            if last_probe.is_some_and(|at| at.elapsed() < TARGET_PROBE_INTERVAL) {
+                return None;
+            }
+            last_probe = Some(Instant::now());
+            crate::runtime::discover_target_pid()
+        },
+        || {
+            crate::runtime::WATCH_STOP.load(Ordering::SeqCst)
+                || qt6_win32::quit_requested()
+                || std::fs::remove_file(paths.watch_stop_request()).is_ok()
+        },
+        || {
+            if let Some((t, rx)) = tray {
+                t.pump();
+                while let Ok(cmd) = rx.try_recv() {
+                    match cmd {
+                        // 종료는 `quit_requested`가 처리한다.
+                        qt6_win32::TrayCommand::Quit => {}
+                        qt6_win32::TrayCommand::ShowStatus => {
+                            t.notify("카카오톡 Qt6 광고 차단기", WAITING_STATUS)
+                        }
+                        _ => t.notify(
+                            "카카오톡 Qt6 광고 차단기",
+                            "카카오톡이 실행되면 사용할 수 있습니다",
+                        ),
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        },
+    )
+}
+
+/// 로그오프·시스템 종료: 이 처리에서 돌아가면 OS가 프로세스를 끝내므로,
+/// 적용 중인 레이아웃 헬퍼에 복원을 요청하고 짧게 기다린다. 다음 로그인에
+/// "비정상 종료" 잔재로 남지 않게 한다.
+#[cfg(windows)]
+fn on_end_session() {
+    let paths = qt6_app::config::runtime_paths();
+    // 상태가 APPLIED면 헬퍼가 정리를 유지 중이다 (이 시점 기준의 "미복원").
+    if qt6_app::reflow::detect_unclean_shutdown(&paths.appdata_dir).is_some() {
+        qt6_app::reflow::nudge_stale_helper_to_restore(&paths.appdata_dir, Duration::from_secs(4));
+    }
+    qt6_app::log::log_event(&paths.log_file, "session ending: layout restore requested");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wait_for_target_with;
+
+    #[test]
+    fn waits_until_target_appears() {
+        let mut probes = 0;
+        let mut idles = 0;
+        let pid = wait_for_target_with(
+            || {
+                probes += 1;
+                (probes == 4).then_some(5708)
+            },
+            || false,
+            || idles += 1,
+        );
+        assert_eq!(pid, Some(5708));
+        assert_eq!(idles, 3, "idles between the empty probes only");
+    }
+
+    #[test]
+    fn stop_request_ends_wait_without_target() {
+        let mut checks = 0;
+        let pid = wait_for_target_with(
+            || None,
+            || {
+                checks += 1;
+                checks > 2
+            },
+            || {},
+        );
+        assert_eq!(pid, None);
     }
 }
