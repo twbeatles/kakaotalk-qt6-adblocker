@@ -24,5 +24,6 @@ evidence/private/
 dist/
 *.zip
 *.key
+*.bak
 update.json.new
 .qt6adb/

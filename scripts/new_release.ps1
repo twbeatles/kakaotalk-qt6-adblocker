@@ -61,11 +61,16 @@ try {
     }
 
     # --- 2) 키-코드 정합 (공개키 불일치 시 여기서 중단) ---
-    $pubOut = & cargo run --quiet -p qt6-app --example sign_update -- --key-file $KeyFile --public-key 2>&1
+    # cargo의 stderr 경고(예: 증분 캐시 하드링크)가 $ErrorActionPreference='Stop'과
+    # 만나 종료 오류로 바뀌지 않게 리다이렉션 구간에서만 Continue로 내린다.
+    $pubOut = & {
+        $ErrorActionPreference = 'Continue'
+        cargo run --quiet -p qt6-app --example sign_update -- --key-file $KeyFile --public-key 2>&1
+    }
     if ($LASTEXITCODE -ne 0) { throw "서명키 읽기 실패:`n$pubOut" }
-    $pubLine = @($pubOut | Where-Object { $_ -match '^PUBLIC_B64=' } | Select-Object -First 1)
+    $pubLine = $pubOut | Where-Object { "$_" -match '^PUBLIC_B64=' } | Select-Object -First 1
     if (-not $pubLine) { throw "공개키 추출 실패:`n$pubOut" }
-    $pubKey = $pubLine.ToString().Substring(11).Trim()
+    $pubKey = ([string]$pubLine).Substring(11).Trim()
     $configText = Get-Content (Join-Path $repoRoot 'crates/qt6-app/src/config.rs') -Raw
     if ($configText -notmatch [regex]::Escape($pubKey)) {
         Write-Warning '키 파일의 공개키가 config.rs UPDATE_PUBLIC_KEY_B64와 다릅니다.'
@@ -142,7 +147,7 @@ try {
     Write-Host "  git tag $tag"
     Write-Host "  git push $Remote $Branch $tag"
     Write-Host "  gh release create $tag --title $tag --generate-notes"
-    Write-Host '  gh release upload ' + $tag + ' target/release/kakaotalk-qt6-adblocker.exe target/release/qt6-updater.exe update.json kakaotalk-qt6-adblocker-windows-x64.zip --clobber'
+    Write-Host "  gh release upload $tag target/release/kakaotalk-qt6-adblocker.exe target/release/qt6-updater.exe update.json kakaotalk-qt6-adblocker-windows-x64.zip --clobber"
 
     if ($Publish) {
         Write-Host "==> publish $tag"
