@@ -195,3 +195,82 @@ pub fn image_path_of_pid(pid: u32) -> Option<String> {
         Some(String::from_utf16_lossy(&buf[..len as usize]))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn own_pid() -> u32 {
+        std::process::id()
+    }
+
+    #[test]
+    fn own_process_is_alive_and_others_are_not() {
+        assert!(is_process_alive(own_pid() as i64));
+        for dead in [0, -1, i64::MIN, u32::MAX as i64 + 1] {
+            assert!(!is_process_alive(dead), "pid={dead}");
+        }
+    }
+
+    #[test]
+    fn own_start_time_is_stable_and_nonzero() {
+        // 핸들 재사용 펜스(I09)의 전제: 같은 PID의 생성시각은 변하지 않는다.
+        let first = process_start_time(own_pid()).expect("own start time");
+        assert_ne!(first, 0);
+        assert_eq!(process_start_time(own_pid()), Some(first));
+    }
+
+    #[test]
+    fn own_image_path_matches_current_exe() {
+        let via_api = image_path_of_pid(own_pid()).expect("own image path");
+        let via_std = std::env::current_exe().expect("current exe");
+        let base = |p: &str| {
+            p.rsplit(['\\', '/'])
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        };
+        assert_eq!(base(&via_api), base(&via_std.to_string_lossy()));
+    }
+
+    #[test]
+    fn process_enumeration_handles_empty_and_unknown_names() {
+        assert_eq!(
+            try_process_ids(""),
+            Some(HashSet::new()),
+            "empty query is an empty set, not an error"
+        );
+        assert_eq!(
+            try_process_ids("no-such-process-qt6adb-test-12345.exe"),
+            Some(HashSet::new())
+        );
+        // 대소문자를 구분하지 않고 같은 집합을 돌려준다.
+        assert_eq!(
+            try_process_ids("No-Such-Process-Qt6Adb-Test-12345.EXE"),
+            Some(HashSet::new())
+        );
+    }
+
+    #[test]
+    fn pid_watch_tracks_liveness_by_handle() {
+        let mut watch = PidWatch::default();
+        assert!(!watch.all_alive(), "watching nothing reports not-alive");
+        watch.watch(&[own_pid() as i64]);
+        assert!(watch.all_alive());
+        // 같은 집합을 다시 걸면 핸들을 유지한다 (불필요한 재열기 없음).
+        watch.watch(&[own_pid() as i64]);
+        assert!(watch.all_alive());
+        watch.watch(&[i64::MAX]);
+        assert!(!watch.all_alive(), "unopenable pid is never alive");
+        watch.watch(&[]);
+        assert!(!watch.all_alive());
+    }
+
+    #[test]
+    fn conflicting_mutators_never_include_self() {
+        // 전임 차단기가 함께 떠 있어도 자기 자신은 경쟁자로 보고하지 않는다.
+        for (pid, _) in find_conflicting_mutators(own_pid()) {
+            assert_ne!(pid as u32, own_pid());
+        }
+    }
+}

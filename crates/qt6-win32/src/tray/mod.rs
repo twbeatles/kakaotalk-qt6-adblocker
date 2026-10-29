@@ -32,7 +32,7 @@ use windows::core::{PCWSTR, w};
 
 pub use command::TrayCommand;
 pub use shell::shell_open;
-pub use status::{TraySnapshot, tray_menu_lines, tray_tooltip};
+pub use status::{TraySnapshot, tray_menu_lines, tray_status_balloon, tray_tooltip};
 
 use command::{
     MENU_APPLY_ONCE, MENU_CHECK_UPDATE, MENU_OPEN_LOGS, MENU_OPEN_RELEASES, MENU_QUIT,
@@ -227,6 +227,8 @@ fn show_menu(hwnd: HWND) {
             hwnd,
             None,
         );
+        // 메뉴 바깥 클릭으로 닫히게 한다. 없으면 한 번 더 눌러야 닫힌다.
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
     }
 }

@@ -21,6 +21,9 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
     #[cfg(windows)]
     {
         let mut session = session::WatchSession::begin(profile, cli);
+        // 대기 틱에서 수집된 클릭을 모아 다음 유효 라운드에서 처리한다.
+        // 과거에는 유효 라운드가 아닐 때 받은 메뉴가 버려져 클릭이 씹혔다.
+        let mut pending = round::MenuFlags::default();
         loop {
             if crate::runtime::WATCH_STOP.load(std::sync::atomic::Ordering::SeqCst)
                 || qt6_win32::quit_requested()
@@ -31,10 +34,19 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
             // 라운드 소요 관측 (동작 변경 없음, 진단용 최대값만 기록).
             let round_start = std::time::Instant::now();
             // 트레이 메시지 펌프 + 메뉴 명령 수신.
-            let menu = round::pump_tray(&session);
+            pending.absorb(round::pump_tray(&session));
             round::poll_update_result(&mut session);
+            // 종료 요청은 다음 이벤트를 기다리지 않고 즉시 반영한다.
+            if crate::runtime::WATCH_STOP.load(std::sync::atomic::Ordering::SeqCst)
+                || qt6_win32::quit_requested()
+            {
+                break;
+            }
             // 이벤트 대기 (디바운스) — 타임아웃이면 주기 재평가로 폴백.
             if !round::wait_for_event(&session) {
+                // 메뉴 헤더(툴팁·카운터·시작프로그램 체크)는 쉬는 틱에도
+                // 최신으로 둔다. 클릭 이월분은 버리지 않는다.
+                round::sync_tooltip(&mut session);
                 continue;
             }
             // PID 재확인: 프로세스 재시작 시 타깃을 다시 찾는다.
@@ -44,13 +56,14 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
             // I10: 주기적 드리프트 검사. 불일치 시 observe-only로 고정.
             session.check_drift();
             // 트레이 메뉴: 여섯 보조 명령 배분 (복원·적용 제외).
-            round::dispatch_menu(&mut session, &menu, qt6_win32::shell_open);
+            round::dispatch_menu(&mut session, &pending, qt6_win32::shell_open);
             // 트레이 메뉴: 수동 복원.
-            if menu.restore {
+            if pending.restore {
                 round::handle_menu_restore(&mut session);
             }
             // 트레이 메뉴: 1회 적용 (명시적 승인 — 검증·게이트는 그대로).
-            let plan = round::plan_round(&mut session, menu.apply);
+            let plan = round::plan_round(&mut session, pending.apply);
+            pending = round::MenuFlags::default();
             session.rounds += 1;
             session.last_full = std::time::Instant::now();
             if plan.do_apply && !session.no_reflow {

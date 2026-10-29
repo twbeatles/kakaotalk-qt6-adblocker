@@ -35,7 +35,10 @@ pub use real::{RealWin32, find_pids_by_name};
 #[cfg(windows)]
 pub use signature::embedded_signature_is_valid;
 #[cfg(windows)]
-pub use single_instance::{AlreadyRunning, ConfigMutex, InstanceMutex};
+pub use single_instance::{
+    ALREADY_RUNNING_BODY, ALREADY_RUNNING_TITLE, AlreadyRunning, ConfigMutex, InstanceMutex,
+    notify_already_running,
+};
 pub use snapshot::{
     ADFIT_TOKEN, MAX_CHILD_DEPTH, MAX_CHILD_LINKS, MAX_TOP_WINDOWS, SnapshotBuilder, SnapshotStats,
     collect_snapshot,
@@ -48,5 +51,5 @@ pub use startup::{
 #[cfg(windows)]
 pub use tray::{
     TrayCommand, TrayHandle, TraySnapshot, quit_requested, set_end_session_handler,
-    set_tray_snapshot, shell_open, tray_menu_lines, tray_tooltip,
+    set_tray_snapshot, shell_open, tray_menu_lines, tray_status_balloon, tray_tooltip,
 };

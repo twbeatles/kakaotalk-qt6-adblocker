@@ -3,6 +3,10 @@
 use super::exit::exit_code_for;
 
 /// 변경 동작 전 단일 인스턴스 확보. 이미 실행 중이면 종료 코드 6.
+///
+/// 두 번째 인스턴스는 절대 조용히 끝나지 않는다: 콘솔 실행이면 stderr로,
+/// 콘솔 없는 GUI 실행(더블클릭·로그인 시작)이면 메시지 박스로 알리고,
+/// 앱 로그에도 거부 흔적을 남긴다.
 pub fn guard_single_instance() {
     #[cfg(windows)]
     {
@@ -12,14 +16,47 @@ pub fn guard_single_instance() {
                 std::mem::forget(_guard);
             }
             Err(_) => {
-                eprintln!("error: another instance is already running");
-                eprintln!(
-                    "hint: 상주 감시기(트레이)는 `--stop`으로 복원·종료한 뒤 다시 실행하세요"
-                );
-                exit_code_for(6);
+                reject_second_instance(super::console::ensure_console());
             }
         }
     }
+}
+
+/// 중복 실행 거부 안내 채널 (순수 판정: 테스트 주입용).
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectionChannel {
+    Console,
+    MessageBox,
+}
+
+/// 콘솔이 있으면 stderr로, 없으면(GUI 실행) 메시지 박스로 알린다.
+#[cfg(windows)]
+pub fn rejection_channel(has_console: bool) -> RejectionChannel {
+    if has_console {
+        RejectionChannel::Console
+    } else {
+        RejectionChannel::MessageBox
+    }
+}
+
+/// 두 번째 인스턴스 거부: 로그 기록 + 가시 안내 후 종료 코드 6.
+#[cfg(windows)]
+fn reject_second_instance(has_console: bool) -> ! {
+    qt6_app::log::log_event(
+        &qt6_app::config::runtime_paths().log_file,
+        "second instance rejected (already running)",
+    );
+    match rejection_channel(has_console) {
+        RejectionChannel::Console => {
+            eprintln!("error: another instance is already running");
+            eprintln!("hint: 상주 감시기(트레이)는 `--stop`으로 복원·종료한 뒤 다시 실행하세요");
+        }
+        RejectionChannel::MessageBox => {
+            qt6_win32::notify_already_running();
+        }
+    }
+    exit_code_for(6);
 }
 
 /// 상주 감시기 중지 요청 결과.
@@ -60,5 +97,16 @@ pub fn stop_running_watcher(wait: std::time::Duration, hold: bool) -> std::io::R
         if std::time::Instant::now() >= deadline {
             return Ok(StopOutcome::TimedOut);
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejection_channel_follows_console_presence() {
+        assert_eq!(rejection_channel(true), RejectionChannel::Console);
+        assert_eq!(rejection_channel(false), RejectionChannel::MessageBox);
     }
 }

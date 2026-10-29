@@ -44,6 +44,20 @@ pub fn tray_tooltip(snapshot: &TraySnapshot) -> String {
     truncate_utf16(&text, 127)
 }
 
+/// 상태 보기 풍선 본문 (`szInfo`, 256 wchar 상한).
+///
+/// 과거에는 최근 한 줄(`last_status`)만 띄워 레이아웃 실패 시
+/// "exit code: 1 ... runtime.log" 같은 원시 실패문만 보였다.
+/// 헤더 줄 + 최근 상태를 함께 보여 맥락(모드·라운드·카운터)을 잃지 않는다.
+pub fn tray_status_balloon(snapshot: &TraySnapshot) -> String {
+    let mut lines = tray_menu_lines(snapshot);
+    let status = snapshot.last_status.trim();
+    if !status.is_empty() && !lines.iter().any(|l| l == status) {
+        lines.push(format!("상태: {status}"));
+    }
+    truncate_utf16(&lines.join("\n"), 255)
+}
+
 /// 메뉴 상단 회색 헤더 줄들.
 pub fn tray_menu_lines(snapshot: &TraySnapshot) -> Vec<String> {
     let mut lines = vec![
@@ -138,5 +152,36 @@ mod tests {
         let tip = tray_tooltip(&snap);
         assert!(tip.encode_utf16().count() <= 127);
         assert!(tip.starts_with("카카오톡 Qt6 광고 차단기"));
+    }
+
+    #[test]
+    fn status_balloon_keeps_counters_with_failure_context() {
+        let mut snap = full();
+        snap.last_status =
+            "레이아웃 정리 중단: 레이아웃 검증 실패 (exit code: 1). runtime.log를 확인하세요 · 5초 후 다시 시도"
+                .into();
+        let body = tray_status_balloon(&snap);
+        // 원시 실패문만 던지지 않고 모드·카운터 맥락을 함께 보여준다.
+        assert!(body.contains("차단 ON"), "{body}");
+        assert!(body.contains("12라운드"), "{body}");
+        assert!(body.contains("exit code: 1"), "{body}");
+        assert!(body.contains("상태: "), "{body}");
+        assert!(body.encode_utf16().count() <= 255, "{body}");
+    }
+
+    #[test]
+    fn status_balloon_without_last_status_has_no_status_row() {
+        let body = tray_status_balloon(&TraySnapshot::default());
+        assert!(!body.contains("상태: "), "{body}");
+        assert!(body.contains("차단 OFF"), "{body}");
+    }
+
+    #[test]
+    fn status_balloon_truncates_on_char_boundary() {
+        let mut snap = full();
+        snap.last_status = "가".repeat(500);
+        let body = tray_status_balloon(&snap);
+        assert!(body.encode_utf16().count() <= 255);
+        assert!(body.starts_with("카카오톡 Qt6 광고 차단기"));
     }
 }

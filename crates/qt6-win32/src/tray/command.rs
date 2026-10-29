@@ -76,4 +76,29 @@ mod tests {
         assert_eq!(TrayCommand::from_id(MENU_QUIT), Some(TrayCommand::Quit));
         assert_eq!(TrayCommand::from_id(0), None);
     }
+
+    #[test]
+    fn every_menu_id_maps_to_exactly_one_command() {
+        // 메뉴에 새 항목을 추가하면 이 표도 함께 갱신한다.
+        let table = [
+            (MENU_STATUS, TrayCommand::ShowStatus),
+            (MENU_APPLY_ONCE, TrayCommand::ApplyOnce),
+            (MENU_RESTORE, TrayCommand::RestoreNow),
+            (MENU_STARTUP, TrayCommand::ToggleStartup),
+            (MENU_QUIT, TrayCommand::Quit),
+            (MENU_TOGGLE_ENABLED, TrayCommand::ToggleEnabled),
+            (MENU_RESET_FAILURES, TrayCommand::ResetRestoreFailures),
+            (MENU_OPEN_LOGS, TrayCommand::OpenLogs),
+            (MENU_OPEN_RELEASES, TrayCommand::OpenReleases),
+            (MENU_CHECK_UPDATE, TrayCommand::CheckUpdate),
+        ];
+        let mut ids: Vec<usize> = table.iter().map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), table.len(), "menu ids must be unique");
+        for (id, expected) in table {
+            assert_eq!(TrayCommand::from_id(id), Some(expected), "id={id}");
+        }
+        assert_eq!(TrayCommand::from_id(9999), None);
+    }
 }

@@ -118,3 +118,21 @@ pub fn run_startup(cli: &Cli) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_command_line_selects_tray_mode() {
+        // 등록된 명령줄은 항상 트레이 상주로 부팅한다.
+        let plain = startup_command_line(false);
+        assert!(plain.contains("--tray"), "{plain}");
+        assert!(!plain.contains("--shadow"), "{plain}");
+        assert!(plain.starts_with('"'), "{plain}");
+
+        let shadow = startup_command_line(true);
+        assert!(shadow.contains("--tray"), "{shadow}");
+        assert!(shadow.contains("--shadow"), "{shadow}");
+    }
+}

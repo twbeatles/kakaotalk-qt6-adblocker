@@ -43,6 +43,20 @@ fn stop_without_running_watcher_reports_and_leaves_no_request() {
 }
 
 #[test]
+fn startup_status_reports_registry_state() {
+    // 읽기 전용 조회: 임시 APPDATA에서 실제 바이너리로 확인한다.
+    let (mut cmd, appdata) = cli_with_appdata();
+    let output = cmd.arg("--startup-status").output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("startup: registered:") || stdout.contains("startup: not registered"),
+        "unexpected output: {stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&appdata);
+}
+
+#[test]
 fn bundled_profile_loads_outside_checkout() {
     let output = cli().args(["--self-check", "--json"]).output().unwrap();
     assert!(output.status.success());

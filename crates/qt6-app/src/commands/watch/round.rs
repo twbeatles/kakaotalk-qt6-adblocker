@@ -20,6 +20,32 @@ pub struct MenuFlags {
     pub check_update: bool,
 }
 
+impl MenuFlags {
+    /// 대기 틱에서 버려지던 클릭을 다음 유효 라운드로 이월한다.
+    /// `ShowStatus`·`Quit`은 펌프 즉시 처리되므로 여기서 다루지 않는다.
+    pub fn absorb(&mut self, other: MenuFlags) {
+        self.apply |= other.apply;
+        self.restore |= other.restore;
+        self.toggle_startup |= other.toggle_startup;
+        self.toggle_enabled |= other.toggle_enabled;
+        self.reset_failures |= other.reset_failures;
+        self.open_logs |= other.open_logs;
+        self.open_releases |= other.open_releases;
+        self.check_update |= other.check_update;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !(self.apply
+            || self.restore
+            || self.toggle_startup
+            || self.toggle_enabled
+            || self.reset_failures
+            || self.open_logs
+            || self.open_releases
+            || self.check_update)
+    }
+}
+
 /// GitHub 릴리스 페이지 (트레이 "릴리스 열기"용).
 #[cfg(windows)]
 pub const RELEASES_URL: &str = "https://github.com/twbeatles/kakaotalk-qt6-adblocker/releases";
@@ -41,7 +67,12 @@ pub fn pump_tray(session: &WatchSession) -> MenuFlags {
                 qt6_win32::TrayCommand::OpenReleases => flags.open_releases = true,
                 qt6_win32::TrayCommand::CheckUpdate => flags.check_update = true,
                 qt6_win32::TrayCommand::ShowStatus => {
-                    t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
+                    // 최근 한 줄만 띄우면 실패 시 exit 코드 문구만 보여
+                    // 차단 상태와 헷갈린다. 헤더+최근 상태를 함께 보여준다.
+                    t.notify(
+                        "카카오톡 Qt6 광고 차단기",
+                        &qt6_win32::tray_status_balloon(&tray_snapshot(session)),
+                    );
                 }
                 qt6_win32::TrayCommand::Quit => {
                     crate::runtime::WATCH_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -472,6 +503,12 @@ pub fn dispatch_menu(session: &mut WatchSession, menu: &MenuFlags, open: fn(&str
 pub fn handle_menu_check_update(session: &mut WatchSession) {
     use crossbeam_channel::bounded;
     if session.update_check.is_some() {
+        if let Some((t, _)) = &session.tray {
+            t.notify(
+                "업데이트 확인",
+                "이미 확인 중입니다. 결과는 잠시 후 알려드립니다.",
+            );
+        }
         return;
     }
     if !qt6_app::update::try_begin_update() {
@@ -587,12 +624,99 @@ mod tests {
         );
     }
 
+    #[test]
+    fn tray_snapshot_mirrors_session_counters() {
+        // 메뉴 헤더·상태 풍선의 재료가 세션 값을 그대로 반영한다.
+        let mut session = idle_session();
+        session.apply_mode = true;
+        session.rounds = 12;
+        session.confirmed_last = 1;
+        session.hidden_total = 3;
+        session.restore_failures = 2;
+        session.last_status = "차단 중".to_string();
+        let snapshot = tray_snapshot(&session);
+        assert!(snapshot.enabled);
+        assert_eq!(snapshot.rounds, 12);
+        assert_eq!(snapshot.confirmed_ads, 1);
+        assert_eq!(snapshot.hidden_total, 3);
+        assert_eq!(snapshot.restore_failures, 2);
+        assert_eq!(snapshot.last_status, "차단 중");
+        assert!(snapshot.hook_degraded, "테스트 세션에는 후크가 없다");
+    }
+
+    #[test]
+    fn menu_reset_failures_clears_counter_and_reports() {
+        let mut session = idle_session();
+        session.restore_failures = 3;
+        handle_menu_reset_failures(&mut session);
+        assert_eq!(session.restore_failures, 0);
+        assert_eq!(session.last_status, "복원 실패 카운터 초기화");
+    }
+
+    #[test]
+    fn menu_toggle_off_stops_blocking_but_keeps_observing() {
+        let mut session = idle_session();
+        session.apply_mode = true;
+        handle_menu_toggle_enabled(&mut session);
+        assert!(!session.apply_mode);
+        assert_eq!(session.last_status, "차단 중지 · 관찰 유지");
+    }
+
+    #[test]
+    fn drift_check_suspends_unverified_build() {
+        // I10: 검증 실패 1회로 즉시 중단한다. pid 0은 절대 검증되지 않는다.
+        let mut session = idle_session();
+        session.pid = 0;
+        session.start = 0;
+        // 30초 검사 주기를 확실히 넘기되 갓 부팅한 기기에서도 패닉이 없다.
+        // (빌드 후 테스트가 돌 때는 업타임이 항상 이를 넘는다.)
+        session.last_drift_check = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(31))
+            .unwrap_or_else(std::time::Instant::now);
+        session.check_drift();
+        assert!(session.suspended);
+        assert_eq!(session.suspend_streak, 0);
+    }
+
+    #[test]
+    fn drift_check_is_throttled_within_window() {
+        // 30초 검사 주기 안에서는 판정을 건드리지 않는다.
+        let mut session = idle_session();
+        session.pid = 0;
+        session.suspended = false;
+        session.suspend_streak = 7;
+        session.check_drift();
+        assert!(!session.suspended);
+        assert_eq!(session.suspend_streak, 7);
+    }
+
     static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
     fn record_open(target: &str) -> bool {
         OPENED.lock().unwrap().push(target.to_string());
         // 실패로 돌려 셸 팝업 없이 라우팅·상태까지 검증한다.
         false
+    }
+
+    #[test]
+    fn idle_tick_clicks_carry_into_next_round() {
+        // 대기 틱에서 모은 클릭은 버리지 않고 다음 유효 라운드로 이월한다.
+        let mut pending = MenuFlags::default();
+        assert!(pending.is_empty());
+        pending.absorb(MenuFlags {
+            apply: true,
+            ..Default::default()
+        });
+        pending.absorb(MenuFlags {
+            restore: true,
+            check_update: true,
+            ..Default::default()
+        });
+        assert!(!pending.is_empty());
+        assert!(pending.apply);
+        assert!(pending.restore);
+        assert!(pending.check_update);
+        assert!(!pending.open_logs);
     }
 
     #[test]

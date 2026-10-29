@@ -1,9 +1,38 @@
 //! 순수 판정 단위 테스트 (합성 픽스처, 오라클과 별도).
 
 use qt6_core::{
-    Rect, WindowNode, class_is_qt_window, evaluate_snapshot, evaluate_uia_only_element,
-    evaluate_window, find_main_window, model::Decision,
+    LayoutProfile, Rect, WindowNode, class_is_qt_window, evaluate_snapshot,
+    evaluate_uia_only_element, evaluate_window, find_main_window, model::Decision, pattern_matches,
 };
+
+fn minimal_profile_json(schema_version: i64, sha256: &str) -> String {
+    format!(
+        r#"{{
+        "schema_version": {schema_version},
+        "profile_id": "test-profile",
+        "channel": "test",
+        "binary": {{
+            "executable_name": "KakaoTalkUI.exe",
+            "product_version": "0.0.0.0",
+            "sha256": "{sha256}",
+            "signer_thumbprint": ""
+        }},
+        "rules": {{
+            "bottom_banner": {{
+                "strategy": "hide_owned_popup",
+                "target_class_pattern": "^Qt6.*QWindowIcon$",
+                "owner_class_pattern": "^Qt6.*QWindowIcon$",
+                "owner_title": "x",
+                "window_title": "y",
+                "required_ex_style_mask": 0,
+                "expected_height_range": [110, 140],
+                "child_ad_token": "AdFit NAS Advertisement",
+                "action": "ShowWindowHide"
+            }}
+        }}
+    }}"#
+    )
+}
 
 fn rect(l: i32, t: i32, r: i32, b: i32) -> Rect {
     Rect {
@@ -182,4 +211,48 @@ fn monotonic_safety_unknown_fields_reduce_permission() {
     if full_decision == Decision::ConfirmedAd(99) {
         assert_ne!(partial_decision, Decision::ConfirmedAd(99));
     }
+}
+
+#[test]
+fn profile_pattern_matcher_honors_anchors_and_wildcards() {
+    // 프로파일의 `^Qt6.*QWindowIcon$` 형태를 정규식 없이 해석한다.
+    assert!(pattern_matches("^Qt6.*QWindowIcon$", "Qt6103QWindowIcon"));
+    assert!(!pattern_matches("^Qt6.*QWindowIcon$", "Qt6103QWindowIconX"));
+    assert!(!pattern_matches("^Qt6.*QWindowIcon$", "XQt6QWindowIcon"));
+    assert!(!pattern_matches("^Qt6.*QWindowIcon$", "Qt6QWindow"));
+    // 앵커 없으면 부분 문자열 포함으로 족하다.
+    assert!(pattern_matches("QWindowIcon", "xxQWindowIconyy"));
+    assert!(!pattern_matches("QWindowIcon", "QWindow"));
+    // 전부 와일드카드면 항상 참이다.
+    assert!(pattern_matches(".*", "anything"));
+    assert!(pattern_matches("^.*$", ""));
+}
+
+#[test]
+fn profile_validation_rejects_bad_schema_and_hash() {
+    let valid = minimal_profile_json(1, &"ab".repeat(32));
+    let profile = LayoutProfile::parse_json(&valid).expect("minimal valid parses");
+    assert_eq!(profile.profile_id, "test-profile");
+    assert!(!profile.allow_mutation);
+
+    let wrong_schema = minimal_profile_json(2, &"ab".repeat(32));
+    let err = LayoutProfile::parse_json(&wrong_schema).unwrap_err();
+    assert!(err.to_string().contains("schema_version"));
+
+    let short_hash = minimal_profile_json(1, "abc");
+    let err = LayoutProfile::parse_json(&short_hash).unwrap_err();
+    assert!(err.to_string().contains("sha256"));
+
+    let err = LayoutProfile::parse_json("{not json}").unwrap_err();
+    assert!(err.to_string().contains("json"));
+}
+
+#[test]
+fn profile_matching_ignores_case_and_whitespace() {
+    let profile = LayoutProfile::parse_json(&minimal_profile_json(1, &"AB".repeat(32))).unwrap();
+    assert!(profile.matches_executable("kakaotalkui.exe"));
+    assert!(profile.matches_executable("  KakaoTalkUI.EXE  "));
+    assert!(!profile.matches_executable("KakaoTalk.exe"));
+    assert!(profile.matches_hash(&"ab".repeat(32)));
+    assert!(!profile.matches_hash(&"cd".repeat(32)));
 }

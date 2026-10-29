@@ -30,3 +30,28 @@ pub trait Win32Backend {
     fn is_window(&self, hwnd: i64) -> bool;
     fn window_pid(&self, hwnd: i64) -> Option<u32>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_messages_carry_hwnd_and_operation() {
+        assert_eq!(
+            Win32Error::Incomplete("timeout".to_string()).to_string(),
+            "observation incomplete: timeout"
+        );
+        assert_eq!(
+            Win32Error::Gone(199652).to_string(),
+            "window gone: hwnd=199652"
+        );
+        assert_eq!(
+            Win32Error::ActionFailed(199652, "hide").to_string(),
+            "action failed: hwnd=199652 op=hide"
+        );
+        assert_eq!(
+            Win32Error::UnsupportedPlatform.to_string(),
+            "unsupported platform"
+        );
+    }
+}

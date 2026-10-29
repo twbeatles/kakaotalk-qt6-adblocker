@@ -44,6 +44,34 @@ impl Drop for InstanceMutex {
 #[derive(Debug)]
 pub struct AlreadyRunning;
 
+/// 중복 실행 거부 안내 문구 (콘솔·메시지 박스·로그가 공유).
+pub const ALREADY_RUNNING_TITLE: &str = "카카오톡 Qt6 광고 차단기";
+pub const ALREADY_RUNNING_BODY: &str = "이미 실행 중입니다.\n\n상주 감시기가 동작 중입니다. 트레이 메뉴의 [복원 후 종료] 또는 `--stop`으로 종료한 뒤 다시 실행하세요.";
+
+/// 콘솔이 없는 GUI 실행(더블클릭·로그인 시작)에서 두 번째 인스턴스가
+/// 조용히 끝나지 않게 메시지 박스로 알린다. 콘솔 실행은 호출자가
+/// stderr로 안내하고 이 함수는 쓰지 않는다.
+pub fn notify_already_running() {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
+    use windows::core::PCWSTR;
+    let title: Vec<u16> = ALREADY_RUNNING_TITLE
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let body: Vec<u16> = ALREADY_RUNNING_BODY
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            PCWSTR(body.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
+
 /// 진단·업데이트 프로세스 간 설정 트랜잭션 직렬화.
 /// 프로세스 종료 시 OS가 소유권을 해제한다.
 pub struct ConfigMutex(HANDLE);
@@ -78,6 +106,13 @@ impl Drop for ConfigMutex {
 mod tests {
     use super::*;
     use windows::core::w;
+
+    #[test]
+    fn already_running_notice_names_exit_path() {
+        assert!(ALREADY_RUNNING_TITLE.contains("광고 차단기"));
+        assert!(ALREADY_RUNNING_BODY.contains("이미 실행 중"));
+        assert!(ALREADY_RUNNING_BODY.contains("--stop"));
+    }
 
     #[test]
     fn second_acquire_fails_until_guard_is_dropped() {
