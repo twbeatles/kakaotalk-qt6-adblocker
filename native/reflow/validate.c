@@ -71,7 +71,12 @@ int reflow_validate(const ReflowReport *report, ReflowCandidate *cand, const cha
         DENY_FENCE("sibling");
     if (banner->parent != loader_i)
         DENY_FENCE("banner-under-loader");
-    if (fabs(loader->width - main->width) > WIDTH_TOLERANCE)
+    /* The banner creative has a fixed width (live: 500px) and does not
+     * stretch when the window grows wider (live: 500px loader in a 592px
+     * main). Accept a narrower loader; deny only a loader wider than the
+     * main content (structural overflow). Other fences (classes, parent
+     * chain, sibling, banner-under-loader, height) still pin identity. */
+    if (loader->width - main->width > WIDTH_TOLERANCE)
         DENY_FENCE("width");
     if (loader->height < LOADER_MIN_HEIGHT || loader->height > LOADER_MAX_HEIGHT)
         DENY_FENCE("height");
@@ -168,5 +173,20 @@ int reflow_test_gates(void) {
     strcpy(nodes[4].id, "gone");
     if (reflow_validate(&report, &cand, NULL) == RES_OK)
         return 6;
+    /* narrower-loader: fixed creative in a wider window (live 500-in-592).
+     * Structural identity holds, so it must be accepted. */
+    canned_valid(nodes);
+    report.count = 5;
+    report.incomplete = 0;
+    nodes[3].width = 300;
+    if (reflow_validate(&report, &cand, NULL) != RES_OK)
+        return 7;
+    /* wider-loader: banner slot must never overflow the main content. */
+    canned_valid(nodes);
+    report.count = 5;
+    report.incomplete = 0;
+    nodes[3].width = 500;
+    if (reflow_validate(&report, &cand, NULL) == RES_OK)
+        return 8;
     return 0;
 }

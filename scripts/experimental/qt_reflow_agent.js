@@ -161,7 +161,7 @@ function validateCandidate(report) {
      !content.class.startsWith('StackView_QMLTYPE_') ||
      loader.class!=='QQuickLoader' || !banner.class.startsWith('AdBanner_QMLTYPE_') ||
      columns.length!==1 || loader.parent!==content.parent || banner.parent!==loader.pointer ||
-     Math.abs(loader.width-main.width)>1 || loader.height<80 || loader.height>220) {
+     (loader.width-main.width)>1 || loader.height<80 || loader.height>220 /* fixed creative may be narrower than a wider window; only overflow is denied */) {
     throw new Error('QML structure/geometry fence failed');
   }
   return {main,content,loader,banner};

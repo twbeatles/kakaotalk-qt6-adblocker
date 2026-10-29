@@ -822,13 +822,24 @@ int wmain(int argc, wchar_t **argv) {
     {
         double main_w0, main_h0, content_h0;
         int failed = 0;
+        int adopted = 0;
         memset(&app, 0, sizeof(app));
-        app.op = OP_APPLY;
-        app.hwnd = (uint64_t)(uintptr_t)hwnd;
-        if (run_remote_op(&sess, &app) != RES_OK || app.status != RES_OK) {
-            fprintf(stderr, "apply refused (status %d)\n", app.status);
-            unload_payload(&sess);
-            return 1;
+        if (!insp.loader_visible && fabs(insp.content_h - insp.main_h) <= 1.0) {
+            /* Already in end-state (e.g. sticky patch from an earlier
+             * session still live in the target): adopt it instead of
+             * refusing. No property write happens in this run, so the
+             * growth check below does not apply. */
+            fprintf(stderr, "loader already hidden with expanded content; adopting applied layout\n");
+            memcpy(&app, &insp, sizeof(app));
+            adopted = 1;
+        } else {
+            app.op = OP_APPLY;
+            app.hwnd = (uint64_t)(uintptr_t)hwnd;
+            if (run_remote_op(&sess, &app) != RES_OK || app.status != RES_OK) {
+                fprintf(stderr, "apply refused (status %d)\n", app.status);
+                unload_payload(&sess);
+                return 1;
+            }
         }
         main_w0 = app.main_w;
         main_h0 = app.main_h;
@@ -841,7 +852,19 @@ int wmain(int argc, wchar_t **argv) {
             fprintf(stderr, "post-apply inspect refused\n");
             goto restore_and_fail;
         }
-        if (verify_reflow_geometry(main_w0, main_h0, content_h0, &after) != 0) {
+        if (adopted) {
+            /* End-state must still hold after settling. Growth is not
+             * required (nothing was hidden by this run); anything else
+             * fails closed WITHOUT restoring, so a slot we did not hide
+             * is never un-hidden by us. */
+            if (after.main_w != main_w0 || after.main_h != main_h0
+                || after.loader_visible
+                || fabs(after.content_h - after.main_h) > 1.0) {
+                fprintf(stderr, "adopted layout drifted during settle; leaving untouched\n");
+                failed = 1;
+                goto cleanup_without_restore;
+            }
+        } else if (verify_reflow_geometry(main_w0, main_h0, content_h0, &after) != 0) {
             fprintf(stderr, "Reflow geometry verification failed; restoring\n");
             goto restore_and_fail;
         }
@@ -957,6 +980,26 @@ int wmain(int argc, wchar_t **argv) {
         goto restore_tail;
 restore_and_fail:
         failed = 1;
+        goto restore_tail_body;
+cleanup_without_restore:
+        /* Nothing was written to the target in this run: skip OP_RESTORE
+         * (it would un-hide a slot we did not hide) and just detach. */
+        failed = 1;
+        unload_payload(&sess);
+        if (lock != NULL) {
+            UnlockFile(lock, 0, 0, 1, 0);
+            CloseHandle(lock);
+        }
+        {
+            wchar_t stop[32768];
+            join_path_a(stop, 32767, o.control_dir, REFLOW_STOP_FILE);
+            DeleteFileW(stop);
+        }
+        CloseHandle(target);
+        if (parent != NULL)
+            CloseHandle(parent);
+        return 1;
+restore_tail_body:
 restore_tail: {
             ReflowBlock res, fin;
             char extra[160];
