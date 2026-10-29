@@ -42,8 +42,11 @@ int qt_maintain_owned(uint64_t loader_ptr, int *rehidden);
 void qt_set_visible(uint64_t ptr, int value);
 
 /* Runs work(ctx) on the GUI thread that owns hwnd via a temporary
- * window subclass + posted private message (mirrors the agent's GUI
- * dispatch). 5s timeout. Returns work's status, or RES_MARSHAL_TIMEOUT. */
+ * thread-local WH_CALLWNDPROC hook + sent private message (mirrors the
+ * agent's GUI dispatch). 5s send timeout. Returns work's status, or
+ * RES_MARSHAL_TIMEOUT when the GUI thread never started the work. Never
+ * returns while work is still running (ctx must stay valid until then).
+ * One call at a time per process. */
 typedef int (*qt_work_fn)(void *ctx);
 int qt_run_on_gui(HWND hwnd, qt_work_fn work, void *ctx);
 /* Last marshal infrastructure failure label (valid after gui-infra). */

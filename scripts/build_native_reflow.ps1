@@ -95,6 +95,7 @@ cd /d "$workDir"
 "$sdkBin\rc.exe" /nologo /fo payload.res payload_res.rc
 cl /nologo /utf-8 /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS "$native\injector.c" "$native\validate.c" "$native\sha256.c" payload.res /Fe:"$exe" /link psapi.lib user32.lib kernel32.lib
 cl /nologo /utf-8 /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS "$native\sha_selftest.c" "$native\sha256.c" /Fe:sha_selftest.exe
+cl /nologo /utf-8 /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS "$native\marshal_selftest.c" "$native\qtlive.c" /Fe:marshal_selftest.exe /link user32.lib kernel32.lib
 "@
   $build2 | Out-File (Join-Path $workDir 'build-exe.cmd') -Encoding Ascii
   & cmd /c (Join-Path $workDir 'build-exe.cmd')
@@ -110,7 +111,10 @@ cl /nologo /utf-8 /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS "$native\sha_selftest.c"
   $want = (Get-FileHash $sample -Algorithm SHA256).Hash.ToLower()
   $got = (& (Join-Path $workDir 'sha_selftest.exe') $sample).Trim().ToLower()
   if ($got -ne $want) { throw "sha256 oracle mismatch: $got != $want" }
-  Write-Host 'self-tests: protocol + fences + sha256 oracle OK'
+  # GUI marshal lifetime: timeout must never leave work running on a dead frame.
+  & (Join-Path $workDir 'marshal_selftest.exe') | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "GUI marshal self-test failed (case $LASTEXITCODE)" }
+  Write-Host 'self-tests: protocol + fences + sha256 oracle + GUI marshal OK'
 
   Copy-Item $exe (Join-Path $outDir 'qt6-reflow.exe') -Force
   $final = Get-Item (Join-Path $outDir 'qt6-reflow.exe')

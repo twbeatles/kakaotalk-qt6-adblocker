@@ -104,9 +104,17 @@ pub fn run_startup(cli: &Cli) {
             }
             return;
         }
-        match qt6_win32::get_run_command() {
+        let registered = qt6_win32::get_run_command();
+        match &registered {
             Some(cmd) => println!("startup: registered: {cmd}"),
             None => println!("startup: not registered"),
+        }
+        // 기록용 설정 사본을 실제 등록 상태(레지스트리)에 맞춘다.
+        let paths = qt6_app::config::runtime_paths();
+        let mut settings = qt6_app::settings::AppSettings::load(&paths.settings_file);
+        if settings.watch_on_startup != registered.is_some() {
+            settings.watch_on_startup = registered.is_some();
+            let _ = settings.save(&paths.settings_file);
         }
     }
 }

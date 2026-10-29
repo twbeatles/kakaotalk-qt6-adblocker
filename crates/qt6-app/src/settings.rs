@@ -48,8 +48,9 @@ fn prune_corrupt_backups(path: &Path) {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub schema_version: u32,
-    /// 로그인 시 상주 관찰(`--watch` 섀도우) 자동 시작 여부.
-    /// 자동 `--apply`는 지원하지 않는다: 은닉은 항상 명시적 실행에서만.
+    /// 로그인 자동 시작 등록 여부의 기록용 사본.
+    /// 동작 기준은 레지스트리(`HKCU\...\Run`)이며 이 값은 판정에 쓰지 않는다.
+    /// 등록·해제·`--startup-status` 때 레지스트리에 맞춰 갱신된다.
     pub watch_on_startup: bool,
 }
 

@@ -82,7 +82,8 @@ pub struct Cli {
     #[arg(long)]
     pub no_redact: bool,
 
-    /// 숨긴 창을 SW_SHOWNA로 복원 후 계속 실행(단발 실행에서는 복원 후 종료).
+    /// 레거시 숨김(`--no-reflow`·`--apply`) 저널을 SW_SHOWNA로 복원하고 종료한다.
+    /// `--restore-and-exit`와 같은 동작이다. 상주 감시기는 `--stop`을 쓴다.
     #[arg(long)]
     pub off: bool,
 

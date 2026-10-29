@@ -15,6 +15,8 @@ pub const SETTINGS_FILE: &str = "qt6_settings.json";
 pub const PROFILES_FILE: &str = "profiles.json";
 pub const LOG_FILE: &str = "qt6_adblock.log";
 pub const JOURNAL_FILE: &str = "restore_journal.json";
+/// 상주 감시기에 복원 후 종료를 요청하는 파일 (`--stop`·`--update`가 쓴다).
+pub const WATCH_STOP_FILE: &str = "watch-stop.request";
 
 /// 업데이트 매니페스트 서명 검증용 ed25519 공개키 (base64).
 ///
@@ -30,6 +32,13 @@ pub struct RuntimePaths {
     pub profiles_file: PathBuf,
     pub log_file: PathBuf,
     pub journal_file: PathBuf,
+}
+
+impl RuntimePaths {
+    /// 상주 감시기 중지 요청 파일 경로.
+    pub fn watch_stop_request(&self) -> PathBuf {
+        self.appdata_dir.join(WATCH_STOP_FILE)
+    }
 }
 
 pub fn runtime_paths() -> RuntimePaths {

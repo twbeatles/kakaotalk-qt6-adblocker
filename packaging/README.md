@@ -39,8 +39,27 @@ cargo build --release -p qt6-app -p qt6-updater
 실행 원리·프로토콜은 `native/reflow/` 소스와
 `scripts/experimental/qt_reflow_agent.js` (동작 명세) 참조.
 
+`build_native_reflow.ps1`은 빌드 후 self-test를 실행한다: 프로토콜 토큰, 펜스,
+SHA-256 대조, GUI 마샬 수명(`native/reflow/marshal_selftest.c`, 약 15초 소요).
+하나라도 실패하면 헬퍼를 내놓지 않는다.
+
 산출물: `target/release/kakaotalk-qt6-adblocker.exe`,
 `target/release/qt6-updater.exe`.
+
+## 릴리스 체크리스트
+
+1. `Cargo.toml`의 `[workspace.package] version` 상향 (`Cargo.lock` 갱신 포함).
+2. `.\scriptsuild_native_reflow.ps1` → `.\scripts\dev_check.ps1` (fmt, clippy, test 전부 통과).
+3. `cargo build --release -p qt6-app -p qt6-updater`.
+4. 코드 커밋을 `main`에 푸시한다 (CI가 같은 게이트를 돌린다).
+5. 로컬에서 만든 EXE의 SHA-256·크기로 `update.json` 페이로드를 작성하고 비밀키로 서명한다.
+   `expires_at`은 게시일로부터 1년 이내로 둔다.
+6. `gh release create vX.Y.Z`에 `kakaotalk-qt6-adblocker.exe`, `qt6-updater.exe`,
+   `update.json` 3종을 **함께** 첨부한다. 클라이언트는
+   `releases/latest/download/update.json`을 읽으므로, `update.json`이 없는 릴리스를
+   최신(Latest)으로 두면 모든 설치본의 업데이트 확인이 실패한다.
+7. 서명된 `update.json`을 저장소에 커밋한다 ("Release record" 커밋).
+8. 게시된 EXE로 `--check-update`를 실행해 서명·버전 판정을 확인한다.
 
 ## 서명 매니페스트 (`update.json`)
 

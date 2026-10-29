@@ -13,7 +13,6 @@
 - Rust 2024 전환: `Cargo.toml` edition `2024` + `rust-toolchain.toml` 신규. `gen` 예약어(`log.rs` → `generation`), let-chain 축소 8곳, `set_var`·`remove_var`의 `unsafe` 블록(Rust 2024 시맨틱)을 확인. `cargo update`는 이미 최신 호환이라 추가 변경 없음(getrandom 직접 의존 1건만 lock 추가).
 - 타 PC 릴리스: `docs/RELEASE.md`, `scripts/new_release.ps1`, `crates/qt6-app/examples/sign_update.rs` 신규. 키 발급→공개키 확인→EXE 서명→`update.json` 생성 왕복을 실제 실행으로 확인. PS 파서 검사 0 오류.
 - 문서 위생: `soulb`·`C:\Users\...`·`D:\twbeatles-repos\...`가 추적 파일에서 0건임을 `git grep`으로 확인. 세션값(PID·HWND·좌표)은 "단일 세션 예시" 표기로 일반화하고 기술 증거값은 유지.
-
 ## 1. Executive Summary
 
 ### 프로젝트 전체 상태
@@ -30,15 +29,12 @@ Windows 전용 Rust 네이티브 도구. 카카오톡 Qt6 베타(`KakaoTalkUI.ex
 1. [ISSUE-001] `.gitignore`가 릴리스 산출물·비밀키 패턴을 막지 못함 — Confirmed / Medium
 2. [ISSUE-002] `reflow.rs:97` 오류 메시지의 스크립트명이 존재하지 않음 — Confirmed / Low
 3. [ISSUE-003] `new_release.ps1` 다듬기(오자·BOM 의존·검증 순서) — Confirmed / Low
-
-### 데이터 손상/유실 가능성 여부
+### 데이터 손상/유실 가능성
 
 사용자 데이터(채팅·설정)를 직접 다루지 않으므로 사용자 데이터 유실 가능성은 사실상 없다. 업데이트 교체는 원자적 교체(옆 폴더 완성본 → rename) + 백업(`*.exe.old`) + 중단 복구 + 해시 재검증으로 커버된다. 저널·설정 파일은 원자적 저장 + 손상 시 자가 치유(`.corrupt-<ts>.bak`)가 코드·테스트로 갖춰져 있다. 유일한 주의점은 릴리스 서명키가 리포지토리에 들어갈 경우이며, 현재 추적 파일에 키 물질은 없다(§3 확인).
-
-### 가장 먼저 수정해야 할 영역
+### 가장 먼저 수정할 영역
 
 `.gitignore`에 `dist/`·`*.zip`·`*.key`·`update.json.new`·`.qt6adb/` 추가, 미커밋 릴리스 도구 5건의 커밋 검토, `reflow.rs:97` 메시지 정정.
-
 ## 2. Project Understanding
 
 ### 프로젝트 목적
@@ -62,14 +58,18 @@ Windows 전용 Rust 네이티브 도구. 카카오톡 Qt6 베타(`KakaoTalkUI.ex
 | `qt6-engine` | `Engine`(관찰→게이트→적용→복원) / `gate`(MutationsSafetyGate) / `journal`(복원 저널, 영속+자가치유) / `verifier`(해시·서명·시작시각) |
 | `qt6-app` | `cli`+`runtime`(console/instance/target/profile/redact/suspend)+`commands`(watch 세션/라운드 포함) / `update`(서명 매니페스트·다운로드·스테이징) / `settings`·`log`·`config`·`reflow` |
 | `qt6-updater` | 원자적 교체 트랜잭션(`transaction`) + 준비 handshake + 롤백 |
-
 ### 데이터 저장 방식
 
-파일 기반만 사용(DB 없음). `%APPDATA%/KakaoTalkQt6AdBlocker/` 아래
-`restore_journal.json`(숨긴 창 소유권 + respawn 이력),
-`qt6_settings.json`(상주 설정), `qt6_adblock.log`(1MB 회전×3세대),
-`reflow-runtime/`(헬퍼 제어·상태). 업데이트 락·스테이징은 `%TEMP%`에 고유명+원자 생성.
-모두 원자적 저장(고유 임시파일 + rename) + 손상 시 `.corrupt-<ts>.bak` 격리 후 기본값 복구.
+`%APPDATA%\<APPDATA_DIRNAME>\` 아래에 다음이 저장된다.
+
+- `journal` JSON: 레거시 숨김 기록. 원자적 저장, 스키마 버전, 손상 시 백업 3개 유지.
+- `settings` JSON: `watch_on_startup` 등. 쓰기만 하고 동작에는 쓰이지 않는다(5장 참조).
+- 로그 파일.
+- `watch-stop.request`: `--stop`이 쓰는 중지 요청 파일.
+- `reflow-runtime\`: 헬퍼 EXE·DLL(해시 이름), `qt-reflow-state.json`(세션 id·상태), `qt-reflow.stop`, lock 파일, `runtime.log`, inspect/apply/restored 아티팩트.
+
+시작프로그램은 `HKCU\...\Run\KakaoTalkQt6AdBlocker`와 `StartupApproved\Run`에 등록한다.
+업데이트 중에는 `%TEMP%`에 스테이징 파일과 `qt6adb-update.lock`을 만든다.
 
 ### 외부 의존성
 
@@ -83,7 +83,6 @@ Windows 전용 Rust 네이티브 도구. 카카오톡 Qt6 베타(`KakaoTalkUI.ex
 `CLI 파싱 → 프로파일 로드 → 단일/설정 뮤텍스 → 타깃 탐색·검증(해시·서명·시작시각) → 후크+주기 재평가 → 게이트 판정 → 적용(SW_HIDE·저널 기록·영속 저장) → 종료/복원`
 
 업데이트 흐름: `run_update → guard_single_instance → try_begin_update(프로세스 내) → check_for_update(서명 검증) → prepare_update(파일 락·헬퍼 해석·프로토콜 확인·스트리밍 다운로드+해시) → lock 인계(leak) → helper spawn → 프로세스 종료 → 헬퍼가 원자 교체`
-
 ## 3. Audit Coverage & Limitations
 
 ### 실제 확인한 주요 모듈
@@ -180,7 +179,6 @@ CodeGraph MCP를 이 세션에서 사용할 수 없어 ripgrep 기반 기호 추
 - `scripts/new_release.ps1:66` — `旧` 오자(§[ISSUE-003]).
 - 구 `PROJECT_AUDIT.md`(본 파일로 대체되기 전)의 "빌드 시에만 Python/PyInstaller/Frida" 표현은 현 트리와 맞지 않는다. 본체 빌드는 MSVC 네이티브 단일 EXE이며, Python·Frida는 `scripts/experimental/` 진단 도구 한정이다. 본 감사로 해당 기술을 대체한다.
 - 불일치 없음(검증됨): README 종료 코드표·CLI 옵션표·에디션 표기(`2024`·`rust-toolchain.toml`), `packaging/README.md`의 산출물 목록, `RELEASE.md`의 테스트 필터명(`committed_update_json`·`verifies_signed_manifest_and_rejects_forgery` 실재 확인), 문서 상대 링크(4개 파일 전수 확인).
-
 ## 7. Recommended Fix Plan
 
 ### Phase 1 — Immediate
@@ -234,3 +232,25 @@ CodeGraph MCP를 이 세션에서 사용할 수 없어 ripgrep 기반 기호 추
 - 정적 호출 추적만 수행, 동적 레이스 재현은 하지 않음
 - Win32 실측은 단일 세션·단일 빌드(26.9.2.447)에 한정
 - 미커밋 파일을 포함한 트리 기준이므로 HEAD와의 차이는 `git status`·`git diff`로 별도 확인 필요
+
+## 10. Merge Addendum — 원격 551ab83/e7212ab 병합 (2026-10-29)
+
+본 감사가 끝난 뒤 원격 main의 두 커밋을 병합했다. 원격 작업(별도 세션)은
+v0.1.4 기능 수정(상주 대기·백오프 재시도·GUI 마샬 수명·WM_ENDSESSION 복원·
+저널 미복원 항목만 영속)과 PROJECT_AUDIT 전면 개정을 포함한다.
+원격 감사(§0 후속 조치표)와 본 감사는 `reflow.rs` 스크립트명 오류를
+각각 독립적으로 같은 정정(`scripts/build_native_reflow.ps1`)으로 확정했다.
+병합 시 이쪽의 `missing_helper_message()` 추출 + 회귀 테스트 형태를 유지했다.
+
+충돌 5건 해소 방침: `qt6-win32/src/lib.rs`(신규 `quit_requested`·
+`set_end_session_handler` export 합집합), `README.md`(2024 Edition + MSVC 병기),
+`reflow.rs`(원격 `ensure_running` idle 대기 + 이쪽 메시지 헬퍼),
+`docs/PROVENANCE.md`(원격 §3.7 유지 + 이쪽 §3.8/v0.1.5로 번호 변경),
+`PROJECT_AUDIT.md`(본문 유지 + 본 부록).
+
+병합 후 재검증: `cargo fmt --check`, `cargo clippy --workspace
+--all-targets -- -D warnings`, `cargo test --workspace`,
+`cargo test -p qt6-app --example sign_update` 전부 통과.
+원격 신규 경로(`ensure_running` idle 펌프·저널 영속 축소·업데이트 전 상주
+종료)는 병합 트리에서 컴파일·테스트로 확인했으며, 장시간 상주·로그오프
+실측 E2E는 미실행 상태로 남는다.

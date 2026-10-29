@@ -371,7 +371,16 @@ typedef struct {
     HANDLE target;
     HMODULE payload_base; /* in the TARGET address space */
     FARPROC entry;        /* ReflowOp address in the TARGET */
+    /* Set when a remote op outlived its wait: that thread may still run
+     * payload code, so the payload must stay loaded and its control block
+     * must not be freed (a leak beats a crash inside KakaoTalk). */
+    int unload_unsafe;
 } Session;
+
+/* Consecutive GUI-marshal timeouts the hold loop tolerates before giving
+ * up. A busy GUI thread (heavy load, resume from sleep) is transient; a
+ * replaced Loader is not, and is reported immediately. */
+#define MAINTAIN_MARSHAL_TOLERANCE 6
 
 /* Frees stale payload copies leaked by earlier runs (exact-path match
  * in the loader below would otherwise stay ambiguous). Best effort. */
@@ -493,6 +502,11 @@ static int unload_payload(Session *s) {
     DWORD wait;
     if (s->payload_base == NULL)
         return 0;
+    if (s->unload_unsafe) {
+        fprintf(stderr, "payload left loaded: a remote op is still running\n");
+        s->payload_base = NULL;
+        return -1;
+    }
     /* FreeLibrary's address is identical across processes (system DLL). */
     free_lib = GetProcAddress(k32, "FreeLibrary");
     if (free_lib == NULL)
@@ -534,8 +548,9 @@ static int run_remote_op(Session *s, ReflowBlock *b) {
     GetExitCodeThread(thread, &code);
     CloseHandle(thread);
     if (wait != WAIT_OBJECT_0) {
+        /* The op thread may still write into the block: keep it. */
         fprintf(stderr, "remote op timed out\n");
-        VirtualFreeEx(s->target, remote, 0, MEM_RELEASE);
+        s->unload_unsafe = 1;
         return -1;
     }
     {
@@ -894,6 +909,7 @@ int wmain(int argc, wchar_t **argv) {
         }
         if (o.hold) {
             int tick = 0;
+            int marshal_misses = 0;
             SetConsoleCtrlHandler(ctrl_handler, TRUE);
             printf("Holding native QML reflow. Ctrl+C restores the Loader and detaches.\n");
             for (;;) {
@@ -909,17 +925,31 @@ int wmain(int argc, wchar_t **argv) {
                 Sleep(200);
                 if (++tick % 3 == 0) {
                     ReflowBlock m;
+                    int op_rc;
                     memset(&m, 0, sizeof(m));
                     m.op = OP_MAINTAIN;
                     m.hwnd = (uint64_t)(uintptr_t)hwnd;
                     m.loader_ptr = app.loader_ptr;
                     m.maintenance_count = 0;
-                    if (run_remote_op(&sess, &m) != RES_OK || !m.valid) {
-                        char extra[128];
-                        snprintf(extra, sizeof(extra), ",\"target_pid\":%lu", (unsigned long)pid);
+                    op_rc = run_remote_op(&sess, &m);
+                    if (op_rc == RES_MARSHAL_TIMEOUT && !sess.unload_unsafe
+                        && ++marshal_misses < MAINTAIN_MARSHAL_TOLERANCE) {
+                        fprintf(stderr, "maintain: GUI busy (marshal timeout %d/%d), retrying\n",
+                                marshal_misses, MAINTAIN_MARSHAL_TOLERANCE);
+                        continue;
+                    }
+                    if (op_rc != RES_OK || !m.valid) {
+                        char extra[160];
+                        snprintf(extra, sizeof(extra),
+                                 ",\"target_pid\":%lu,\"reason\":\"%s\"",
+                                 (unsigned long)pid,
+                                 op_rc == RES_MARSHAL_TIMEOUT ? "marshal-timeout"
+                                 : op_rc == RES_OK            ? "loader-invalid"
+                                                              : "remote-op-failed");
                         write_state(o.control_dir, o.session_id, ST_REIDENTIFY, extra);
                         break;
                     }
+                    marshal_misses = 0;
                 }
             }
             SetConsoleCtrlHandler(ctrl_handler, FALSE);

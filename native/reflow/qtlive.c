@@ -359,16 +359,27 @@ int qt_walk(ReflowNode *nodes, int *count, int *incomplete) {
 /* GUI-thread marshal via a thread-local Windows hook (mirrors the agent,
  * which hooks message dispatch instead of subclassing). A sent private
  * message makes the target thread run our work synchronously inside
- * SendMessageTimeout; no subclass state is left behind. */
-typedef struct {
+ * SendMessageTimeout; no subclass state is left behind.
+ *
+ * Lifetime contract: the call lives in static storage (the injector
+ * serializes ops, so one call is in flight at a time) and its state is
+ * claimed atomically. When the send times out, the sender either abandons
+ * a call the GUI thread has not started (the hook then skips it) or waits
+ * for the one it is running. The sender never returns while work() still
+ * runs, so ctx (the caller's frame) and this DLL stay valid. */
+#define MARSHAL_IDLE 0
+#define MARSHAL_PENDING 1
+#define MARSHAL_RUNNING 2
+#define MARSHAL_DONE 3
+#define MARSHAL_ABANDONED 4
+
+static struct {
     HWND hwnd;
     qt_work_fn work;
     void *ctx;
     int status;
-    int ran;
-} HookCall;
-
-static HookCall *g_hook_call = NULL;
+} g_call;
+static volatile LONG g_call_state = MARSHAL_IDLE;
 static HHOOK g_hook = NULL;
 static char g_infra_diag[64] = "";
 
@@ -377,21 +388,23 @@ const char *qt_infra_diag(void) {
 }
 
 static LRESULT CALLBACK reflow_hook_proc(int code, WPARAM wp, LPARAM lp) {
-    if (code == HC_ACTION && g_hook_call != NULL) {
+    if (code == HC_ACTION) {
         CWPSTRUCT *m = (CWPSTRUCT *)lp;
-        if (m->message == WM_APP_REFLOW_RUN && m->hwnd == g_hook_call->hwnd) {
-            g_hook_call->status = g_hook_call->work(g_hook_call->ctx);
-            g_hook_call->ran = 1;
+        if (m->message == WM_APP_REFLOW_RUN && m->hwnd == g_call.hwnd
+            && InterlockedCompareExchange(&g_call_state, MARSHAL_RUNNING, MARSHAL_PENDING)
+                   == MARSHAL_PENDING) {
+            g_call.status = g_call.work(g_call.ctx);
+            InterlockedExchange(&g_call_state, MARSHAL_DONE);
         }
     }
-    return CallNextHookEx(g_hook, code, wp, lp);
+    return CallNextHookEx(NULL, code, wp, lp);
 }
 
 int qt_run_on_gui(HWND hwnd, qt_work_fn work, void *ctx) {
-    HookCall call;
     HMODULE self = NULL;
     DWORD tid;
     LRESULT send_rc;
+    LONG state;
     if (hwnd == NULL || work == NULL)
         return RES_FENCE;
     tid = GetWindowThreadProcessId(hwnd, NULL);
@@ -408,34 +421,41 @@ int qt_run_on_gui(HWND hwnd, qt_work_fn work, void *ctx) {
                  (unsigned long)GetLastError());
         return RES_FENCE;
     }
-    call.hwnd = hwnd;
-    call.work = work;
-    call.ctx = ctx;
-    call.status = RES_FENCE;
-    call.ran = 0;
-    g_hook_call = &call;
+    g_call.hwnd = hwnd;
+    g_call.work = work;
+    g_call.ctx = ctx;
+    g_call.status = RES_FENCE;
+    InterlockedExchange(&g_call_state, MARSHAL_PENDING);
     g_hook = SetWindowsHookExW(WH_CALLWNDPROC, reflow_hook_proc, self, tid);
     if (g_hook == NULL) {
         snprintf(g_infra_diag, sizeof(g_infra_diag), "hook-set:%lu",
                  (unsigned long)GetLastError());
-        g_hook_call = NULL;
+        InterlockedExchange(&g_call_state, MARSHAL_IDLE);
         return RES_FENCE;
     }
     send_rc = SendMessageTimeoutW(hwnd, WM_APP_REFLOW_RUN, 0, 0, SMTO_NORMAL, GUI_OP_TIMEOUT_MS,
                                   NULL);
-    UnhookWindowsHookEx(g_hook);
-    g_hook = NULL;
-    g_hook_call = NULL;
-    if (send_rc == 0) {
+    if (send_rc == 0)
         snprintf(g_infra_diag, sizeof(g_infra_diag), "hook-send:%lu",
                  (unsigned long)GetLastError());
+    /* Close the call before unhooking: a hook entry racing the unhook (or
+     * the late delivery of a timed-out message) then sees a non-PENDING
+     * state and skips. A call the GUI thread already runs must finish
+     * before ctx and this module may go away. */
+    state = InterlockedCompareExchange(&g_call_state, MARSHAL_ABANDONED, MARSHAL_PENDING);
+    while (state == MARSHAL_RUNNING) {
+        Sleep(5);
+        state = InterlockedCompareExchange(&g_call_state, MARSHAL_RUNNING, MARSHAL_RUNNING);
+    }
+    UnhookWindowsHookEx(g_hook);
+    g_hook = NULL;
+    InterlockedExchange(&g_call_state, MARSHAL_IDLE);
+    if (state == MARSHAL_DONE)
+        return g_call.status;
+    if (send_rc == 0)
         return RES_MARSHAL_TIMEOUT;
-    }
-    if (!call.ran) {
-        snprintf(g_infra_diag, sizeof(g_infra_diag), "hook-skipped");
-        return RES_FENCE;
-    }
-    return call.status;
+    snprintf(g_infra_diag, sizeof(g_infra_diag), "hook-skipped");
+    return RES_FENCE;
 }
 
 typedef struct {
