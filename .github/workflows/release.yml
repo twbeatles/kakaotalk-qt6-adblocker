@@ -49,8 +49,12 @@ jobs:
       - name: Smoke self-check
         shell: pwsh
         run: |
-          & ./target/release/kakaotalk-qt6-adblocker.exe --self-check
-          if ($LASTEXITCODE -ne 0) { throw 'release self-check failed' }
+          # GUI 서브시스템 EXE는 `&` 실행 뒤 $LASTEXITCODE가 비어($null)
+          # 있을 수 있고, `$null -ne 0`은 True라 오탐으로 실패한다.
+          # Start-Process -Wait로 실제 종료 코드를 받아 판단한다.
+          $proc = Start-Process -FilePath ./target/release/kakaotalk-qt6-adblocker.exe -ArgumentList '--self-check' -NoNewWindow -Wait -PassThru
+          Write-Host "self-check exit code: $($proc.ExitCode)"
+          if ($proc.ExitCode -ne 0) { throw "release self-check failed with exit code $($proc.ExitCode)" }
 
       - name: Assemble ZIP
         shell: pwsh

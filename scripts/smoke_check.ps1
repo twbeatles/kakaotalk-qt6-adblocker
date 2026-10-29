@@ -7,7 +7,12 @@
 $ErrorActionPreference = 'Stop'
 $env:CARGO_INCREMENTAL = '0'
 
-cargo build -p qt6-app 2>$null
+$buildOut = & {
+    # cargo의 stderr 진행 출력이 Stop과 만나 종료 오류로 바뀌지 않게 내린다.
+    $ErrorActionPreference = 'Continue'
+    cargo build -p qt6-app 2>&1
+}
+if ($LASTEXITCODE -ne 0) { throw "cargo build failed:`n$buildOut" }
 $bin = ".\target\debug\kakaotalk-qt6-adblocker.exe"
 if (-not (Test-Path $bin)) { throw "binary not found: $bin" }
 
