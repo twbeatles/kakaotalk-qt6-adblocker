@@ -86,7 +86,11 @@ try {
         & (Join-Path $repoRoot 'scripts/build_native_reflow.ps1')
         if ($LASTEXITCODE -ne 0) { throw 'native helper build failed' }
         Write-Host '==> cargo build --release'
-        & cargo build --release -p qt6-app -p qt6-updater
+        & {
+            # cargo의 stderr 진행 출력이 Stop과 만나 종료 오류로 바뀌지 않게 내린다.
+            $ErrorActionPreference = 'Continue'
+            cargo build --release -p qt6-app -p qt6-updater
+        }
         if ($LASTEXITCODE -ne 0) { throw 'release build failed' }
     }
     $exe = Join-Path $repoRoot 'target/release/kakaotalk-qt6-adblocker.exe'
@@ -110,16 +114,25 @@ try {
         Copy-Item -Force $prevJson $backup
         Write-Host "backed up previous manifest: $backup (*.bak는 git 추적 제외)"
     }
-    & cargo @signArgs
+    & {
+        $ErrorActionPreference = 'Continue'
+        cargo @signArgs
+    }
     if ($LASTEXITCODE -ne 0) { throw 'signing failed' }
     Move-Item -Force $newJson (Join-Path $repoRoot 'update.json')
     Write-Host 'wrote update.json'
 
     # --- 5) 서명 검증 (임베디드 키 기준) ---
     Write-Host '==> verify manifest'
-    & cargo test --quiet -p qt6-app committed_update_json
+    & {
+        $ErrorActionPreference = 'Continue'
+        cargo test --quiet -p qt6-app committed_update_json
+    }
     if ($LASTEXITCODE -ne 0) { throw 'manifest verification failed' }
-    & cargo test --quiet -p qt6-app verifies_signed_manifest_and_rejects_forgery
+    & {
+        $ErrorActionPreference = 'Continue'
+        cargo test --quiet -p qt6-app verifies_signed_manifest_and_rejects_forgery
+    }
     if ($LASTEXITCODE -ne 0) { throw 'signature unit test failed' }
 
     # --- 6) 산출물 조립 (CI와 동일 레이아웃) ---
