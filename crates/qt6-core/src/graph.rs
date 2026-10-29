@@ -102,10 +102,10 @@ impl WindowGraph {
     /// 서브트리 어딘가에 토큰 문자열을 포함한 제목이 있는지.
     /// 자식 본문이 스냅샷에 없으면 `None`(불완전)을 돌려준다.
     pub fn subtree_has_token(&self, hwnd: i64, token: &str, max_depth: usize) -> Option<bool> {
-        if let Some(node) = self.get(hwnd) {
-            if node.title.contains(token) {
-                return Some(true);
-            }
+        if let Some(node) = self.get(hwnd)
+            && node.title.contains(token)
+        {
+            return Some(true);
         }
         let mut incomplete = false;
         let mut stack = vec![(hwnd, 0)];
@@ -134,11 +134,7 @@ impl WindowGraph {
                 }
             }
         }
-        if incomplete {
-            None
-        } else {
-            Some(false)
-        }
+        if incomplete { None } else { Some(false) }
     }
 
     /// 서브트리에 알려진 광고 토큰이 하나라도 있는지.

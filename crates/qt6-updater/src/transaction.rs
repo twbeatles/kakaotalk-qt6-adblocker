@@ -1,6 +1,6 @@
 //! 원자적 교체 트랜잭션: 복사는 목적지 옆에서 완성된 뒤 rename으로 교체한다.
 //!
-//! 원본: `D:\twbeatles-repos\kakaotalk-pc-adblock-py`
+//! 원본: `kakaotalk-pc-adblock-py`
 //! (`rust/crates/kakao-updater/src/transaction.rs`, 커밋 `87e697f`, MIT)
 //! 변경 없음 (로직 동일).
 
@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{backup_path_for, sha256_file, HelperError};
+use crate::{HelperError, backup_path_for, sha256_file};
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 

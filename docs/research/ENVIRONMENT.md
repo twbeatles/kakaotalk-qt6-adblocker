@@ -1,8 +1,11 @@
 # KakaoTalk Qt6 분석 환경 인벤토리 (ENVIRONMENT.md)
 
-> **문서 버전:** 1.0 / 2026-10-28 KST  
-> **조사 대상:** 로컬 Windows 11 호스트 상의 KakaoTalk Beta (Qt6 버전) 및 레거시 프로세스  
-> **조사 방식:** REA 정적 분석 + Win32 세션/데스크톱 런타임 실측  
+> **문서 버전:** 1.1 / 2026-10-29 KST
+> **조사 대상:** Windows 11 호스트 상의 KakaoTalk Beta (Qt6 버전) 및 레거시 프로세스
+> **조사 방식:** REA 정적 분석 + Win32 세션/데스크톱 런타임 실측
+> **개인정보 처리:** 사용자 계정명·로컬 절대 경로는 기록하지 않는다.
+> 아래 PID·HWND·좌표는 단일 세션의 예시이며 세션별로 달라진다.
+> 재현 핀(버전·해시·서명 지문)은 공개 바이너리 식별용으로 유지한다.
 
 ---
 
@@ -10,7 +13,7 @@
 
 - **OS 버전:** Windows 11 Pro 64-bit (Build 26100)
 - **아키텍처:** x86_64 (AMD64)
-- **대화형 세션 ID:** Session 1 (사용자: `soulb`)
+- **대화형 세션:** 대화형 Windows 세션 (예: `Session 1`)
 - **창 스테이션 / 데스크톱:** `WinSta0\default` (에이전트 실행 환경은 별도 샌드박스 데스크톱에 격리되어 있어, 실측 시 `WinSta0\default`로 스레드 데스크톱 전환 수행)
 - **화면 배율 / DPI:** 100% / 96 DPI (기본 좌표계 기준)
 
@@ -19,7 +22,7 @@
 ## 2. 카카오톡 설치 및 실행 바이너리 인벤토리
 
 ### 2.1 Qt6 베타 실행 파일 (`KakaoTalkUI.exe`)
-- **전체 경로:** `C:\Users\soulb\AppData\Local\Programs\Kakao\KakaoTalk\bin\KakaoTalkUI.exe`
+- **전체 경로:** `%LOCALAPPDATA%\Programs\Kakao\KakaoTalk\bin\KakaoTalkUI.exe`
 - **파일 크기:** 50,736,232 바이트 (~48.4 MB)
 - **파일 버전 (FileVersion):** `26.9.2.447`
 - **제품 버전 (ProductVersion):** `26.9.2.447`
@@ -33,8 +36,7 @@
   - **지문 (Thumbprint):** `78957C119943F858427D3819A212A73CCA068923`
 
 ### 2.2 설치 인스톨러 (`KakaoTalk_Setup.exe`)
-- **위치:** `D:\twbeatles-repos\kakaotalk-qt-adblocker\KakaoTalk_Setup.exe`
-- **파일 크기:** 99,055,088 바이트 (~94.5 MB)
+- **보관:** 별도 보관 (저장소·릴리스 미포함, git 추적 제외)
 - **파일 버전:** `26.9.2.447`
 - **SHA-256 해시:** `71631EB3F7C0BD4AECCE81AE88FE6AD68A80550523C4DE8AF57594C4F79B5747`
 - **PE 포맷:** PE32 (x86 32-bit 부트스트랩 인스톨러)
@@ -44,11 +46,11 @@
 
 ## 3. 실행 중인 프로세스 트리 및 로드 모듈
 
-### 3.1 프로세스 관계
+### 3.1 프로세스 관계 (예시, 세션별 변동)
 ```text
-explorer.exe (PID 14032)
- └─ KakaoTalkUI.exe (PID 5708) — [Qt6 메인 프로세스]
-     └─ msedgewebview2.exe (PID 16704) — [WebView2 렌더러 / AdFit 광고 호스팅]
+explorer.exe (PID <예시>)
+ └─ KakaoTalkUI.exe (PID <예시>) — [Qt6 메인 프로세스]
+     └─ msedgewebview2.exe (PID <예시>) — [WebView2 렌더러 / AdFit 광고 호스팅]
 ```
 
 ### 3.2 주요 로드 모듈 (총 266개 모듈 중 카카오/Qt/웹뷰 관련 핵심 70개)
@@ -72,7 +74,7 @@ explorer.exe (PID 14032)
 런타임 시 차단 도구가 타깃을 안전하게 식별하기 위한 튜플:
 ```rust
 TargetIdentity {
-    canonical_exe: "C:\\Users\\...\\AppData\\Local\\Programs\\Kakao\\KakaoTalk\\bin\\KakaoTalkUI.exe",
+    canonical_exe: "%LOCALAPPDATA%\\Programs\\Kakao\\KakaoTalk\\bin\\KakaoTalkUI.exe",
     sha256: [0x3D, 0x9D, 0xC1, 0xF7, ..., 0xC9],
     product_version: "26.9.2.447",
     signer_thumbprint: "78957C119943F858427D3819A212A73CCA068923",

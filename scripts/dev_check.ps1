@@ -15,4 +15,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 Write-Host "==> cargo test --workspace"
 cargo test --workspace
 
+Write-Host "==> cargo test -p qt6-app --example sign_update"
+cargo test -p qt6-app --example sign_update
+
 Write-Host "dev_check: ALL GREEN"

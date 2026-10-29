@@ -185,10 +185,8 @@ pub fn run_reflow_step(session: &mut WatchSession, menu_round: bool) {
             }
         }
     }
-    if menu_round {
-        if let Some((t, _)) = &session.tray {
-            t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
-        }
+    if menu_round && let Some((t, _)) = &session.tray {
+        t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
     }
 }
 
@@ -256,8 +254,7 @@ pub fn run_shadow_step(session: &mut WatchSession) {
         let dropped = dropped_delta(session);
         println!(
             "watch round {}: confirmed_ads={confirmed} mutations=0 main_missing={main_missing} dropped_since_last={dropped} max_round_ms={}",
-            session.rounds,
-            session.max_round_ms,
+            session.rounds, session.max_round_ms,
         );
     }
     session.last_status = session.layout_error.clone().unwrap_or_else(|| {

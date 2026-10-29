@@ -29,12 +29,13 @@ fn sha256_file_cached(exe_path: &str) -> Option<String> {
     let meta = std::fs::metadata(exe_path).ok()?;
     let len = meta.len();
     let modified = meta.modified().ok()?;
-    if let Ok(guard) = HASH_CACHE.lock() {
-        if let Some((path, cached_len, cached_modified, sha)) = guard.as_ref() {
-            if path == exe_path && *cached_len == len && *cached_modified == modified {
-                return Some(sha.clone());
-            }
-        }
+    if let Ok(guard) = HASH_CACHE.lock()
+        && let Some((path, cached_len, cached_modified, sha)) = guard.as_ref()
+        && path == exe_path
+        && *cached_len == len
+        && *cached_modified == modified
+    {
+        return Some(sha.clone());
     }
     let sha = qt6_engine::verifier::sha256_file_hex(exe_path).ok()?;
     if let Ok(mut guard) = HASH_CACHE.lock() {

@@ -210,7 +210,7 @@ start "" "%~dp0kakaotalk-qt6-adblocker.exe" --tray
 
 일반 사용자는 빌드할 필요 없이 Releases의 실행 파일을 받으시면 됩니다. 직접 소스코드를 빌드하고자 하는 개발자를 위한 안내입니다:
 
-- **요구 사항:** Windows 10/11 (64-bit), Rust 1.88+ (2021 Edition)
+- **요구 사항:** Windows 10/11 (64-bit), Rust stable 최신 (2024 Edition, `rust-toolchain.toml`로 고정. rustup이 자동 적용)
 
 ```powershell
 # 1. 네이티브 내부 실행기 빌드 (MSVC 필요, Python 불필요)
@@ -229,6 +229,8 @@ cargo test --workspace
 # 4. 개발 검증 스크립트 실행
 .\scripts\dev_check.ps1
 ```
+
+릴리스 갱신(다른 PC 포함)은 [docs/RELEASE.md](docs/RELEASE.md)를 참조하세요.
 
 상세 아키텍처 및 기술 분석 내용은 [docs/ARCHITECTURE_AND_HANDOFF_PLAN.md](docs/ARCHITECTURE_AND_HANDOFF_PLAN.md) 및 [docs/FEASIBILITY.md](docs/FEASIBILITY.md)를 참고하세요.
 

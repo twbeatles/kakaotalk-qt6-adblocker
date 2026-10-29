@@ -1,7 +1,7 @@
 # 기존 로컬 저장소 감사 및 계보 기록 (PROVENANCE.md)
 
 > **문서 버전:** 1.0 / 2026-10-28 KST  
-> **참조 저장소:** `D:\twbeatles-repos\kakaotalk-pc-adblock-py` (공개 원격: `https://github.com/twbeatles/kakaotalk-layout-adblocker`)  
+> **참조 저장소:** 로컬 `kakaotalk-pc-adblock-py` 체크아웃 (공개 원격: `https://github.com/twbeatles/kakaotalk-layout-adblocker`)  
 > **검토 기준 커밋:** `87e697f1882118faac5cab3ad166be0e129a0b69` (Rust Workspace v11.1.14)  
 > **원칙:** 기존 로컬 저장소는 **읽기 전용으로만 참조**하며, 새 프로젝트는 **완전한 독립 Git 저장소 및 독립 크레이트 구조**로 구축합니다.
 
@@ -31,7 +31,7 @@
 
 ## 3. 2026-10-28 추가 이식 기록 (자동업데이트·뼈대)
 
-> **원본 저장소:** `D:\twbeatles-repos\kakaotalk-pc-adblock-py`
+> **원본 저장소:** 로컬 `kakaotalk-pc-adblock-py` 체크아웃
 > (원격: `https://github.com/twbeatles/kakaotalk-pc-adblock-py`)
 > **검토 기준 커밋:** `87e697f1882118faac5cab3ad166be0e129a0b69`
 > (`ci: add scheduled dependency audits and local security checks`,
@@ -140,3 +140,17 @@
 - 릴리스 절차는 §3.4와 동일: 버전 상향 → 릴리스 빌드 → 페이로드 작성 →
   비밀키 서명 → 3종 에셋 게시. 커밋된 `update.json` 무결성은 단위 테스트
   (`committed_update_json_verifies_against_embedded_key`)로 고정.
+### 3.7 v0.1.4 릴리스 — 감사 후속·이식성 정비 (2026-10-29)
+
+- Rust 에디션 `2024` 전환 + `rust-toolchain.toml` 고정. `cargo update`는 이미
+  최신 호환이라 lock 변경은 `getrandom` 직접 의존 1건뿐. 새 Clippy 린트
+  (let-chain·`unsafe` env)를 코드에 반영하고 회귀 테스트를 추가했다.
+- 타 PC 릴리스 갱신: `docs/RELEASE.md` 절차서, `scripts/new_release.ps1`
+  (드라이런 기본·`-Publish` 게시), `crates/qt6-app/examples/sign_update.rs`
+  (키 발급·공개키 확인·EXE 서명), `rust-toolchain.toml`을 추가했다.
+- 문서 위생: 계정명·로컬 절대 경로·세션 한정 값을 추적 파일에서 제거하고,
+  CI privacy 게이트에 로컬 경로 패턴 검사를 추가했다.
+- 서명키는 교체하지 않았다. 기존 설치본의 `--check-update`·`--update`는
+  그대로 동작한다.
+- 릴리스 절차는 `docs/RELEASE.md`를 따른다: 버전 상향 → 릴리스 빌드 →
+  `update.json` 서명·검증 → `git tag v0.1.4` → 4종 에셋 게시.

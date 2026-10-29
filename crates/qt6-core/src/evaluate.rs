@@ -1,7 +1,7 @@
 //! 순수 판정 로직. I04/I05/I06/I07 안전 불변조건을 코드로 강제한다.
 
 use crate::model::{Decision, ProposedAction, WindowNode};
-use crate::signals::{compute_signals, BANNER_BOTTOM_TOLERANCE};
+use crate::signals::{BANNER_BOTTOM_TOLERANCE, compute_signals};
 
 /// 단일 창 판정.
 ///

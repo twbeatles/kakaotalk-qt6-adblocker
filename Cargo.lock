@@ -417,6 +417,7 @@ dependencies = [
  "clap",
  "crossbeam-channel",
  "ed25519-dalek",
+ "getrandom",
  "hex",
  "qt6-core",
  "qt6-engine",

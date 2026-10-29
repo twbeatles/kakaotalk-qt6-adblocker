@@ -1,6 +1,6 @@
 //! 단일 인스턴스·설정 뮤텍스 (참조 저장소 `kakao-win32/src/single_instance.rs` 이식).
 //!
-//! 원본: `D:\twbeatles-repos\kakaotalk-pc-adblock-py`
+//! 원본: `kakaotalk-pc-adblock-py`
 //! (`rust/crates/kakao-win32/src/single_instance.rs`, 커밋 `87e697f`, MIT)
 //! 변경점: 뮤텍스명을 독립 이름(`KakaoTalkQt6AdBlockerSingleInstance`,
 //! `KakaoTalkQt6AdBlocker_Config`)으로 교체 — 원본 제품명·경로 재사용 금지
@@ -8,9 +8,9 @@
 
 #![cfg(windows)]
 
-use windows::core::w;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, WIN32_ERROR};
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::core::w;
 
 const MUTEX_NAME: windows::core::PCWSTR = w!("Local\\KakaoTalkQt6AdBlockerSingleInstance");
 const CONFIG_MUTEX_NAME: windows::core::PCWSTR = w!("Local\\KakaoTalkQt6AdBlocker_Config");

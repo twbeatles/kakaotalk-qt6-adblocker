@@ -1,5 +1,9 @@
 # 릴리스 패키징 안내
 
+> 다른 PC에서 릴리스를 갱신하려면 [docs/RELEASE.md](../docs/RELEASE.md) 순서대로
+> 진행한다. 비밀키는 `%USERPROFILE%\.qt6adb\update_signing.key`에만 두고
+> 커밋하지 않는다. 진입점: `scripts/new_release.ps1 -Version x.y.z` (기본 드라이런).
+
 릴리스 ZIP 한 개에 아래 산출물을 함께 넣는다. 헬퍼 프로토콜이 맞지 않으면
 `--update`가 거부되므로 두 바이너리는 항상 같은 릴리스에서 빌드한다.
 

@@ -13,6 +13,13 @@ include!(concat!(env!("OUT_DIR"), "/reflow_payload.rs"));
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// 내장 실행기 부재 시 사용자에게 보여줄 복구 안내.
+/// 스크립트명은 실제 파일(`scripts/build_native_reflow.ps1`)과 일치해야 한다.
+pub(crate) fn missing_helper_message() -> String {
+    "내장 레이아웃 실행기가 없습니다. scripts/build_native_reflow.ps1 후 다시 빌드하세요"
+        .to_string()
+}
+
 pub fn bundled_helper_available() -> bool {
     !HELPER_BYTES.is_empty()
 }
@@ -82,21 +89,18 @@ pub struct ReflowRuntime {
 
 impl ReflowRuntime {
     pub fn ensure_running(&mut self, pid: u32, start: u64, appdata: &Path) -> Result<(), String> {
-        if self.target == Some((pid, start)) {
-            if let Some(child) = &mut self.child {
-                return match child.try_wait().map_err(|e| e.to_string())? {
-                    None if self.state_is("APPLIED_EXPERIMENT") => Ok(()),
-                    None => Err("레이아웃 실행기 상태 변경: 재식별 필요".to_string()),
-                    Some(code) => Err(format!("레이아웃 실행기가 종료됨: {code}")),
-                };
-            }
+        if self.target == Some((pid, start))
+            && let Some(child) = &mut self.child
+        {
+            return match child.try_wait().map_err(|e| e.to_string())? {
+                None if self.state_is("APPLIED_EXPERIMENT") => Ok(()),
+                None => Err("레이아웃 실행기 상태 변경: 재식별 필요".to_string()),
+                Some(code) => Err(format!("레이아웃 실행기가 종료됨: {code}")),
+            };
         }
         self.stop()?;
         if HELPER_BYTES.is_empty() {
-            return Err(
-                "내장 레이아웃 실행기가 없습니다. build_reflow_helper.ps1 후 다시 빌드하세요"
-                    .to_string(),
-            );
+            return Err(missing_helper_message());
         }
         self.control_dir = appdata.join("reflow-runtime");
         fs::create_dir_all(&self.control_dir).map_err(|e| e.to_string())?;
@@ -272,6 +276,14 @@ mod tests {
         .unwrap();
         assert_eq!(detect_unclean_shutdown(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_helper_message_names_real_build_script() {
+        assert!(
+            missing_helper_message().contains("build_native_reflow.ps1"),
+            "안내 메시지는 실제 스크립트명을 가리켜야 한다"
+        );
     }
 
     #[test]

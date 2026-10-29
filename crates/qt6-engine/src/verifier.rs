@@ -82,15 +82,14 @@ impl TargetVerifier {
                 "embedded signature invalid or untrusted".to_string(),
             ));
         }
-        if let Some(ver) = product_version {
-            if !ver
+        if let Some(ver) = product_version
+            && !ver
                 .trim()
                 .eq_ignore_ascii_case(self.profile.binary.product_version.trim())
-            {
-                return Err(VerifyError::Unverified(format!(
-                    "product version drift: {ver}"
-                )));
-            }
+        {
+            return Err(VerifyError::Unverified(format!(
+                "product version drift: {ver}"
+            )));
         }
         if info.process_start == 0 {
             return Err(VerifyError::Observation(

@@ -8,7 +8,7 @@ pub fn ensure_console() -> bool {
     unsafe {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::System::Console::{
-            AttachConsole, GetConsoleWindow, ATTACH_PARENT_PROCESS,
+            ATTACH_PARENT_PROCESS, AttachConsole, GetConsoleWindow,
         };
         if GetConsoleWindow() == HWND::default() {
             let _ = AttachConsole(ATTACH_PARENT_PROCESS);

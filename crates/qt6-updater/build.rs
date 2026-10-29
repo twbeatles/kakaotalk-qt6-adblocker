@@ -1,6 +1,6 @@
 //! Windows 리소스: asInvoker 매니페스트 + 버전 정보 (참조 저장소 이식).
 //!
-//! 원본: `D:\twbeatles-repos\kakaotalk-pc-adblock-py`
+//! 원본: `kakaotalk-pc-adblock-py`
 //! (`rust/crates/kakao-updater/build.rs`, 커밋 `87e697f`, MIT)
 //! 변경점: 제품명·파일명 독립명. 아이콘은 있을 때만 포함(없어도 빌드).
 

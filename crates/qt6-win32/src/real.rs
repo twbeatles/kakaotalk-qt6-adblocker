@@ -4,13 +4,13 @@
 //! `hosts`/DNS·주입·원격 메모리 쓰기는 일체 수행하지 않는다.
 
 use qt6_core::{Rect, WindowNode};
-use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
-    SW_HIDE, SW_SHOWNA,
+    EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindowLongW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SW_HIDE, SW_SHOWNA,
+    ShowWindow,
 };
+use windows::core::BOOL;
 
 use super::api::{Win32Backend, Win32Error};
 
@@ -41,7 +41,7 @@ extern "system" fn enum_tops_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
 }
 
 fn owner_of(hwnd: HWND) -> i64 {
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_OWNER};
+    use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetWindow};
     unsafe {
         match GetWindow(hwnd, GW_OWNER) {
             Ok(o) => hwnd_to_i64(o),
@@ -99,7 +99,7 @@ fn detail_of(hwnd: HWND) -> Option<WindowNode> {
 /// `E_HANDLE`/`SUCCESS`)를 돌려주는 실측 동작을 피하고, 빈 목록을 정상
 /// 결과(`Some(vec![])`)로 구분하기 위해서다.
 fn child_list(hwnd: HWND) -> Option<Vec<i64>> {
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_CHILD, GW_HWNDNEXT};
+    use windows::Win32::UI::WindowsAndMessaging::{GW_CHILD, GW_HWNDNEXT, GetWindow};
     unsafe {
         if !IsWindow(Some(hwnd)).as_bool() {
             return None;
@@ -231,11 +231,7 @@ impl Win32Backend for RealWin32 {
         unsafe {
             let mut pid = 0u32;
             GetWindowThreadProcessId(i64_to_hwnd(hwnd), Some(&mut pid));
-            if pid == 0 {
-                None
-            } else {
-                Some(pid)
-            }
+            if pid == 0 { None } else { Some(pid) }
         }
     }
 }

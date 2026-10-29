@@ -12,8 +12,8 @@ use serde_json::Value;
 use super::canonical::canonical_payload_python;
 use super::error::UpdateError;
 use super::model::{
-    UpdateManifest, ARTIFACT_FILE_NAME, MAX_ARTIFACT_BYTES, MAX_MANIFEST_BYTES,
-    RELEASE_DOWNLOAD_PREFIX,
+    ARTIFACT_FILE_NAME, MAX_ARTIFACT_BYTES, MAX_MANIFEST_BYTES, RELEASE_DOWNLOAD_PREFIX,
+    UpdateManifest,
 };
 use super::version::is_newer;
 use crate::config::UPDATE_PUBLIC_KEY_B64;

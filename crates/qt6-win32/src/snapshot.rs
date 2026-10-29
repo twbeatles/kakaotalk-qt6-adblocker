@@ -2,7 +2,7 @@
 //!
 //! 전역 데스크톱 전체 수집 금지 — 검증된 KakaoTalk PID의 창만 수집한다 (I03, I11).
 
-use qt6_core::{find_main_window, WindowNode};
+use qt6_core::{WindowNode, find_main_window};
 
 use super::api::Win32Backend;
 

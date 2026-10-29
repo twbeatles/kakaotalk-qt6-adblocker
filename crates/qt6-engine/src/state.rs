@@ -9,11 +9,11 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use qt6_core::{evaluate_window, find_main_window, Decision, WindowNode};
-use qt6_win32::{collect_snapshot, Win32Backend};
+use qt6_core::{Decision, WindowNode, evaluate_window, find_main_window};
+use qt6_win32::{Win32Backend, collect_snapshot};
 use serde::{Deserialize, Serialize};
 
-use super::gate::{decide, GateContext, GateVerdict};
+use super::gate::{GateContext, GateVerdict, decide};
 use super::journal::{JournalEntry, RestoreJournal, RestoreRecord};
 
 /// 디바운스 간격 (문서 §ARCH 200ms).

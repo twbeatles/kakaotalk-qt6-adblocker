@@ -5,10 +5,10 @@ pub mod journal;
 pub mod state;
 pub mod verifier;
 
-pub use gate::{decide, GateContext, GateVerdict};
+pub use gate::{GateContext, GateVerdict, decide};
 pub use journal::{
-    JournalEntry, RestoreJournal, RestoreRecord, RestoreStatus, MAX_RESPAWN_HITS,
-    RESPAWN_TRIP_COUNT, RESPAWN_WINDOW_MS,
+    JournalEntry, MAX_RESPAWN_HITS, RESPAWN_TRIP_COUNT, RESPAWN_WINDOW_MS, RestoreJournal,
+    RestoreRecord, RestoreStatus,
 };
-pub use state::{ActionRecord, ApplyOutcome, Engine, ShadowRow, DEBOUNCE_MS, MAX_ACTION_LOG};
-pub use verifier::{sha256_file_hex, ProcessInfo, TargetVerifier, VerifiedTarget, VerifyError};
+pub use state::{ActionRecord, ApplyOutcome, DEBOUNCE_MS, Engine, MAX_ACTION_LOG, ShadowRow};
+pub use verifier::{ProcessInfo, TargetVerifier, VerifiedTarget, VerifyError, sha256_file_hex};

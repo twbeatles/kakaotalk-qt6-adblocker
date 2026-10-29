@@ -16,10 +16,10 @@ fn timestamp() -> String {
 
 /// 한 줄 기록. 실패는 무시한다 (관찰 도구가 로그 때문에 죽지 않는다).
 pub fn log_event(log_path: &Path, event: &str) {
-    if let Some(parent) = log_path.parent() {
-        if std::fs::create_dir_all(parent).is_err() {
-            return;
-        }
+    if let Some(parent) = log_path.parent()
+        && std::fs::create_dir_all(parent).is_err()
+    {
+        return;
     }
     rotate_if_needed(log_path);
     use std::io::Write as _;
@@ -38,15 +38,15 @@ fn rotate_if_needed(log_path: &Path) {
         return;
     }
     // 오래된 세대부터: log.2 삭제 → log.1→log.2 → log→log.1.
-    for gen in (1..LOG_GENERATIONS).rev() {
-        let older = log_path.with_extension(format!("log.{gen}"));
-        if gen == LOG_GENERATIONS - 1 {
+    for generation in (1..LOG_GENERATIONS).rev() {
+        let older = log_path.with_extension(format!("log.{generation}"));
+        if generation == LOG_GENERATIONS - 1 {
             let _ = std::fs::remove_file(&older);
         }
-        let newer_src = if gen == 1 {
+        let newer_src = if generation == 1 {
             log_path.to_path_buf()
         } else {
-            log_path.with_extension(format!("log.{}", gen - 1))
+            log_path.with_extension(format!("log.{}", generation - 1))
         };
         let _ = std::fs::rename(&newer_src, &older);
     }

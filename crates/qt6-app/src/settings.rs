@@ -127,10 +127,11 @@ mod tests {
             .filter(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(".bak")))
             .collect();
         assert_eq!(baks.len(), 3);
-        assert!(baks.iter().any(|e| e
-            .file_name()
-            .to_str()
-            .is_some_and(|n| !n.contains("100000000"))));
+        assert!(baks.iter().any(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| !n.contains("100000000"))
+        }));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

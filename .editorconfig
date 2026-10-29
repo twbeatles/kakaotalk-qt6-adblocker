@@ -1,0 +1,12 @@
+root = true
+
+[*]
+charset = utf-8
+trim_trailing_whitespace = true
+insert_final_newline = true
+
+[*.ps1]
+charset = utf-8-bom
+
+[*.rs]
+# rustfmt가 개행을 관리한다. 에디터가 CRLF/LF를 임의로 바꾸지 말 것.

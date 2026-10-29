@@ -14,7 +14,7 @@
 | **REA-002** | 정적 | `KakaoTalkUI.exe` | `inspect_pe_resources` | `ev_318d060ae44b4c0ff6a488ae9ba4be2a5b2ba85f15cd8f29a01a5fd264cc924b` | PE Machine 34404 (0x8664), 리소스 디렉터리 14개, 아이콘 그룹 9종, 매니페스트 추출 | AMD64 네이티브 바이너리이며 정상적인 카카오 서명 리소스 탑재 | 리소스 내에 직접적인 광고 배너 비트맵은 없음 (웹 기반 로드 시사) | `CONFIRMED` |
 | **REA-003** | 정적 | `KakaoTalkUI.exe` | `binary_overview` | - | Ghidra 프로바이더 설정 필요 (`GHIDRA_INSTALL_DIR`) | Windows 호스트 상에서 Ghidra Headless 미설치 상태 정직하게 보고 | 추측으로 성공 표시하지 않고 Win32/PE 레벨 분석으로 전환 (Playbook P0 중단 규칙 준수) | `PROVIDER_UNAVAILABLE` |
 | **REA-004** | 정적/동적 | `KakaoTalkUI.exe` | PE 의존성 및 모듈 실측 | `ev_mod_5708_runtime` | `Qt6Core.dll`, `Qt6Gui.dll`, `Qt6Widgets.dll`, `Qt6Qml.dll`, `EmbeddedBrowserWebView.dll` 로드 | Qt 6.10.3 프레임워크 기반 UI와 Microsoft WebView2를 결합한 하이브리드 아키텍처 | 단순 QML 독립 렌더링이 아니라 웹뷰 컨테이너 병용 | `CONFIRMED` |
-| **REA-005** | 동적 | PID 5708 / 자식 프로세스 | 프로세스 트리 감사 | `ev_tree_5708_16704` | PID 5708 하위에 `msedgewebview2.exe` (PID 16704) 실행 중 | 광고 컨텐츠를 Edge WebView2 엔진 격리 프로세스에서 렌더링 | 메인 UI 스레드와 광고 렌더링 스레드가 분리되어 있음 | `CONFIRMED` |
+| **REA-005** | 동적 | PID <예시> / 자식 프로세스 | 프로세스 트리 감사 | `ev_tree_5708_16704` | PID <예시> 하위에 `msedgewebview2.exe` (PID <예시>) 실행 중 | 광고 컨텐츠를 Edge WebView2 엔진 격리 프로세스에서 렌더링 | 메인 UI 스레드와 광고 렌더링 스레드가 분리되어 있음 | `CONFIRMED` |
 
 ---
 

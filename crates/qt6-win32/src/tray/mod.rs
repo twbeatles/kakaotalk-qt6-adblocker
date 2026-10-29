@@ -19,19 +19,19 @@ pub mod status;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crossbeam_channel::{bounded, Receiver, Sender};
-use windows::core::{w, PCWSTR};
+use crossbeam_channel::{Receiver, Sender, bounded};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    ExtractIconW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, NOTIFYICONDATAW_0,
+    ExtractIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW, NOTIFYICONDATAW_0, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
 
 pub use command::TrayCommand;
 pub use shell::shell_open;
-pub use status::{tray_menu_lines, tray_tooltip, TraySnapshot};
+pub use status::{TraySnapshot, tray_menu_lines, tray_tooltip};
 
 use command::{
     MENU_APPLY_ONCE, MENU_CHECK_UPDATE, MENU_OPEN_LOGS, MENU_OPEN_RELEASES, MENU_QUIT,
@@ -62,10 +62,10 @@ pub fn set_tray_snapshot(snapshot: TraySnapshot) {
 }
 
 fn send_cmd(cmd: TrayCommand) {
-    if let Ok(slot) = TRAY_TX.lock() {
-        if let Some(tx) = slot.as_ref() {
-            let _ = tx.try_send(cmd);
-        }
+    if let Ok(slot) = TRAY_TX.lock()
+        && let Some(tx) = slot.as_ref()
+    {
+        let _ = tx.try_send(cmd);
     }
 }
 

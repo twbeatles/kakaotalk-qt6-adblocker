@@ -23,21 +23,22 @@ pub use api::{Win32Backend, Win32Error};
 pub use desktop::ensure_default_desktop;
 pub use fake::FakeWin32;
 #[cfg(windows)]
-pub use hook::{dropped_count, run_message_pump, spawn_hook_thread, WinEvent, WinEventHook};
+pub use hook::{WinEvent, WinEventHook, dropped_count, run_message_pump, spawn_hook_thread};
 #[cfg(windows)]
 pub use process::{
-    find_conflicting_mutators, image_path_of_pid, is_process_alive, kakaotalk_ui_pids, process_ids,
-    process_start_time, try_process_ids, PidWatch, KAKAO_QT6_EXE, KNOWN_COMPETING_MUTATORS,
+    KAKAO_QT6_EXE, KNOWN_COMPETING_MUTATORS, PidWatch, find_conflicting_mutators,
+    image_path_of_pid, is_process_alive, kakaotalk_ui_pids, process_ids, process_start_time,
+    try_process_ids,
 };
 #[cfg(windows)]
-pub use real::{find_pids_by_name, RealWin32};
+pub use real::{RealWin32, find_pids_by_name};
 #[cfg(windows)]
 pub use signature::embedded_signature_is_valid;
 #[cfg(windows)]
 pub use single_instance::{AlreadyRunning, ConfigMutex, InstanceMutex};
 pub use snapshot::{
-    collect_snapshot, SnapshotBuilder, SnapshotStats, ADFIT_TOKEN, MAX_CHILD_DEPTH,
-    MAX_CHILD_LINKS, MAX_TOP_WINDOWS,
+    ADFIT_TOKEN, MAX_CHILD_DEPTH, MAX_CHILD_LINKS, MAX_TOP_WINDOWS, SnapshotBuilder, SnapshotStats,
+    collect_snapshot,
 };
 #[cfg(windows)]
 pub use startup::{
@@ -46,6 +47,6 @@ pub use startup::{
 };
 #[cfg(windows)]
 pub use tray::{
-    set_tray_snapshot, shell_open, tray_menu_lines, tray_tooltip, TrayCommand, TrayHandle,
-    TraySnapshot,
+    TrayCommand, TrayHandle, TraySnapshot, set_tray_snapshot, shell_open, tray_menu_lines,
+    tray_tooltip,
 };

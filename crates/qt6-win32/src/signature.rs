@@ -13,9 +13,9 @@
 /// 환경에서도 동작해야 하며, 해지 상태 검사는 OS·백신에 위임한다.
 /// 서명 없음·변조·신뢰 불가 체인은 모두 `false`다.
 pub fn embedded_signature_is_valid(exe_path: &str) -> bool {
-    use windows::core::PCWSTR;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Security::WinTrust::*;
+    use windows::core::PCWSTR;
 
     let wide: Vec<u16> = exe_path.encode_utf16().chain(std::iter::once(0)).collect();
     let mut file = WINTRUST_FILE_INFO {

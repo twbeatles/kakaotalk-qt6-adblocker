@@ -1,6 +1,6 @@
 //! 헬퍼 실행 파일 (참조 저장소 `kakao-updater/src/main.rs` 이식).
 //!
-//! 원본: `D:\twbeatles-repos\kakaotalk-pc-adblock-py`
+//! 원본: `kakaotalk-pc-adblock-py`
 //! (커밋 `87e697f`, MIT)
 //! 변경점: 바이너리명 `kakaotalk-qt6-adblocker.exe`, 프로토콜 토큰·환경변수 독립명.
 
@@ -8,8 +8,8 @@
 
 use clap::Parser;
 use qt6_updater::{
-    discard_replacement, relaunch_previous, should_relaunch_previous, update_executable_with,
-    UpdateOptions,
+    UpdateOptions, discard_replacement, relaunch_previous, should_relaunch_previous,
+    update_executable_with,
 };
 use std::path::PathBuf;
 use std::time::Duration;
@@ -54,8 +54,8 @@ struct Cli {
 fn show_error_dialog(message: &str) {
     #[cfg(windows)]
     {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
         use windows::core::HSTRING;
-        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
         let text = HSTRING::from(message);
         let title = HSTRING::from("업데이트 실패");
         unsafe {

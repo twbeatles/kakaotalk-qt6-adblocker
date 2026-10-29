@@ -19,7 +19,7 @@ mod runtime;
 
 use clap::Parser;
 
-use cli::{normalize_default_mode, should_enter_tray, Cli};
+use cli::{Cli, normalize_default_mode, should_enter_tray};
 use runtime::{ensure_console, exit_code_for, guard_single_instance, load_profile};
 
 fn main() {

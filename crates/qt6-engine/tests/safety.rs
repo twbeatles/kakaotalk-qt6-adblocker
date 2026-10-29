@@ -2,7 +2,7 @@
 
 use qt6_core::{BottomBannerRule, LayoutProfile, Rect, WindowNode};
 use qt6_engine::{
-    decide, Engine, GateContext, GateVerdict, ProcessInfo, RestoreStatus, TargetVerifier,
+    Engine, GateContext, GateVerdict, ProcessInfo, RestoreStatus, TargetVerifier, decide,
 };
 use qt6_win32::{FakeWin32, Win32Backend};
 
@@ -192,10 +192,11 @@ fn invisible_banner_is_skipped_not_rehidden() {
     let out = engine.apply(&mut fake, 5708, 12345, true);
     assert!(out.hidden.is_empty());
     assert_eq!(out.mutations, 0);
-    assert!(out
-        .denied
-        .iter()
-        .any(|(h, r)| *h == 199652 && r == "AlreadyHidden"));
+    assert!(
+        out.denied
+            .iter()
+            .any(|(h, r)| *h == 199652 && r == "AlreadyHidden")
+    );
     assert_eq!(fake.hide_calls, 1, "no additional hide call");
     assert!(engine.journal.is_empty());
 }
@@ -302,9 +303,10 @@ fn verifier_accepts_profile_binary_rejects_drift() {
     let ok = v.verify(&info, sha, true, Some("26.9.2.447"));
     assert!(ok.is_ok());
     // 해시 불일치 → Unverified.
-    assert!(v
-        .verify(&info, &"0".repeat(64), true, Some("26.9.2.447"))
-        .is_err());
+    assert!(
+        v.verify(&info, &"0".repeat(64), true, Some("26.9.2.447"))
+            .is_err()
+    );
     // 서명 무효 → Unverified (자기비교 지문 대조 대신 실제 유효성 입력).
     assert!(v.verify(&info, sha, false, Some("26.9.2.447")).is_err());
     // 버전 드리프트 → Unverified.
@@ -324,7 +326,7 @@ fn retire_stale_generations_bounds_journal_across_restarts() {
     let mut j = RestoreJournal::new();
     j.record_hide(199652, 5708, 111, "Qt6103QWindowIcon", true, 1); // 구세대
     j.record_hide(134160, 5708, 222, "Qt6103QWindowIcon", true, 2); // 현세대
-                                                                    // 현 세대가 아닌 항목만 NotOwned로 종료된다 (restore_all 판정과 동일).
+    // 현 세대가 아닌 항목만 NotOwned로 종료된다 (restore_all 판정과 동일).
     let retired = j.retire_stale_generations(5708, 222);
     assert_eq!(retired.len(), 1);
     assert_eq!(retired[0].hwnd, 199652);
@@ -366,10 +368,11 @@ fn corrupt_journal_backups_are_capped() {
         .collect();
     assert_eq!(baks.len(), 3);
     // 방금 만든 백업(현재 epoch, 가장 큼)이 보존된다.
-    assert!(baks.iter().any(|e| e
-        .file_name()
-        .to_str()
-        .is_some_and(|n| !n.contains("100000000"))));
+    assert!(baks.iter().any(|e| {
+        e.file_name()
+            .to_str()
+            .is_some_and(|n| !n.contains("100000000"))
+    }));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

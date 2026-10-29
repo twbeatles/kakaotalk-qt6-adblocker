@@ -4,9 +4,9 @@ use std::time::{Duration, Instant};
 
 /// 파일·URL을 셸 기본 동작으로 연다.
 pub fn shell_open(target: &str) -> bool {
-    use windows::core::{w, PCWSTR};
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{PCWSTR, w};
     let wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
     let result = unsafe {
         ShellExecuteW(
@@ -65,8 +65,8 @@ pub fn wait_for_shell_ready(timeout: Duration, poll: Duration) -> bool {
 }
 
 pub fn shell_tray_present() -> bool {
-    use windows::core::w;
     use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    use windows::core::w;
     unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }
         .ok()
         .is_some_and(|hwnd| !hwnd.0.is_null())

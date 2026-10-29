@@ -1,8 +1,8 @@
 //! 순수 판정 단위 테스트 (합성 픽스처, 오라클과 별도).
 
 use qt6_core::{
-    class_is_qt_window, evaluate_snapshot, evaluate_uia_only_element, evaluate_window,
-    find_main_window, model::Decision, Rect, WindowNode,
+    Rect, WindowNode, class_is_qt_window, evaluate_snapshot, evaluate_uia_only_element,
+    evaluate_window, find_main_window, model::Decision,
 };
 
 fn rect(l: i32, t: i32, r: i32, b: i32) -> Rect {

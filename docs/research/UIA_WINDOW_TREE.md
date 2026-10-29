@@ -1,7 +1,7 @@
 # KakaoTalk Qt6 런타임 UI 및 창 계층 구조 (UIA_WINDOW_TREE.md)
 
 > **문서 버전:** 1.0 / 2026-10-28 KST  
-> **관찰 대상:** `KakaoTalkUI.exe` (PID 5708) 실측 스냅샷  
+> **관찰 대상:** `KakaoTalkUI.exe` 실측 스냅샷 (PID·HWND·좌표는 단일 세션 예시, 세션별 변동)  
 > **관찰 환경:** 데스크톱 `WinSta0\default`, 100% DPI  
 
 ---

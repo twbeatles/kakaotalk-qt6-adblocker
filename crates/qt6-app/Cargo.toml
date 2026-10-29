@@ -31,6 +31,7 @@ ureq = { workspace = true }
 
 [dev-dependencies]
 ed25519-dalek = { workspace = true }
+getrandom = "0.2"
 
 [build-dependencies]
 winresource = "0.1"

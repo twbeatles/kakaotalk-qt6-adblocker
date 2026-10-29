@@ -11,7 +11,7 @@
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use crossbeam_channel::{bounded, Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, bounded};
 
 /// Win32 이벤트 알림 최소 단위.
 #[derive(Debug, Clone, Copy)]
@@ -39,18 +39,16 @@ unsafe extern "system" fn hook_proc(
     _event_thread: u32,
     _event_time: u32,
 ) {
-    if let Ok(slot) = HOOK_SLOT.lock() {
-        if let Some(tx) = slot.1.clone() {
-            if tx
-                .try_send(WinEvent {
-                    event_id: event,
-                    hwnd: hwnd.0 as isize as i64,
-                })
-                .is_err()
-            {
-                DROPPED.fetch_add(1, Ordering::Relaxed);
-            }
-        }
+    if let Ok(slot) = HOOK_SLOT.lock()
+        && let Some(tx) = slot.1.clone()
+        && tx
+            .try_send(WinEvent {
+                event_id: event,
+                hwnd: hwnd.0 as isize as i64,
+            })
+            .is_err()
+    {
+        DROPPED.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -100,10 +98,10 @@ impl WinEventHook {
             )
         };
         if handle.0.is_null() {
-            if let Ok(mut slot) = HOOK_SLOT.lock() {
-                if slot.0 == generation {
-                    slot.1 = None;
-                }
+            if let Ok(mut slot) = HOOK_SLOT.lock()
+                && slot.0 == generation
+            {
+                slot.1 = None;
             }
             return Err("SetWinEventHook failed (null handle)".to_string());
         }
@@ -121,10 +119,10 @@ impl Drop for WinEventHook {
         unsafe {
             let _ = UnhookWinEvent(self.handle);
         }
-        if let Ok(mut slot) = HOOK_SLOT.lock() {
-            if slot.0 == self.generation {
-                slot.1 = None;
-            }
+        if let Ok(mut slot) = HOOK_SLOT.lock()
+            && slot.0 == self.generation
+        {
+            slot.1 = None;
         }
     }
 }
@@ -144,9 +142,9 @@ fn pump_until<F>(stop: Receiver<()>, install_hook: F)
 where
     F: FnOnce() -> Result<(WinEventHook, Receiver<WinEvent>), String>,
 {
-    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
     use windows::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
     };
 
     struct ComGuard;

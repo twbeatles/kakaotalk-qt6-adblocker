@@ -1,6 +1,6 @@
 //! 셀프 업데이트 헬퍼 (참조 저장소 `kakao-updater/src/lib.rs` 이식).
 //!
-//! 원본: `D:\twbeatles-repos\kakaotalk-pc-adblock-py`
+//! 원본: `kakaotalk-pc-adblock-py`
 //! (`rust/crates/kakao-updater/src/lib.rs` + `transaction.rs`,
 //! 커밋 `87e697f`, MIT)
 //! 변경점:
@@ -16,7 +16,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 mod transaction;
-pub use transaction::{restore_previous_version, PreparedInstall};
+pub use transaction::{PreparedInstall, restore_previous_version};
 
 pub const HELPER_PROTOCOL: &str = "qt6-adblocker-updater-protocol-1";
 /// 헬퍼↔앱 준비 handshake 파일 경로를 전달하는 환경변수 (독립 이름).
@@ -71,7 +71,7 @@ pub fn wait_for_process_exit(pid: u32, timeout: Duration) -> Result<(), HelperEr
     {
         use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
         use windows::Win32::System::Threading::{
-            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+            OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
         };
 
         let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) };
@@ -350,7 +350,10 @@ fn signal_update_readiness_with_dwell(dwell: Duration) -> bool {
     if std::fs::write(&path, std::process::id().to_string()).is_err() {
         return false;
     }
-    std::env::remove_var(READY_FILE_ENV);
+    // Rust 2024: env mutation is unsafe (multi-threaded process-wide state).
+    unsafe {
+        std::env::remove_var(READY_FILE_ENV);
+    }
     std::thread::sleep(dwell);
     true
 }
@@ -415,14 +418,18 @@ mod tests {
     #[test]
     fn readiness_signal_contract() {
         // 환경변수가 없으면 즉시 false (평소 실행 무영향).
-        std::env::remove_var(READY_FILE_ENV);
+        unsafe {
+            std::env::remove_var(READY_FILE_ENV);
+        }
         assert!(!signal_update_readiness_with_dwell(Duration::ZERO));
         // 환경변수가 있으면 자기 pid 기록 + 변수 제거.
         let dir = std::env::temp_dir().join(format!("qt6adb-ready-ut-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("ready");
         let _ = std::fs::remove_file(&path);
-        std::env::set_var(READY_FILE_ENV, &path);
+        unsafe {
+            std::env::set_var(READY_FILE_ENV, &path);
+        }
         assert!(signal_update_readiness_with_dwell(Duration::ZERO));
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
@@ -430,9 +437,13 @@ mod tests {
         );
         assert!(std::env::var(READY_FILE_ENV).is_err());
         // 기록 실패(잘못된 경로)하면 false.
-        std::env::set_var(READY_FILE_ENV, "");
+        unsafe {
+            std::env::set_var(READY_FILE_ENV, "");
+        }
         assert!(!signal_update_readiness_with_dwell(Duration::ZERO));
-        std::env::remove_var(READY_FILE_ENV);
+        unsafe {
+            std::env::remove_var(READY_FILE_ENV);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

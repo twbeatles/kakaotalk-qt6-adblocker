@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use qt6_updater::{
-    backup_path_for, discard_replacement, recover_interrupted_swap, restore_previous_version,
-    sanitize_command_env, should_relaunch_previous, should_strip_env_var, update_executable_with,
-    UpdateOptions, HELPER_PROTOCOL, READY_FILE_ENV,
+    HELPER_PROTOCOL, READY_FILE_ENV, UpdateOptions, backup_path_for, discard_replacement,
+    recover_interrupted_swap, restore_previous_version, sanitize_command_env,
+    should_relaunch_previous, should_strip_env_var, update_executable_with,
 };
 
 fn tmp_case(name: &str) -> PathBuf {

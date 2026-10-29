@@ -2,7 +2,7 @@
 //!
 //! 정답은 사람이 사전에 라벨링한 값이며, 본 테스트는 구현 함수를 정답 생성에 쓰지 않는다.
 
-use qt6_core::{evaluate_window, is_safe_to_hide, proposed_action, Rect, WindowNode};
+use qt6_core::{Rect, WindowNode, evaluate_window, is_safe_to_hide, proposed_action};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]

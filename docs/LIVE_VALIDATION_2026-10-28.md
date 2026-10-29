@@ -14,7 +14,7 @@
 
 - 타깃 SHA-256: `3D9DC1F71D93920E872FBE4F4A0DB0028A9C8FF489C06F1F0EB837A83BB317C9`
 - OS Authenticode 검증: Valid. 기존 프로파일의 해시와 일치.
-- 메인 HWND: `134160`, 광고 HWND: `199652`, 관찰 당시 PID: `5708`.
+- 메인 HWND: `134160`, 광고 HWND: `199652`, 관찰 당시 PID: `5708` (단일 세션 예시, 세션별 변동. 판정 규칙에 하드코딩하지 않는다).
   이 값들은 해당 실행 세션의 관찰값이며 탐지 규칙에 하드코딩하지 않는다.
 - 광고 구조: `Qt6103QWindowIcon`, 메인 창 소유, `WS_EX_NOACTIVATE`,
   `AdFit NAS Advertisement` 자식, 높이 125px.

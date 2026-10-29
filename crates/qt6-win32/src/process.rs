@@ -1,6 +1,6 @@
 //! 프로세스 식별·생존 확인 (참조 저장소 `kakao-win32/src/process.rs` 이식).
 //!
-//! 원본: `D:\twbeatles-repos\kakaotalk-pc-adblock-py`
+//! 원본: `kakaotalk-pc-adblock-py`
 //! (`rust/crates/kakao-win32/src/process.rs`, 커밋 `87e697f`, MIT)
 //! 변경점: 대상 exe명을 `KakaoTalkUI.exe`로, 생성시각·이미지경로 조회 추가,
 //! `i64` PID 유지(참조 저장소와 동일).
@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,

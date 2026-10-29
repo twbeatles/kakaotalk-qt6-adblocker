@@ -1,6 +1,6 @@
 //! 앱 설정·경로 (참조 저장소 `kakao-app/src/config/paths.rs` 이식).
 //!
-//! 원본: `D:\twbeatles-repos\kakaotalk-pc-adblock-py`
+//! 원본: `kakaotalk-pc-adblock-py`
 //! (`rust/crates/kakao-app/src/config/paths.rs`, 커밋 `87e697f`, MIT)
 //! 변경점: 버전은 Cargo 패키지 버전, 디렉토리·파일명은 독립 이름,
 //! 업데이트 공개키는 미발급 상태(빈 문자열 → fail-closed).

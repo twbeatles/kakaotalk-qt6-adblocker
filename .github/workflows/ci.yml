@@ -34,16 +34,41 @@ jobs:
       - name: Clippy (deny warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: PowerShell syntax check (scripts)
+        shell: pwsh
+        run: |
+          $errs = @()
+          Get-ChildItem scripts -Filter *.ps1 -Recurse | ForEach-Object {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
+            $errs += $errors
+          }
+          if ($errs.Count -gt 0) {
+            $errs | ForEach-Object { Write-Error "$($_.Extent.File):$($_.Extent.StartLineNumber) $($_.Message)" }
+            exit 1
+          }
+          Write-Host "powershell syntax: clean"
+
       - name: Tests (incl. independent oracle contract)
         run: cargo test --workspace
 
-      - name: Privacy scan (no PII dumps, installers, or logs tracked)
+      - name: Release signer example tests
+        run: cargo test -p qt6-app --example sign_update
+
+      - name: Privacy scan (no PII dumps, installers, logs, or local paths tracked)
         shell: pwsh
         run: |
           $bad = @()
-          $bad += git ls-files | Where-Object { $_ -match '^(evidence/private/|.*\.log$|.*\.bak$|KakaoTalk_Setup\.exe$)' }
+          $bad += git ls-files | Where-Object { $_ -match '^(evidence/private/|.*\.log$|.*\.bak$|.*\.key$|.*\.zip$|KakaoTalk_Setup\.exe$)' }
           if ($bad.Count -gt 0) {
             Write-Error "privacy gate failed: tracked sensitive artifacts:`n$($bad -join "`n")"
+            exit 1
+          }
+          $pii = git ls-files -- '*.rs' '*.md' '*.ps1' '*.json' '*.toml' '*.yml' |
+            Select-String -Pattern 'soulb|C:\\Users\\|D:\\twbeatles-repos' |
+            Select-Object -ExpandProperty Path -Unique
+          if ($pii.Count -gt 0) {
+            Write-Error "privacy gate failed: local user paths in tracked files:`n$($pii -join "`n")"
             exit 1
           }
           Write-Host "privacy gate: clean"

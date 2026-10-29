@@ -18,9 +18,9 @@ pub fn ensure_default_desktop() -> Result<(), String> {
 
 #[cfg(windows)]
 fn real_ensure() -> Result<(), String> {
-    use windows::core::w;
     use windows::Win32::System::StationsAndDesktops::SetThreadDesktop;
-    use windows::Win32::System::StationsAndDesktops::{OpenDesktopW, DESKTOP_CONTROL_FLAGS};
+    use windows::Win32::System::StationsAndDesktops::{DESKTOP_CONTROL_FLAGS, OpenDesktopW};
+    use windows::core::w;
 
     unsafe {
         // DESKTOP_ALL_ACCESS (0x000F01FF) literal: windows 0.62 exposes no named constant.

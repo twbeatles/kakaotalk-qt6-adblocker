@@ -3,7 +3,7 @@ members = ["crates/qt6-core", "crates/qt6-win32", "crates/qt6-engine", "crates/q
 resolver = "2"
 
 [workspace.package]
-edition = "2021"
+edition = "2024"
 license = "MIT"
 version = "0.1.3"
 

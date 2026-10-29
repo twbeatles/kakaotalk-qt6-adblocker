@@ -1,0 +1,122 @@
+# 릴리스 갱신 안내 (다른 PC에서 그대로 가능)
+
+새 PC에서도 아래 순서대로 하면 같은 산출물을 다시 만들 수 있다.
+서명 비밀키는 리포지토리에 절대 커밋하지 않는다.
+
+## 1. 준비물 (최초 1회)
+
+- Windows 10/11 64-bit, PowerShell 5.1+
+- Rust stable (rustup): `rust-toolchain.toml`이 고정하므로 별도 버전 지정 불필요
+  - 확인: `rustc --version`, `cargo --version`
+- MSVC C++ 빌드 도구 (`scripts/build_native_reflow.ps1`이 `vcvarsall.bat`을 찾는다)
+  - Visual Studio Build Tools "C++ 빌드 도구" 워크로드
+- Git, GitHub CLI (`gh auth login` 완료)
+
+```powershell
+rustc --version
+cargo --version
+gh auth status
+```
+
+## 2. 서명키 준비 (신규 PC 이전 또는 신규 발급)
+
+비밀키 기본 위치: `%USERPROFILE%\.qt6adb\update_signing.key`
+(내용: base64 32바이트 시드 1줄. 백업 필수, 공유·커밋 금지)
+
+```powershell
+# (A) 기존 키가 있을 때: 안전한 경로로 복사한 뒤 권한 확인
+# 예: USB/비밀번호 관리자에서 %USERPROFILE%\.qt6adb\update_signing.key 로 복사
+
+# (B) 키를 새로 발급할 때 (기존 설치본의 자동 업데이트는 끊긴다. 릴리스 노트에 명시)
+cargo run -p qt6-app --example sign_update -- --generate-key
+# 출력된 PUBLIC_B64를 crates/qt6-app/src/config.rs UPDATE_PUBLIC_KEY_B64에 반영하고 커밋
+# 출력된 SECRET_B64를 %USERPROFILE%\.qt6adb\update_signing.key 에 1줄로 저장
+
+# 키-코드 정합 확인 (불일치하면 여기서 중단)
+cargo run -p qt6-app --example sign_update -- --key-file $env:USERPROFILE\.qt6adb\update_signing.key --public-key
+# 위 출력이 config.rs 값과 같아야 한다
+```
+
+키를 교체하면 이전 버전의 `--check-update`/`--update`는 서명 불일치로 거부된다.
+키 교체는 메이저 릴리스 노트에 반드시 기록한다.
+
+## 3. 버전 상향
+
+단일 원천: 루트 `Cargo.toml`의 `[workspace.package] version`.
+`crates/qt6-app/src/config.rs`의 `VERSION`은 `CARGO_PKG_VERSION`을 그대로 쓴다.
+
+```powershell
+# 예: 0.1.3 -> 0.1.4
+.\scripts\new_release.ps1 -Version 0.1.4
+```
+
+스크립트가 하는 일:
+
+1. `Cargo.toml` 버전 확인·갱신 (이미 맞으면 그대로 둔다)
+2. `scripts/build_native_reflow.ps1` 실행 (MSVC 필요)
+3. `cargo build --release -p qt6-app -p qt6-updater`
+4. EXE의 sha256/size로 `update.json` 페이로드 생성 후 비밀키로 서명
+   (`cargo run -p qt6-app --example sign_update` 사용, canonical JSON은 코드와 바이트 동일)
+5. 저장소 루트 `update.json` 갱신 + `cargo test committed_update_json` 수준 검증
+6. `dist/` 조립 + ZIP 생성 (CI와 동일 레이아웃)
+7. 다음 `gh` 명령어를 출력 (기본은 게시하지 않는다)
+
+기본은 드라이런 성격이다. 실제 태그·푸시·릴리스는 `-Publish`를 붙였을 때만 수행한다.
+단, 드라이런도 작업 트리는 변경한다(`Cargo.toml` 버전, `update.json` + `update.json.prev-<tag>.bak`).
+게시 전 `git status`·`git diff`로 변경분을 반드시 리뷰한다.
+
+## 4. 검증 게이트 (게시 전 필수)
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+.\scripts\smoke_check.ps1
+```
+
+`--self-check`는 카카오톡 미실행 시에도 종료 코드로 정상 여부를 보고한다.
+(타깃 없음=종료 6은 정상 케이스다.)
+
+### 업데이트 락이 걸렸을 때
+
+`--update`가 "다른 업데이트가 이미 진행 중입니다"로 거부되는데 실제 업데이트가
+돌고 있지 않으면, 죽은 헬퍼가 남긴 락(`%TEMP%\qt6adb-update.lock`)이다.
+2시간이 지나면 다음 `--update`가 자동 회수한다. 급하면 헬퍼·업데이트 프로세스가
+없음을 작업 관리자에서 확인한 뒤 해당 락 파일을 직접 지우고 다시 실행한다.
+
+## 5. 게시
+
+```powershell
+# 드라이런 산출물 확인 후
+.\scripts\new_release.ps1 -Version 0.1.4 -Publish
+```
+
+`-Publish` 동작:
+
+- `git tag v0.1.4` 생성 (이미 있으면 재사용하지 않고 중단)
+- `git push origin main v0.1.4` (원격·브랜치가 다르면 인자로 지정)
+- `gh release create v0.1.4` + 에셋 업로드:
+  `kakaotalk-qt6-adblocker.exe`, `qt6-updater.exe`, `update.json`, ZIP
+- CI `release.yml`은 이미 존재하는 에셋을 덮어쓰지 않는다
+  (릴리스 EXE는 타임스탬프가 박히므로 CI 바이트와 다를 수 있다. maintainer 산출물이 우선이다)
+
+수동으로 하려면 스크립트가 출력한 `gh` 명령을 그대로 실행한다.
+
+## 6. 롤백·복구
+
+- 문제 릴리스는 GitHub Release에서 해당 에셋을 내리고 이전 `update.json` 유효 버전으로 되돌린다.
+- `expires_at`이 지난 매니페스트는 클라이언트가 거부한다. 만료 전 다음 릴리스를 게시한다.
+- 키 분실 시: 새 키 발급 → 공개키 반영 릴리스를 수동 설치본으로 배포
+  (자동 업데이트로는 구 키 서명만 신뢰되므로 자동 마이그레이션 불가).
+
+## 7. 파일·경로 규칙 (다른 PC 호환)
+
+- 절대 경로(`D:\...`, `C:\Users\<이름>\...`)를 스크립트·문서·코멘트에 남기지 않는다.
+  저장소 기준은 `$PSScriptRoot\..`, 사용자 기준은 `%USERPROFILE%`, `%APPDATA%`, `%LOCALAPPDATA%`를 쓴다.
+- `profiles/beta-*.json`의 target 해시는 카카오톡 베타 바이너리 핀이다 (개인정보 아님).
+  세션별 PID·HWND·좌표는 문서에 고정값처럼 기재하지 않고 "예시(세션별 변동)"로 표기한다.
+- `evidence/private/`는 git 추적 대상이 아니다. 실측 로그·덤프는 커밋하지 않는다.
+- `Cargo.lock`은 추적한다 (바이너리 재현 빌드용). 버전 상향 후 변경분은 함께 커밋한다.
+
+관련 문서: [packaging/README.md](../packaging/README.md),
+[privacy 게이트](../.github/workflows/ci.yml), [프로파일](../profiles/beta-26.9.2.447.json).

@@ -19,3 +19,10 @@ evidence/private/
 .vscode/
 *.tmp
 *codegraph/
+
+# Release artifacts and signing keys (never commit; see docs/RELEASE.md)
+dist/
+*.zip
+*.key
+update.json.new
+.qt6adb/

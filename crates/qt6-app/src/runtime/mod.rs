@@ -15,7 +15,7 @@ pub use profile::load_profile;
 pub use redact::{effective_redact, mask_title, poll_rounds};
 pub use suspend::next_suspend_state;
 #[cfg(windows)]
-pub use suspend::{watch_ctrl_handler, WATCH_STOP};
+pub use suspend::{WATCH_STOP, watch_ctrl_handler};
 pub use target::discover_target_pid;
 #[cfg(windows)]
 pub use target::{inspect_build, quick_verify_build, verify_current_build};
