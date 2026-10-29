@@ -96,7 +96,7 @@ pub fn run_update(cli: &Cli) {
 fn acquire_instance_for_update() -> bool {
     #[cfg(windows)]
     {
-        use crate::runtime::instance::{stop_running_watcher, StopOutcome};
+        use crate::runtime::instance::{StopOutcome, stop_running_watcher};
         match stop_running_watcher(super::stop::STOP_WAIT, true) {
             Ok(StopOutcome::NotRunning) => false,
             Ok(StopOutcome::Stopped) => {

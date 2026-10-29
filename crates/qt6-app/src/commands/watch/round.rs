@@ -229,10 +229,10 @@ pub fn record_reflow_failure(session: &mut WatchSession, error: &str, now: std::
     };
     session.layout_error = Some(session.last_status.clone());
     qt6_app::log::log_event(&session.paths.log_file, &session.last_status);
-    if session.reflow_retry.failures() == 1 || retry.is_none() {
-        if let Some((t, _)) = &session.tray {
-            t.notify("레이아웃 정리 실패", &session.last_status);
-        }
+    if (session.reflow_retry.failures() == 1 || retry.is_none())
+        && let Some((t, _)) = &session.tray
+    {
+        t.notify("레이아웃 정리 실패", &session.last_status);
     }
 }
 
@@ -644,9 +644,11 @@ mod tests {
         assert!(session.layout_error.is_some());
         // 백오프 동안은 재시도하지 않고, 간격이 지나면 다시 시도한다.
         assert!(!session.reflow_retry.due(now));
-        assert!(session
-            .reflow_retry
-            .due(now + qt6_app::reflow::RETRY_DELAYS[0]));
+        assert!(
+            session
+                .reflow_retry
+                .due(now + qt6_app::reflow::RETRY_DELAYS[0])
+        );
         // 사용자가 명시적으로 끄면 그때만 관찰 모드로 등록된다.
         session.apply_mode = false;
         assert!(startup_registers_shadow(&session));
@@ -662,10 +664,12 @@ mod tests {
         }
         assert!(session.reflow_retry.halted());
         assert!(session.apply_mode, "halting never flips the user's intent");
-        assert!(session
-            .layout_error
-            .as_deref()
-            .is_some_and(|e| e.contains("재시도 한도")));
+        assert!(
+            session
+                .layout_error
+                .as_deref()
+                .is_some_and(|e| e.contains("재시도 한도"))
+        );
     }
 
     #[test]

@@ -11,7 +11,7 @@ pub const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
 pub fn run_stop() {
     #[cfg(windows)]
     {
-        use crate::runtime::instance::{stop_running_watcher, StopOutcome};
+        use crate::runtime::instance::{StopOutcome, stop_running_watcher};
         match stop_running_watcher(STOP_WAIT, false) {
             Ok(StopOutcome::NotRunning) => {
                 println!("stop: 실행 중인 상주 감시기가 없습니다");
