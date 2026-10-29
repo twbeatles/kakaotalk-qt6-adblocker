@@ -55,6 +55,25 @@ pub struct UpdateOptions {
     pub readiness_timeout: Option<Duration>,
 }
 
+impl HelperError {
+    pub fn is_missing_backup(&self) -> bool {
+        matches!(self, HelperError::RollbackFailed(msg) if msg.contains("usable backup missing"))
+    }
+
+    pub fn is_lock_related(&self) -> bool {
+        if self.is_missing_backup() {
+            return false;
+        }
+        matches!(
+            self,
+            HelperError::WaitTimeout(_)
+                | HelperError::BackupFailed(_)
+                | HelperError::ReplaceFailed(_)
+                | HelperError::RollbackFailed(_)
+        )
+    }
+}
+
 fn sha256_file(path: &Path) -> std::io::Result<String> {
     let bytes = std::fs::read(path)?;
     let mut hasher = Sha256::new();

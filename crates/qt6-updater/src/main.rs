@@ -1,15 +1,11 @@
-//! 헬퍼 실행 파일 (참조 저장소 `kakao-updater/src/main.rs` 이식).
-//!
-//! 원본: `kakaotalk-pc-adblock-py`
-//! (커밋 `87e697f`, MIT)
-//! 변경점: 바이너리명 `kakaotalk-qt6-adblocker.exe`, 프로토콜 토큰·환경변수 독립명.
+//! Helper executable.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use clap::Parser;
 use qt6_updater::{
-    UpdateOptions, discard_replacement, relaunch_previous, should_relaunch_previous,
-    update_executable_with,
+    UpdateOptions, backup_path_for, discard_replacement, relaunch_previous,
+    should_relaunch_previous, update_executable_with,
 };
 use std::path::PathBuf;
 use std::time::Duration;
@@ -17,10 +13,8 @@ use std::time::Duration;
 #[derive(Parser, Debug)]
 #[command(name = "qt6-updater", about = "kakaotalk-qt6-adblocker updater helper")]
 struct Cli {
-    /// 파일·프로세스를 건드리지 않고 호환 토큰만 출력한다.
     #[arg(long)]
     protocol_version: bool,
-    /// 백업을 복원한다. 기본값은 헬퍼 옆의 앱.
     #[arg(long, conflicts_with = "replacement")]
     recover: bool,
     #[arg(long, default_value_t = 0)]
@@ -38,33 +32,84 @@ struct Cli {
     #[arg(long, default_value_t = false)]
     no_relaunch: bool,
 
-    /// 재실행 앱에 전달할 인자. 반복 지정 가능.
     #[arg(long = "relaunch-arg")]
     relaunch_arg: Vec<String>,
 
-    /// 교체 직전 재검증할 스테이징 파일 SHA-256.
     #[arg(long)]
     sha256: Option<String>,
 
-    /// 앱이 인계한 업데이트 락 파일. 교체 완료/실패 확정 시 지운다.
     #[arg(long)]
     lock_file: Option<PathBuf>,
 }
 
-fn show_error_dialog(message: &str) {
+fn show_dialog(message: &str, is_error: bool) {
     #[cfg(windows)]
     {
-        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MessageBoxW,
+        };
         use windows::core::HSTRING;
         let text = HSTRING::from(message);
-        let title = HSTRING::from("업데이트 실패");
+        let title = HSTRING::from(if is_error {
+            "업데이트 실패"
+        } else {
+            "업데이트 알림"
+        });
+        let icon = if is_error {
+            MB_ICONERROR
+        } else {
+            MB_ICONINFORMATION
+        };
         unsafe {
-            let _ = MessageBoxW(None, &text, &title, MB_OK | MB_ICONERROR);
+            let _ = MessageBoxW(None, &text, &title, MB_OK | icon);
         }
     }
     #[cfg(not(windows))]
     {
-        eprintln!("Update Error: {message}");
+        if is_error {
+            eprintln!("Update Error: {message}");
+        } else {
+            eprintln!("Update Info: {message}");
+        }
+    }
+}
+
+fn show_error_dialog(message: &str) {
+    show_dialog(message, true);
+}
+
+/// Recovery entry: distinguish "nothing to recover" from a real lock failure.
+///
+/// `usable backup missing` means the install directory has no `.exe.old`
+/// backup. That is the normal state after a successful update (backup is
+/// cleaned up) or before any update, so telling the user to close the
+/// blocker is misleading. Only lock-related failures get that hint.
+fn handle_recover_error(err: qt6_updater::HelperError, current: &std::path::Path) {
+    eprintln!("recover failed: {err} (current={})", current.display());
+    if err.is_missing_backup() {
+        show_dialog(
+            &format!(
+                "복구할 백업이 없습니다.\n현재 설치된 파일은 그대로 있습니다.\n({err})\n업데이트가 이미 완료되었거나 아직 업데이트한 적이 없으면 정상입니다."
+            ),
+            false,
+        );
+    } else if err.is_lock_related() {
+        show_error_dialog(&format!(
+            "{err}\n차단기를 종료한 뒤 다시 시도하세요. 백업은 보존됩니다."
+        ));
+    } else {
+        show_error_dialog(&format!("{err}"));
+    }
+    std::process::exit(1);
+}
+
+fn update_error_message(err: &qt6_updater::HelperError) -> String {
+    if err.is_missing_backup() {
+        format!("{err}\n현재 설치는 그대로 있습니다.")
+    } else if err.is_lock_related() {
+        format!("{err}\n차단기를 종료한 뒤 다시 시도하세요. 백업은 보존됩니다.")
+    } else {
+        format!("{err}")
     }
 }
 
@@ -88,10 +133,7 @@ fn main() {
             qt6_updater::wait_for_process_exit(args.pid, Duration::from_secs(args.timeout_secs))
                 .and_then(|()| qt6_updater::restore_previous_version(&current));
         if let Err(err) = result {
-            show_error_dialog(&format!(
-                "{err}\n차단기를 종료한 뒤 다시 시도하세요. 백업은 보존됩니다."
-            ));
-            std::process::exit(1);
+            handle_recover_error(err, &current);
         }
         if !args.no_relaunch && !relaunch_previous(&current, &args.relaunch_arg) {
             show_error_dialog("이전 버전을 복원했지만 실행하지 못했습니다. 백업은 보존됩니다.");
@@ -118,7 +160,6 @@ fn main() {
             readiness_timeout: args.sha256.as_ref().map(|_| Duration::from_secs(60)),
         },
     );
-    // 락 해제: 성공·실패 모두 다음 업데이트가 진행할 수 있게 한다.
     if let Some(lock) = &lock_file {
         let _ = std::fs::remove_file(lock);
     }
@@ -128,13 +169,22 @@ fn main() {
             let relaunch_ok = if should_relaunch_previous(&err) {
                 relaunch_previous(&current, &args.relaunch_arg)
             } else {
-                // 대기 시간 초과: 앱이 살아있으므로 복사본을 띄우지 않는다.
                 true
             };
-            discard_replacement(replacement);
-            show_error_dialog(&format!(
-                "{err}\n차단기를 종료한 뒤 다시 시도하세요. 백업은 보존됩니다."
-            ));
+            // Malformed manual invocation must never delete the installed
+            // image by treating it as a failed download.
+            let replacement_is_installed = replacement.canonicalize().ok()
+                == current.canonicalize().ok()
+                || replacement.canonicalize().ok() == backup_path_for(&current).canonicalize().ok();
+            if !replacement_is_installed {
+                discard_replacement(replacement);
+            } else {
+                eprintln!(
+                    "update: not discarding replacement because it resolves to the installed image"
+                );
+            }
+            eprintln!("update failed: {err} (relaunch_ok={relaunch_ok})");
+            show_error_dialog(&update_error_message(&err));
             if !relaunch_ok {
                 std::process::exit(1);
             }

@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use qt6_updater::{
-    HELPER_PROTOCOL, READY_FILE_ENV, UpdateOptions, backup_path_for, discard_replacement,
-    recover_interrupted_swap, restore_previous_version, sanitize_command_env,
+    HELPER_PROTOCOL, PreparedInstall, READY_FILE_ENV, UpdateOptions, backup_path_for,
+    discard_replacement, recover_interrupted_swap, restore_previous_version, sanitize_command_env,
     should_relaunch_previous, should_strip_env_var, update_executable_with,
 };
 
@@ -229,4 +229,259 @@ fn discard_replacement_removes_file() {
     // 없는 파일도 패닉 없음.
     discard_replacement(&f);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn preparation_is_non_destructive_and_commit_keeps_complete_backup() {
+    let dir = tmp_case("prepare-commit");
+    let current = dir.join("app.exe");
+    let replacement = dir.join("download.exe");
+    std::fs::write(&current, b"OLD").unwrap();
+    std::fs::write(&replacement, b"NEW").unwrap();
+    std::fs::write(backup_path_for(&current), b"PREVIOUS-BACKUP").unwrap();
+    let prepared = PreparedInstall::prepare(&current, &replacement, None).unwrap();
+    assert_eq!(std::fs::read(&current).unwrap(), b"OLD");
+    assert_eq!(
+        std::fs::read(backup_path_for(&current)).unwrap(),
+        b"PREVIOUS-BACKUP"
+    );
+    drop(prepared);
+    assert_eq!(std::fs::read(&current).unwrap(), b"OLD");
+    PreparedInstall::prepare(&current, &replacement, None)
+        .unwrap()
+        .commit()
+        .unwrap();
+    assert_eq!(std::fs::read(&current).unwrap(), b"NEW");
+    assert_eq!(std::fs::read(backup_path_for(&current)).unwrap(), b"OLD");
+    restore_previous_version(&current).unwrap();
+    assert_eq!(std::fs::read(&current).unwrap(), b"OLD");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn invalid_prepare_never_touches_installed_or_backup() {
+    let dir = tmp_case("invalid-prepare");
+    let current = dir.join("app.exe");
+    let next = dir.join("next.exe");
+    std::fs::write(&current, b"OLD").unwrap();
+    std::fs::write(&next, b"NEW").unwrap();
+    std::fs::write(backup_path_for(&current), b"BACKUP").unwrap();
+    assert!(PreparedInstall::prepare(&current, &next, Some(&"0".repeat(64))).is_err());
+    assert_eq!(std::fs::read(&current).unwrap(), b"OLD");
+    assert_eq!(std::fs::read(backup_path_for(&current)).unwrap(), b"BACKUP");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn installed_file_cannot_be_used_as_failed_download() {
+    let dir = tmp_case("alias");
+    let current = dir.join("app.exe");
+    std::fs::write(&current, b"INSTALLED").unwrap();
+    let result = update_executable_with(
+        &current,
+        &current,
+        0,
+        std::time::Duration::ZERO,
+        &UpdateOptions {
+            expected_sha256: Some("0".repeat(64)),
+            ..Default::default()
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&current).unwrap(), b"INSTALLED");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn interrupted_swap_recovers_backup_then_installs() {
+    let dir = tmp_case("crash-recover");
+    let current = dir.join("app.exe");
+    let replacement = dir.join("next.exe");
+    let backup = backup_path_for(&current);
+    std::fs::write(&backup, b"OLD-VERSION").unwrap();
+    assert!(!current.exists());
+    std::fs::write(&replacement, b"NEW-VERSION").unwrap();
+
+    let res = update_executable_with(
+        &current,
+        &replacement,
+        0,
+        Duration::from_secs(5),
+        &UpdateOptions {
+            relaunch: false,
+            ..Default::default()
+        },
+    );
+    assert!(res.is_ok(), "{:?}", res.err());
+    assert_eq!(std::fs::read(&current).unwrap(), b"NEW-VERSION");
+    assert!(!backup.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn interrupted_swap_with_missing_replacement_restores_current() {
+    let dir = tmp_case("crash-norepl");
+    let current = dir.join("app.exe");
+    let backup = backup_path_for(&current);
+    std::fs::write(&backup, b"OLD-VERSION").unwrap();
+
+    let res = update_executable_with(
+        &current,
+        &dir.join("gone.exe"),
+        0,
+        Duration::from_secs(5),
+        &UpdateOptions::default(),
+    );
+    assert!(matches!(
+        res,
+        Err(qt6_updater::HelperError::ReplacementMissing(_))
+    ));
+    assert_eq!(std::fs::read(&current).unwrap(), b"OLD-VERSION");
+    assert!(!backup.exists(), "recovery consumes the backup");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn first_move_failure_leaves_current_intact() {
+    let dir = tmp_case("firstmove");
+    let current = dir.join("app.exe");
+    let replacement = dir.join("next.exe");
+    std::fs::write(&current, b"OLD").unwrap();
+    std::fs::write(&replacement, b"NEW").unwrap();
+    let backup = backup_path_for(&current);
+    std::fs::create_dir_all(&backup).unwrap();
+
+    let res = update_executable_with(
+        &current,
+        &replacement,
+        0,
+        Duration::from_secs(5),
+        &UpdateOptions {
+            relaunch: false,
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(res, Err(qt6_updater::HelperError::BackupFailed(_))),
+        "expected BackupFailed, got {res:?}"
+    );
+    assert_eq!(std::fs::read(&current).unwrap(), b"OLD");
+    assert!(
+        replacement.exists(),
+        "replacement must not be consumed on first-move failure"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn missing_backup_is_not_lock_related() {
+    let dir = tmp_case("missing-class");
+    let current = dir.join("app.exe");
+    std::fs::write(&current, b"X").unwrap();
+    let err = restore_previous_version(&current).unwrap_err();
+    assert!(err.is_missing_backup());
+    assert!(!err.is_lock_related());
+    assert!(matches!(err, qt6_updater::HelperError::RollbackFailed(_)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lock_related_classification() {
+    use qt6_updater::HelperError;
+    assert!(HelperError::WaitTimeout(1).is_lock_related());
+    assert!(HelperError::BackupFailed("x".into()).is_lock_related());
+    assert!(HelperError::ReplaceFailed("x".into()).is_lock_related());
+    assert!(!HelperError::ReplacementHashMismatch("x".into()).is_lock_related());
+    assert!(!HelperError::ReplacementEmpty("x".into()).is_lock_related());
+    assert!(should_relaunch_previous(&HelperError::BackupFailed(
+        "x".into()
+    )));
+    assert!(!should_relaunch_previous(&HelperError::WaitTimeout(1)));
+}
+
+#[test]
+#[cfg(windows)]
+fn running_exe_is_replaced_via_rename_away() {
+    let dir = tmp_case("running");
+    let current = dir.join("app.exe");
+    let replacement = dir.join("next.exe");
+    let system_ping = std::path::Path::new(r"C:\Windows\System32\PING.EXE");
+    assert!(system_ping.is_file(), "PING.EXE must exist for this test");
+    std::fs::copy(system_ping, &current).unwrap();
+    std::fs::write(&replacement, b"NEW-VERSION").unwrap();
+
+    let mut child = std::process::Command::new(&current)
+        .args(["-n", "30", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn running copy");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "child must still be running during swap"
+    );
+
+    let res = update_executable_with(
+        &current,
+        &replacement,
+        0,
+        Duration::from_secs(5),
+        &UpdateOptions {
+            relaunch: false,
+            ..Default::default()
+        },
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        res.is_ok(),
+        "rename-rename must replace a running exe: {res:?}"
+    );
+    assert_eq!(std::fs::read(&current).unwrap(), b"NEW-VERSION");
+    // The old image (now at the backup path) may still be mapped by the just
+    // killed child, so backup cleanup is best-effort. A leftover stale backup
+    // is overwritten by the next run, never fatal.
+    let backup = backup_path_for(&current);
+    if backup.exists() {
+        assert!(!std::fs::read(&backup).unwrap().is_empty());
+    }
+    let _ = std::fs::remove_file(&backup);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sanitize_probe_child_sees_no_bootloader_markers() {
+    let me = std::env::current_exe().unwrap();
+    let mut cmd = std::process::Command::new(me);
+    cmd.arg("--exact")
+        .arg("sanitize_probe_child_qt6")
+        .arg("--nocapture")
+        .env("QT6ADB_SANITIZE_PROBE_ACTIVE", "1")
+        .env("_MEIPASS", "leaked-parent-temp")
+        .env("_PYI_ARCHIVE_FILE", "leaked-archive")
+        .env(READY_FILE_ENV, "leaked-handshake");
+    sanitize_command_env(&mut cmd);
+    cmd.env("QT6ADB_SANITIZE_PROBE_ACTIVE", "1");
+    let status = cmd.status().expect("spawn probe child");
+    assert!(status.success(), "sanitized child leaked protected env");
+}
+
+#[test]
+fn sanitize_probe_child_qt6() {
+    if std::env::var_os("QT6ADB_SANITIZE_PROBE_ACTIVE").is_none() {
+        return;
+    }
+    let mut leaked = Vec::new();
+    for key in ["_MEIPASS", "_PYI_ARCHIVE_FILE", READY_FILE_ENV] {
+        if std::env::var_os(key).is_some() {
+            leaked.push(key);
+        }
+    }
+    if leaked.is_empty() {
+        std::process::exit(0);
+    } else {
+        eprintln!("leaked env into sanitized child: {leaked:?}");
+        std::process::exit(1);
+    }
 }
