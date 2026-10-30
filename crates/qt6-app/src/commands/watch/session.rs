@@ -52,6 +52,8 @@ pub struct WatchSession {
     pub paths: qt6_app::config::RuntimePaths,
     pub profile: LayoutProfile,
     pub hook_events: Option<Receiver<qt6_win32::WinEvent>>,
+    /// 로그인 직후 트레이 설치 실패 시 다음 재시도 시점. 성공·불필요 시 `None`.
+    pub next_tray_retry: Option<Instant>,
     pub stop_tx: Sender<()>,
     pub tray: Option<(qt6_win32::TrayHandle, Receiver<qt6_win32::TrayCommand>)>,
 }
@@ -88,7 +90,22 @@ impl WatchSession {
         let _ = has_console;
         let paths = qt6_app::config::runtime_paths();
         // 이전 실행이 남긴 중지 요청은 이번 세션(대기 포함)을 끝내면 안 된다.
+        // 스레드가 창을 만들기 전에 데스크톱을 바인딩한다: SetThreadDesktop은
+        // 창 생성 뒤에는 실패하므로 트레이 설치보다 먼저 수행해야 한다.
+        match qt6_win32::ensure_default_desktop() {
+            Ok(()) => qt6_app::log::log_event(&paths.log_file, "desktop binding: WinSta0\\default"),
+            Err(error) => qt6_app::log::log_event(
+                &paths.log_file,
+                &format!("desktop binding unavailable: {error}"),
+            ),
+        }
         let _ = std::fs::remove_file(paths.watch_stop_request());
+        // 로그인 자동 시작 자가 복구: 폴더 이동·재다운로드로 등록 경로가
+        // 깨졌으면 이번 실행 경로로 고쳐 다음 재부팅에 실행되게 한다.
+        // (작업 관리자에서 끈 경우는 외부 의도로 보고 손대지 않는다.)
+        if let Some(command) = crate::commands::startup::heal_login_startup_if_wanted(!apply_mode) {
+            println!("startup healed: {command}");
+        }
 
         // 트레이를 먼저 설치한다: 카카오톡을 기다리는 동안에도 아이콘으로
         // 상태를 보이고 메뉴로 종료할 수 있어야 한다 (실패하면 헤드리스).
@@ -100,6 +117,11 @@ impl WatchSession {
                     None
                 }
             }
+        } else {
+            None
+        };
+        let next_tray_retry = if tray_mode && tray.is_none() {
+            Some(Instant::now() + Duration::from_secs(30))
         } else {
             None
         };
@@ -125,6 +147,13 @@ impl WatchSession {
                 crate::runtime::exit_code_for(6);
             }
         };
+        if qt6_win32::find_pids_by_name(qt6_win32::KAKAO_QT6_EXE).len() > 1 {
+            println!("watch: multiple KakaoTalkUI.exe instances; monitoring pid={pid}");
+            qt6_app::log::log_event(
+                &paths.log_file,
+                &format!("multiple targets detected; monitoring pid={pid}"),
+            );
+        }
         // 미검증 빌드: 콘솔은 변경 없이 종료(3), 상주는 관찰만 하며 남는다
         // (카카오톡 자체 업데이트 뒤 로그인마다 조용히 사라지지 않게).
         let mut suspended = false;
@@ -146,7 +175,7 @@ impl WatchSession {
                 true,
             );
         }
-        let _ = qt6_win32::ensure_default_desktop();
+        // 데스크톱 바인딩은 트레이 창 생성 전(begin 초반)으로 이동했다.
         let mut engine = Engine::new();
         engine.profile_rule = Some(profile.rules.bottom_banner.clone());
         engine.profile_allows_mutation = profile.allow_mutation;
@@ -237,8 +266,48 @@ impl WatchSession {
             paths,
             profile: profile.clone(),
             hook_events,
+            next_tray_retry,
             stop_tx,
             tray,
+        }
+    }
+
+    /// 로그인 직후 탐색기가 늦게 뜨면 트레이 설치가 실패한다. 실패를
+    /// 확정하지 않고 셸이 준비되는 대로 다시 등록해 "실행 중인데 아이콘이
+    /// 없음" 상태를 없앤다. 성공·불필요 시 재시도를 멈춘다.
+    #[cfg(windows)]
+    pub fn retry_tray_install_if_due(&mut self) {
+        if !tray_retry_due(self.next_tray_retry, Instant::now()) {
+            return;
+        }
+        self.next_tray_retry = Some(Instant::now() + Duration::from_secs(60));
+        if !self.tray_mode || self.tray.is_some() {
+            self.next_tray_retry = None;
+            return;
+        }
+        if !qt6_win32::tray::shell::shell_tray_present() {
+            return;
+        }
+        match qt6_win32::TrayHandle::install("카카오톡 Qt6 광고 차단기") {
+            Ok((handle, rx)) => {
+                qt6_win32::set_end_session_handler(on_end_session);
+                handle.notify(
+                    "카카오톡 Qt6 광고 차단기",
+                    "백그라운드에서 광고를 감시·차단합니다",
+                );
+                self.tray = Some((handle, rx));
+                self.next_tray_retry = None;
+                qt6_app::log::log_event(
+                    &self.paths.log_file,
+                    "tray installed late (shell became ready)",
+                );
+            }
+            Err(error) => {
+                qt6_app::log::log_event(
+                    &self.paths.log_file,
+                    &format!("tray late install failed: {error}"),
+                );
+            }
         }
     }
 
@@ -327,6 +396,7 @@ impl WatchSession {
                 let _ = self.reflow.stop();
                 // 새 세대는 실패 이력 없이 시작한다 (사용자 의도는 유지).
                 self.reflow_retry.reset();
+                self.engine.reset_respawn_circuit();
                 self.layout_error = None;
                 self.suspended = !crate::runtime::verify_current_build(&self.profile, self.pid);
                 self.suspend_streak = 0;
@@ -372,6 +442,11 @@ pub const TARGET_PROBE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// 타깃 대기의 순수 핵심: `discover`가 PID를 내놓거나 `stop`이 참이 될
 /// 때까지 `idle`로 쉬며 반복한다. 중지면 `None`.
+/// 트레이 재시도 시점이 됐는가 (단위 테스트용 순수 판정).
+pub fn tray_retry_due(next: Option<Instant>, now: Instant) -> bool {
+    next.is_some_and(|at| now >= at)
+}
+
 pub fn wait_for_target_with(
     mut discover: impl FnMut() -> Option<u32>,
     mut stop: impl FnMut() -> bool,
@@ -453,7 +528,20 @@ fn on_end_session() {
 
 #[cfg(test)]
 mod tests {
-    use super::wait_for_target_with;
+    use super::{tray_retry_due, wait_for_target_with};
+
+    #[test]
+    fn tray_retry_fires_once_due_then_reschedules() {
+        use std::time::Duration;
+        let now = std::time::Instant::now();
+        assert!(!tray_retry_due(None, now));
+        assert!(!tray_retry_due(Some(now + Duration::from_secs(60)), now));
+        assert!(tray_retry_due(Some(now), now));
+        assert!(tray_retry_due(
+            Some(now.checked_sub(Duration::from_secs(1)).unwrap_or(now)),
+            now
+        ));
+    }
 
     #[test]
     fn waits_until_target_appears() {

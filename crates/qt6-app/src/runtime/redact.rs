@@ -18,7 +18,7 @@ pub fn mask_title(title: &str, redact: bool) -> String {
         "Chrome_WidgetWin",
     ];
     for k in KEEP {
-        if title.contains(k) {
+        if title == k {
             return title.to_string();
         }
     }
@@ -42,7 +42,7 @@ mod tests {
 
     #[test]
     fn redact_keeps_diagnostic_titles_masks_the_rest() {
-        // 진단에 필요한 식별자는 살리고 나머지는 감춘다 (I13).
+        // 진단 식별자는 완전일치만 살리고 나머지는 감춘다 (I13).
         for keep in [
             "카카오톡",
             "KakaoTalkUI",
@@ -50,9 +50,11 @@ mod tests {
             "Chrome Legacy Window",
             "Chrome_WidgetWin",
         ] {
+            assert_eq!(mask_title(keep, true), keep, "{keep}");
             let title = format!("prefix {keep} suffix");
-            assert_eq!(mask_title(&title, true), title, "{keep}");
+            assert_eq!(mask_title(&title, true), "***", "{keep}");
         }
+        assert_eq!(mask_title("카카오톡 - 홍길동", true), "***");
         assert_eq!(mask_title("친구 목록", true), "***");
         assert_eq!(mask_title("", true), "***");
         // 마스킹 해제면 그대로 돌려준다.

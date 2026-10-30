@@ -45,8 +45,9 @@ pub use snapshot::{
 };
 #[cfg(windows)]
 pub use startup::{
-    delete_run_command, ensure_startup_approved_enabled, get_run_command, probe_run_key_readable,
-    probe_run_key_writable, set_run_command,
+    StartupState, delete_run_command, effective_startup_state, ensure_startup_approved_enabled,
+    get_run_command, probe_run_key_readable, probe_run_key_writable, run_command_exe,
+    same_executable, set_run_command, startup_state_for_current_exe, startup_status_line,
 };
 #[cfg(windows)]
 pub use tray::{

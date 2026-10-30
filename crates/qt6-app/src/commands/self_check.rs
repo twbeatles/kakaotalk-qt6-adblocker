@@ -6,6 +6,10 @@ use qt6_app::{config, update};
 
 pub fn run_self_check(cli: &Cli) {
     let os = std::env::consts::OS;
+    #[cfg(windows)]
+    let startup_state = qt6_win32::startup_state_for_current_exe().as_str();
+    #[cfg(not(windows))]
+    let startup_state = "unsupported";
     let desktop = qt6_win32::ensure_default_desktop()
         .map(|_| "ok")
         .unwrap_or("unavailable");
@@ -31,6 +35,7 @@ pub fn run_self_check(cli: &Cli) {
             "{}",
             serde_json::json!({
                 "os": os,
+                "startup_state": startup_state,
                 "desktop_binding": desktop,
                 "target_processes": targets,
                 "profile": profile_status,
@@ -43,6 +48,7 @@ pub fn run_self_check(cli: &Cli) {
         );
     } else {
         println!("os: {os}");
+        println!("startup: {startup_state}");
         println!("app_version: {}", config::VERSION);
         println!("desktop_binding: {desktop}");
         println!("target_processes(KakaoTalkUI.exe): {targets}");

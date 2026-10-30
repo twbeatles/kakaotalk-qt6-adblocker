@@ -35,6 +35,8 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
             let round_start = std::time::Instant::now();
             // 트레이 메시지 펌프 + 메뉴 명령 수신.
             pending.absorb(round::pump_tray(&session));
+            // 로그인 직후 설치 실패분: 셸이 준비되면 아이콘을 뒤늦게 등록한다.
+            session.retry_tray_install_if_due();
             round::poll_update_result(&mut session);
             // 종료 요청은 다음 이벤트를 기다리지 않고 즉시 반영한다.
             if crate::runtime::WATCH_STOP.load(std::sync::atomic::Ordering::SeqCst)

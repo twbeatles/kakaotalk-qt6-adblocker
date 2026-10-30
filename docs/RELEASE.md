@@ -74,8 +74,8 @@ cargo test --workspace
 .\scripts\smoke_check.ps1
 ```
 
-`--self-check`는 카카오톡 미실행 시에도 종료 코드로 정상 여부를 보고한다.
-(타깃 없음=종료 6은 정상 케이스다.)
+`--self-check`는 항상 종료 코드 0으로 보고만 한다.
+(타깃 없음도 `target_processes: 0` 보고 후 종료 0 — 타깃 부재를 오류로 취급하지 않는다.)
 
 ### 업데이트 락이 걸렸을 때
 

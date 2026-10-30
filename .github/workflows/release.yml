@@ -39,6 +39,9 @@ jobs:
       - name: Tests
         run: cargo test --workspace
 
+      - name: Example tests (sign_update)
+        run: cargo test -p qt6-app --example sign_update
+
       - name: Build native layout runtime (MSVC, preinstalled)
         shell: pwsh
         run: ./scripts/build_native_reflow.ps1

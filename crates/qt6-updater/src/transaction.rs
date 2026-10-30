@@ -202,6 +202,9 @@ impl PreparedInstall {
                 describe_paths(&self.current, &backup),
             )));
         }
+        // 교체 성공 직후 백업 해시를 기록한다. 차회 롤백·복구가 대조한다.
+        // 실패해도 교체 자체는 유지한다 (경고만 남김).
+        crate::record_backup_hash(&self.current);
         Ok(())
     }
 }
@@ -223,6 +226,9 @@ pub fn restore_previous_version(current: &Path) -> Result<(), HelperError> {
             describe_paths(current, &backup),
         )));
     }
+    // 명시적 롤백: 백업 변조·부분 손상은 설치 전에 거부한다.
+    // 사이드카가 없는 구버전 설치는 종전대로 진행한다.
+    crate::verify_backup_hash(current, true)?;
     let local = synced_copy(&backup, current).map_err(|e| {
         HelperError::RollbackFailed(format!(
             "backup copy failed ({}): {e} (os={:?}) | {}",

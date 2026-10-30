@@ -24,7 +24,7 @@
 ## 2. 라이선스 및 지적 재산권 검토
 
 - 기존 저장소의 Rust 크레이트 패키지는 `MIT` 라이선스 정책을 준수하고 있습니다.
-- 새 저장소는 기존 프로젝트의 빌드 산출물이나 설정을 혼용하지 않도록 독립적인 패키지명(`kakaotalk-qt6-adblocker`), 독립된 뮤텍스(`KakaoTalkQt6AdBlockerSingleInstanceMutex`), 독립된 로컬 설정 경로를 가집니다.
+- 새 저장소는 기존 프로젝트의 빌드 산출물이나 설정을 혼용하지 않도록 독립적인 패키지명(`kakaotalk-qt6-adblocker`), 독립된 뮤텍스(`Local\KakaoTalkQt6AdBlockerSingleInstance`·`Local\KakaoTalkQt6AdBlocker_Config`), 독립된 로컬 설정 경로를 가집니다.
 - 카카오톡 자체의 바이너리 및 리소스는 저장소에 절대 포함되지 않으며, 테스트는 인메모리 합성 픽스처(Synthetic Fixtures)를 기반으로 합니다.
 
 ---
@@ -38,9 +38,9 @@
 > 2026-10-26, 로컬 `git status` clean 확인 후 읽기 전용 참조 —
 > 원본에 쓰기·빌드 산출물 오염 없음)
 > **라이선스 검토:** 원본 워크스페이스 `rust/Cargo.toml`의
-> `[workspace.package] license = "MIT"` 선언 확인. 루트 `LICENSE` 파일은
-> 없으나 전 크레이트가 동일 MIT 선언을 계승하므로 호환.
-> 이식분은 본 저장소 루트 `LICENSE`(MIT)를 따른다.
+> `[workspace.package] license = "MIT"` 선언 확인. 이식 시점에는 루트 `LICENSE` 파일이
+> 없었으나 전 크레이트가 동일 MIT 선언을 계승하므로 호환으로 판단했고,
+> 이후 본 저장소 루트 `LICENSE`(MIT)가 추가되어 현재는 루트 라이선스로 직접 확인된다.
 > 카카오톡 바이너리·리소스·서드파티 아이콘은 이식하지 않았다.
 
 ### 3.1 파일별 이식표

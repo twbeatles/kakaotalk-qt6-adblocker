@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use qt6_updater::{
-    HELPER_PROTOCOL, PreparedInstall, READY_FILE_ENV, UpdateOptions, backup_path_for,
-    discard_replacement, recover_interrupted_swap, restore_previous_version, sanitize_command_env,
-    should_relaunch_previous, should_strip_env_var, update_executable_with,
+    HELPER_PROTOCOL, PreparedInstall, READY_FILE_ENV, UpdateOptions, backup_hash_path_for,
+    backup_path_for, discard_replacement, recover_interrupted_swap, restore_previous_version,
+    sanitize_command_env, should_relaunch_previous, should_strip_env_var, update_executable_with,
 };
 
 fn tmp_case(name: &str) -> PathBuf {
@@ -196,6 +196,80 @@ fn restore_previous_version_roundtrip() {
     assert_eq!(std::fs::read(&current).unwrap(), b"PREVIOUS");
     // 재시도를 위해 백업 유지.
     assert!(backup.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn commit_records_backup_hash_sidecar() {
+    // 교체 성공 직후 백업 해시 사이드카가 기록된다.
+    let dir = tmp_case("sidecar");
+    let current = dir.join("kakaotalk-qt6-adblocker.exe");
+    let replacement = dir.join("new.exe");
+    std::fs::write(&current, b"OLD-version").unwrap();
+    std::fs::write(&replacement, b"NEW-version").unwrap();
+    let backup = backup_path_for(&current);
+    PreparedInstall::prepare(&current, &replacement, None)
+        .unwrap()
+        .commit()
+        .unwrap();
+    let sidecar = std::fs::read_to_string(backup_hash_path_for(&current)).unwrap();
+    assert_eq!(sidecar.trim().len(), 64, "sidecar must hold a sha256 hex");
+    assert!(sidecar.trim().chars().all(|c| c.is_ascii_hexdigit()));
+    assert!(backup.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rollback_rejects_tampered_backup() {
+    // 백업이 사이드카 기록과 다르면 설치 전에 거부하고 설치본을 건드리지 않는다.
+    let dir = tmp_case("tamper");
+    let current = dir.join("kakaotalk-qt6-adblocker.exe");
+    let replacement = dir.join("new.exe");
+    std::fs::write(&current, b"V1").unwrap();
+    std::fs::write(&replacement, b"V2").unwrap();
+    PreparedInstall::prepare(&current, &replacement, None)
+        .unwrap()
+        .commit()
+        .unwrap();
+    assert_eq!(std::fs::read(&current).unwrap(), b"V2");
+    let backup = backup_path_for(&current);
+    std::fs::write(&backup, b"TAMPERED").unwrap();
+    let err = restore_previous_version(&current).unwrap_err();
+    assert!(
+        matches!(err, qt6_updater::HelperError::RollbackFailed(_)),
+        "unexpected: {err}"
+    );
+    assert_eq!(std::fs::read(&current).unwrap(), b"V2");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rollback_accepts_matching_backup() {
+    // 기록과 일치하는 백업은 종전대로 복원된다.
+    let dir = tmp_case("rb-ok");
+    let current = dir.join("kakaotalk-qt6-adblocker.exe");
+    let replacement = dir.join("new.exe");
+    std::fs::write(&current, b"V1").unwrap();
+    std::fs::write(&replacement, b"V2").unwrap();
+    PreparedInstall::prepare(&current, &replacement, None)
+        .unwrap()
+        .commit()
+        .unwrap();
+    restore_previous_version(&current).unwrap();
+    assert_eq!(std::fs::read(&current).unwrap(), b"V1");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn recover_with_tampered_backup_warns_but_restores() {
+    // 중단 복구는 벽돌 방지를 위해 경고 후 진행한다 (강제 거부 없음).
+    let dir = tmp_case("recover-tamper");
+    let current = dir.join("app.exe");
+    let backup = backup_path_for(&current);
+    std::fs::write(&backup, b"BAD").unwrap();
+    std::fs::write(backup_hash_path_for(&current), "0".repeat(64)).unwrap();
+    assert!(recover_interrupted_swap(&current).unwrap());
+    assert_eq!(std::fs::read(&current).unwrap(), b"BAD");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

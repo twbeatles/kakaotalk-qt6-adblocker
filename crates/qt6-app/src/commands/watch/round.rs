@@ -189,7 +189,8 @@ pub fn plan_round(session: &mut WatchSession, menu_apply: bool) -> RoundPlan {
             session.suspended = true;
             session.suspend_streak = 0;
         } else {
-            // 명시적 재적용: 실패 이력·백오프 없이 바로 다시 시도한다.
+            // 명시적 재적용: 실패 이력·백오프·차단기 래치 없이 바로 다시 시도한다.
+            session.engine.reset_respawn_circuit();
             session.apply_mode = true;
             session.layout_error = None;
             session.reflow_retry.reset();
@@ -605,6 +606,7 @@ mod tests {
             },
             profile,
             hook_events: None,
+            next_tray_retry: None,
             stop_tx,
             tray: None,
             last_dropped: 0,

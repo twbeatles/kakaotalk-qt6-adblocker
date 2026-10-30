@@ -7,8 +7,8 @@ use qt6_core::{Rect, WindowNode};
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindowLongW, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SW_HIDE, SW_SHOWNA,
-    ShowWindow,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible, SMTO_ABORTIFHUNG, SW_HIDE, SW_SHOWNA,
+    SendMessageTimeoutW, ShowWindow, WM_GETTEXT,
 };
 use windows::core::BOOL;
 
@@ -23,9 +23,27 @@ fn i64_to_hwnd(hwnd: i64) -> HWND {
 }
 
 fn window_text(hwnd: HWND) -> String {
+    // 타 프로세스 창에는 크로스 프로세스 WM_GETTEXT가 전송되므로, 행걸림 창에
+    // 블로킹되지 않게 타임아웃 읽기를 쓴다. 실패·타임아웃이면 빈 문자열로
+    // 해당 서브트리를 건너뛴다 (불완전 보고는 호출자 budget이 담당).
     let mut buf = [0u16; 512];
-    let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
-    String::from_utf16_lossy(&buf[..len as usize])
+    let mut copied = 0usize;
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            WM_GETTEXT,
+            windows::Win32::Foundation::WPARAM(buf.len()),
+            windows::Win32::Foundation::LPARAM(buf.as_mut_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            200,
+            Some(&mut copied as *mut usize),
+        )
+    };
+    if sent.0 == 0 {
+        return String::new();
+    }
+    let len = copied.min(buf.len().saturating_sub(1));
+    String::from_utf16_lossy(&buf[..len])
 }
 
 fn class_name(hwnd: HWND) -> String {

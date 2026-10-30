@@ -63,15 +63,58 @@ pub fn unregister_login_startup() -> Result<(), String> {
     }
 }
 
-/// 현재 로그인 자동 시작 등록 여부.
+/// 현재 로그인 자동 시작 실효 상태.
+///
+/// `Run` 값 존재가 아니라 "이 실행 파일이 재부팅에 실행되는가"를 본다.
+/// 폴더 이동·재다운로드로 등록 경로가 죽은 경우(Stale)나 작업 관리자에서
+/// 꺼진 경우(Disabled)는 미등록으로 취급해 UI가 거짓 체크를 보이지 않게
+/// 하고, 다음 토글·자가 복구가 고치도록 한다.
+#[cfg(windows)]
+pub fn login_startup_state() -> qt6_win32::StartupState {
+    qt6_win32::startup_state_for_current_exe()
+}
+
+/// 현재 로그인 자동 시작 등록 여부 (실효 상태가 `Current`일 때만 참).
 pub fn login_startup_registered() -> bool {
     #[cfg(windows)]
     {
-        qt6_win32::get_run_command().is_some()
+        matches!(login_startup_state(), qt6_win32::StartupState::Current)
     }
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+/// 상주 시작 시 자가 복구: 사용자가 자동 시작을 켜 둔 상태인데 등록이
+/// 깨졌으면(Missing·Stale) 이번 실행 경로로 다시 등록한다.
+///
+/// 작업 관리자에서 끈 경우(Disabled)는 외부 의도로 보고 손대지 않는다.
+/// 복구했으면 등록 명령줄을 돌려준다.
+#[cfg(windows)]
+pub fn heal_login_startup_if_wanted(shadow: bool) -> Option<String> {
+    use qt6_app::config::runtime_paths;
+    use qt6_app::log::log_event;
+    use qt6_app::settings::AppSettings;
+    use qt6_win32::StartupState;
+
+    let paths = runtime_paths();
+    let settings = AppSettings::load(&paths.settings_file);
+    if !settings.watch_on_startup {
+        return None;
+    }
+    match qt6_win32::startup_state_for_current_exe() {
+        StartupState::Current | StartupState::Disabled => None,
+        StartupState::Missing | StartupState::Stale => match register_login_startup(shadow) {
+            Ok(command) => {
+                log_event(&paths.log_file, "startup healed (stale -> current)");
+                Some(command)
+            }
+            Err(error) => {
+                log_event(&paths.log_file, &format!("startup heal failed: {error}"));
+                None
+            }
+        },
     }
 }
 
@@ -104,16 +147,19 @@ pub fn run_startup(cli: &Cli) {
             }
             return;
         }
-        let registered = qt6_win32::get_run_command();
-        match &registered {
-            Some(cmd) => println!("startup: registered: {cmd}"),
-            None => println!("startup: not registered"),
-        }
-        // 기록용 설정 사본을 실제 등록 상태(레지스트리)에 맞춘다.
+        println!("{}", qt6_win32::startup_status_line());
+        // 기록용 설정 사본을 실효 상태에 맞춘다. Stale은 복구 의도를
+        // 살리기 위해 손대지 않는다 (상주 시작 시 자가 복구가 고친다).
+        let state = qt6_win32::startup_state_for_current_exe();
         let paths = qt6_app::config::runtime_paths();
         let mut settings = qt6_app::settings::AppSettings::load(&paths.settings_file);
-        if settings.watch_on_startup != registered.is_some() {
-            settings.watch_on_startup = registered.is_some();
+        let want = match state {
+            qt6_win32::StartupState::Current => true,
+            qt6_win32::StartupState::Missing | qt6_win32::StartupState::Disabled => false,
+            qt6_win32::StartupState::Stale => settings.watch_on_startup,
+        };
+        if settings.watch_on_startup != want {
+            settings.watch_on_startup = want;
             let _ = settings.save(&paths.settings_file);
         }
     }

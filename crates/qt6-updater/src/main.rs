@@ -35,7 +35,7 @@ struct Cli {
     #[arg(long = "relaunch-arg")]
     relaunch_arg: Vec<String>,
 
-    #[arg(long)]
+    #[arg(long, required_unless_present_any = ["recover", "protocol_version"])]
     sha256: Option<String>,
 
     #[arg(long)]
@@ -157,7 +157,7 @@ fn main() {
             relaunch,
             relaunch_args: args.relaunch_arg.clone(),
             expected_sha256: args.sha256.clone(),
-            readiness_timeout: args.sha256.as_ref().map(|_| Duration::from_secs(60)),
+            readiness_timeout: Some(Duration::from_secs(60)),
         },
     );
     if let Some(lock) = &lock_file {
@@ -190,5 +190,41 @@ fn main() {
             }
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_args() -> Vec<&'static str> {
+        vec![
+            "qt6-updater",
+            "--pid",
+            "1",
+            "--current",
+            "c.exe",
+            "--replacement",
+            "n.exe",
+        ]
+    }
+
+    #[test]
+    fn install_requires_sha256() {
+        // 설치 경로는 --sha256 없이 파싱 거부된다 (미검증 설치 방지).
+        let no_hash = base_args();
+        assert!(Cli::try_parse_from(no_hash.clone()).is_err());
+        let hash = "ab".repeat(32);
+        let mut with_hash = no_hash;
+        with_hash.extend(["--sha256", hash.as_str()]);
+        let cli = Cli::try_parse_from(with_hash).expect("sha256 present");
+        assert!(cli.sha256.is_some());
+    }
+
+    #[test]
+    fn recover_and_protocol_version_need_no_sha256() {
+        // 복구·프로토콜 조회는 해시 없이도 동작해야 한다.
+        assert!(Cli::try_parse_from(["qt6-updater", "--recover", "--pid", "1"]).is_ok());
+        assert!(Cli::try_parse_from(["qt6-updater", "--protocol-version"]).is_ok());
     }
 }

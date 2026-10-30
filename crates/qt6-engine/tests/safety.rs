@@ -236,6 +236,25 @@ fn missing_main_window_is_reported_not_silent() {
 }
 
 #[test]
+fn stale_generation_is_retired_once_not_reported_twice() {
+    // 구세대 항목은 퇴역 시 1회 NotOwned로 보고되고, 이후 restore_all에서는
+    // 다시 보고·저장되지 않아야 한다 (저널 팽창·반복 보고 방지).
+    use qt6_engine::RestoreJournal;
+    let mut fake = backend_with_banner();
+    let mut journal = RestoreJournal::new();
+    journal.record_hide(199652, 1111, 22222, "Qt6103QWindowIcon", true, 1);
+    let retired = journal.retire_stale_generations(5708, 99999);
+    assert_eq!(retired.len(), 1);
+    assert_eq!(retired[0].status, RestoreStatus::NotOwned);
+    let records = journal.restore_all(&mut fake, 5708, 99999);
+    assert!(
+        records.is_empty(),
+        "retired entries must not be re-reported: {records:?}"
+    );
+    assert!(journal.pending().is_empty());
+}
+
+#[test]
 fn unknown_pid_collects_nothing() {
     // U-case: 스냅샷이 타깃 PID 범위로 잘리므로 미지의 프로세스는 손대지 않는다.
     let mut engine = Engine::new();

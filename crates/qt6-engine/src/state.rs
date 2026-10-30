@@ -151,6 +151,13 @@ impl Engine {
         }
     }
 
+    /// 명시적 재적용·타깃 재시작: 차단기 래치를 푼다. 저널 타격 이력은
+    /// 유지되므로, 재등장이 반복되면 `note_respawn`이 다시 차단한다
+    /// (fail-closed 유지).
+    pub fn reset_respawn_circuit(&mut self) {
+        self.respawn_circuit_open = false;
+    }
+
     /// 영속 저널 불러오기. 파일이 없거나 손상됐으면 빈 저널로 시작한다.
     pub fn load_journal(&mut self, path: &std::path::Path) -> bool {
         let (journal, ok) = RestoreJournal::load(path);

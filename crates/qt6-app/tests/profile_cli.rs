@@ -24,8 +24,13 @@ fn cli_with_appdata() -> (Command, std::path::PathBuf) {
 #[test]
 fn stop_without_running_watcher_reports_and_leaves_no_request() {
     // 임시 APPDATA에서만 동작하므로 실제 사용자 데이터를 건드리지 않는다.
-    // 전제: 이 로그인 세션에 상주 감시기가 실행 중이지 않다 (단일 인스턴스
-    // 뮤텍스는 세션 단위라 APPDATA로 격리되지 않는다).
+    // 단일 인스턴스 뮤텍스는 세션 단위라 APPDATA로 격리되지 않으므로,
+    // 상주 감시기가 실행 중이면 이 테스트는 건너뛴다 (환경 전제).
+    #[cfg(windows)]
+    if qt6_win32::InstanceMutex::acquire().is_err() {
+        eprintln!("skip: watcher running in this session");
+        return;
+    }
     let (mut cmd, appdata) = cli_with_appdata();
     let output = cmd.arg("--stop").output().unwrap();
     assert!(output.status.success());
@@ -50,7 +55,10 @@ fn startup_status_reports_registry_state() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("startup: registered:") || stdout.contains("startup: not registered"),
+        stdout.contains("startup: registered:")
+            || stdout.contains("startup: not registered")
+            || stdout.contains("startup: stale:")
+            || stdout.contains("startup: disabled:"),
         "unexpected output: {stdout}"
     );
     let _ = std::fs::remove_dir_all(&appdata);

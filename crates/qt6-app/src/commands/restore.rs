@@ -35,6 +35,13 @@ pub fn run_restore(profile: &LayoutProfile, cli: &Cli, exit_after: bool) {
             Some(live) => engine.journal.prune_dead_entries(current_pid, &live),
             None => Vec::new(),
         };
+        // 구세대 퇴역: 상주 경로와 같은 기준으로 닫아, 단발 복원 반복 시
+        // 같은 NotOwned 항목이 다시 저장·재보고되며 저널이 커지는 것을 막는다.
+        records.extend(
+            engine
+                .journal
+                .retire_stale_generations(current_pid, current_start),
+        );
         records.extend(engine.restore(&mut backend, current_pid, current_start));
         let save_err = engine
             .save_journal(&paths.journal_file)

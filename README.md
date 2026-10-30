@@ -120,6 +120,7 @@ Windows PC용 **새로운 카카오톡 베타(Qt6 기반) 전용 광고 차단 �
 
 ### Q3. 시작프로그램 등록을 해제하고 싶어요.
 > 작업표시줄 트레이 아이콘을 우클릭하고 체크 표시되어 있는 **[시작프로그램 등록]**을 한 번 더 클릭하면 즉시 등록이 해제됩니다.
+> 폴더를 옮기거나 새로 받아 실행하면 등록된 경로가 달라져 재부팅에 실행되지 않을 수 있습니다. 이때는 체크가 꺼져 보이는데, **[시작프로그램 등록]**을 한 번 클릭하면 현재 위치로 다시 등록됩니다 (다음 실행 때 자동으로 고쳐지기도 합니다).
 
 ### Q4. 새로운 버전으로 업데이트는 어떻게 하나요?
 > 트레이 메뉴의 **[업데이트 확인]**을 누르면 최신 버전이 있는지 확인하여 알림으로 알려줍니다. 함께 들어있는 `qt6-updater.exe`가 안전한 업데이트를 지원합니다.
@@ -173,8 +174,9 @@ cargo build --release
 # target/release/kakaotalk-qt6-adblocker.exe
 # target/release/qt6-updater.exe
 
-# 3. 전체 단위 테스트 실행
+# 3. 전체 단위 테스트 실행 (+ 예제 서명 도구 테스트)
 cargo test --workspace
+cargo test -p qt6-app --example sign_update
 
 # 4. 개발 점검 스크립트 실행
 .\scripts\dev_check.ps1
@@ -190,3 +192,4 @@ cargo test --workspace
 
 본 프로젝트는 [MIT License](LICENSE)를 따릅니다.
 출처 및 이식 내역에 대한 상세 정보는 [docs/PROVENANCE.md](docs/PROVENANCE.md)에서 확인하실 수 있습니다.
+

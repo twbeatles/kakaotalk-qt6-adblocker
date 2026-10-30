@@ -24,7 +24,9 @@ pub fn run_apply(profile: &LayoutProfile, cli: &Cli) {
         let _config_guard = match qt6_win32::ConfigMutex::acquire() {
             Ok(g) => g,
             Err(_) => {
-                eprintln!("error: configuration is busy (another instance holds it)");
+                eprintln!(
+                    "error: configuration is busy (tray watcher holds it; stop the watcher first with --stop)"
+                );
                 exit_code_for(6);
             }
         };

@@ -184,7 +184,18 @@ impl RestoreJournal {
         let text = serde_json::to_string_pretty(&file)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         let tmp = unique_tmp(path);
-        std::fs::write(&tmp, text)?;
+        // rename 전 fsync: 전원 손실 시 tmp만 남고 저널이 비어 자가치유되는
+        // 경우를 줄인다 (디렉터리 fsync까지는 하지 않음).
+        {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&tmp)?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()?;
+        }
         std::fs::rename(&tmp, path)?;
         Ok(())
     }

@@ -120,6 +120,8 @@ static int qlist_items(const unsigned char buf[24], void **items, int cap) {
         return -1;
     if (size > cap)
         return -1;
+    if (data == NULL)
+        return -1;
     for (int64_t i = 0; i < size; i++)
         memcpy(&items[i], (const char *)data + i * 8, 8);
     return (int)size;
@@ -250,7 +252,7 @@ static int node_seen(void **seen, int n, void *obj) {
     return 0;
 }
 
-int qt_walk(ReflowNode *nodes, int *count, int *incomplete) {
+static int qt_walk_body(ReflowNode *nodes, int *count, int *incomplete) {
     unsigned char winbuf[24];
     void *windows[256];
     void *mains[8];
@@ -351,6 +353,22 @@ int qt_walk(ReflowNode *nodes, int *count, int *incomplete) {
     *count = n;
     *incomplete = limited;
     return 0;
+}
+
+/* SEH wrapper: the walk dereferences target-process Qt structures that may
+ * be corrupt. An access violation here must fence the round (no mutation),
+ * never crash the target process. Partial `nodes` output is ignored by the
+ * caller on nonzero return (payload.c: walk_and_validate). */
+int qt_walk(ReflowNode *nodes, int *count, int *incomplete) {
+    __try {
+        return qt_walk_body(nodes, count, incomplete);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (count != NULL)
+            *count = 0;
+        if (incomplete != NULL)
+            *incomplete = 1;
+        return RES_FENCE;
+    }
 }
 
 #define WM_APP_REFLOW_RUN (WM_APP + 0x3F1)

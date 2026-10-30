@@ -13,6 +13,10 @@ include!(concat!(env!("OUT_DIR"), "/reflow_payload.rs"));
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// 내장 레이아웃 실행기 프로토콜 버전. `native/reflow/reflow_proto.h`의
+/// `REFLOW_PROTOCOL`과 동기화한다 (한쪽을 바꾸면 다른 쪽도 바꾼다).
+pub const REFLOW_PROTOCOL: &str = "qt6-reflow/1";
+
 /// 내장 실행기 부재 시 사용자에게 보여줄 복구 안내.
 /// 스크립트명은 실제 파일(`scripts/build_native_reflow.ps1`)과 일치해야 한다.
 pub(crate) fn missing_helper_message() -> String {
@@ -196,6 +200,44 @@ pub struct ReflowRuntime {
     session_id: String,
 }
 
+/// 헬퍼 기동 전 프로토콜 대조. 불일치면 30초 초기화 대기를 타기 전에
+/// 즉시 명확한 에러로 실패한다.
+fn verify_helper_protocol(helper: &Path) -> Result<(), String> {
+    use std::io::Read as _;
+    let mut child = Command::new(helper)
+        .arg("--protocol-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("레이아웃 실행기 기동 실패: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(_) => break,
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("레이아웃 실행기 프로토콜 확인 시간 초과".to_string());
+            }
+        }
+    }
+    let mut out = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut out);
+    }
+    let _ = child.wait();
+    if out.trim() == REFLOW_PROTOCOL {
+        Ok(())
+    } else {
+        Err(format!(
+            "레이아웃 실행기 프로토콜 불일치 (expected {REFLOW_PROTOCOL}): scripts/build_native_reflow.ps1로 내장 실행기를 다시 빌드하세요"
+        ))
+    }
+}
+
 impl ReflowRuntime {
     /// 헬퍼가 정리를 유지 중인지 확인하고, 아니면 새로 기동해 적용을 기다린다.
     ///
@@ -252,6 +294,7 @@ impl ReflowRuntime {
             .open(self.control_dir.join("runtime.log"))
             .map_err(|e| e.to_string())?;
         let stderr = log.try_clone().map_err(|e| e.to_string())?;
+        verify_helper_protocol(&helper)?;
         let child = Command::new(helper)
             .arg("--apply")
             .arg("--hold")
@@ -328,6 +371,12 @@ impl ReflowRuntime {
                     break;
                 }
                 if Instant::now() >= deadline {
+                    // 응답 없는 헬퍼는 kill하고 핸들을 정리한다: 좀비로 두면
+                    // 다음 ensure_running 판단을 오염시킨다. 복원 없이 끝난
+                    // 흔적은 다음 시작의 비정상 종료 감지가 흡수한다.
+                    let _ = child.kill();
+                    self.child = None;
+                    self.target = None;
                     return Err("레이아웃 복원 응답 대기 시간 초과".to_string());
                 }
                 idle();
@@ -345,7 +394,19 @@ impl ReflowRuntime {
 
 impl Drop for ReflowRuntime {
     fn drop(&mut self) {
-        let _ = self.stop();
+        // 종료 경로(teardown)는 `stop_with`을 명시 호출하므로, Drop은 패닉 등
+        // 비정상 경로의 안전망이다. 여기서 대기하면 종료가 최대 15초 멈추므로
+        // 중지 요청 후 kill하고 기다리지 않는다. 복원 없이 끝난 흔적은 다음
+        // 시작의 비정상 종료 감지가 흡수한다.
+        if let Some(child) = &mut self.child {
+            let _ = fs::write(
+                self.control_dir.join("qt-reflow.stop"),
+                b"restore-and-detach",
+            );
+            let _ = child.kill();
+        }
+        self.child = None;
+        self.target = None;
     }
 }
 

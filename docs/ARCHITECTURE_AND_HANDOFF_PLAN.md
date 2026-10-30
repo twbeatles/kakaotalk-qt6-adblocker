@@ -16,13 +16,13 @@ kakaotalk-qt6-adblocker/
  │   ├─ schema.json             # 프로파일 JSON 스키마
  │   └─ beta-26.9.2.447.json    # 검증된 Qt6 베타 프로파일
  ├─ tests/
- │   ├─ oracle/                 # 독립 오라클 정답 정의
- │   └─ fixtures/               # positive / negative 합성 픽스처
+ │   └─ oracle/                 # 독립 오라클 정답 정의 (픽스처는 각 크레이트 tests/ 내 인라인)
  ├─ crates/
  │   ├─ qt6-core/               # 순수 평가·신호 판정·데이터 모델 (No I/O)
  │   ├─ qt6-win32/              # Win32 창 열거, 스레드 데스크톱 전환, WinEventHook, 안전 API
  │   ├─ qt6-engine/             # 상태 머신 (관찰 → 판정 → 안전 게이트 → 적용 → 복원)
- │   └─ qt6-app/                # CLI 인자 파싱, 로깅, 섀도우 모드, 복원 명령
+ │   ├─ qt6-app/                # CLI 인자 파싱, 로깅, 상주 감시, 복원 명령
+ │   └─ qt6-updater/            # 셀프 업데이트 헬퍼 (원자 교체·백업·롤백)
 ```
 
 ### 1.2 모듈별 책임 경계
@@ -42,7 +42,7 @@ kakaotalk-qt6-adblocker/
    - **`RestoreJournal`**: 숨긴 창 목록을 메모리 저널로 유지하고 종료 시 원상 복원.
 4. **`qt6-app` (엔트리포인트):**
    - CLI 명령어 제공 (`--inspect`, `--dump-tree`, `--shadow`, `--apply`, `--restore-and-exit`).
-   - 기본 실행 모드는 `--shadow` (관찰만 수행, mutation 0건).
+   - 기본 실행 모드는 레이아웃 확장 + 상주 감시 (bare 실행은 `watch`+`apply`로 자동 전환). `--shadow`는 변경 없는 관찰 전용 모드다.
 
 ---
 
@@ -189,17 +189,22 @@ SetWinEventHook(
 | `--self-check --json` | 환경, 데스크톱 바인딩, 타깃 프로세스 감지 상태 보고 |
 | `--inspect` | 현재 실행 중인 카카오톡 버전, PID, 서명, 발견된 창 트리 요약 출력 |
 | `--dump-tree --redact` | 전체 창 트리를 JSON 형식으로 덤프 (민감 텍스트 자동 마스킹) |
-| `--shadow` | **기본 모드**. 이벤트를 감시하고 차단 판정 결과만 로그/JSON으로 출력하며 실제 조작은 0건 |
+| `--shadow` | 관찰 전용 모드. 이벤트를 감시하고 차단 판정 결과만 로그/JSON으로 출력하며 실제 조작은 0건 |
 | `--apply` | 사용자가 명시한 경우에만 검증된 독립 광고 HWND를 `SW_HIDE`로 은닉 |
 | `--off` | 차단 동작을 끄고 현재 프로세스가 숨긴 모든 창을 `SW_SHOWNA`로 즉시 복원 |
 | `--restore-and-exit` | 복원 저널에 기록된 모든 창을 원상 복원한 후 프로세스 정상 종료 |
+| `--watch` | 상주 모드: 이벤트 기반 관찰/적용 루프 (Ctrl+C로 종료 시 복원) |
+| `--tray` | 트레이 상주 감시 (콘솔 유무와 무관하게 상주, 메뉴로 제어) |
+| `--stop` | 실행 중인 상주 감시기를 복원 후 종료 |
+| `--check-update` / `--update` | 서명된 업데이트 확인 / 다운로드·스테이징 후 헬퍼에 인계하고 종료 |
+| `--register-startup` / `--unregister-startup` / `--startup-status` | 로그인 자동 시작 등록 / 해제 / 실효 상태 확인 |
 
 ---
 
 ## 6. 후속 에이전트를 위한 단계별 구현 가이드
 
 1. **Step 1: Workspace 및 크레이트 뼈대 생성**
-   - 루트 `Cargo.toml`에 `qt6-core`, `qt6-win32`, `qt6-engine`, `qt6-app` 등록.
+   - 루트 `Cargo.toml`에 `qt6-core`, `qt6-win32`, `qt6-engine`, `qt6-app`, `qt6-updater` 등록.
    - Windows 의존성 크레이트: `windows = { version = "0.58", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }`, `crossbeam-channel = "0.5"`, `serde`, `serde_json`, `clap`.
 2. **Step 2: `qt6-core` 구현 및 독립 오라클 테스트 작성**
    - `model.rs`, `signals.rs`, `evaluate.rs` 작성.

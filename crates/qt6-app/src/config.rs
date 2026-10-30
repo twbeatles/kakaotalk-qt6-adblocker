@@ -21,7 +21,8 @@ pub const WATCH_STOP_FILE: &str = "watch-stop.request";
 /// 업데이트 매니페스트 서명 검증용 ed25519 공개키 (base64).
 ///
 /// 릴리스 서명키의 공개 부분. 비어 있으면 `check_for_update`·`--update`는
-/// fail-closed 로 거부된다. 비밀키는 리포지토리에 절대 포함하지 않는다
+/// fail-closed 로 거부된다 (현재는 발행된 공개키가 내장되어 있다).
+/// 비밀키는 리포지토리에 절대 포함하지 않는다
 /// (`%USERPROFILE%\.qt6adb\update_signing.key`에 별도 보관).
 pub const UPDATE_PUBLIC_KEY_B64: &str = "Xm80xOy4Z9ZwcpIBV+SKUqTzo4aP9h+pSGEj3Vttchs=";
 

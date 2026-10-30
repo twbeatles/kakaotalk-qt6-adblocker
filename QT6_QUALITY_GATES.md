@@ -213,7 +213,7 @@ I16 RespawnCircuitOpen: runaway reappearance => disable that surface
 | `privacy-artifacts` | 리포지토리/로그/릴리스 아카이브 텍스트 검사 | 개인정보 유출 방지 |
 | `kakao-beta-real` | **수동 세션만** | 실제 앱/광고 관측 및 조치 |
 
-`cargo` 명령은 각 새 프로젝트 `rust/` 폴더에서 실행한다. `cargo audit`/mutation tool/Qt dev 환경이 없다면 해당 lane을 **미구축/NOT_RUN**으로 명시한다. CI에서 Microsoft/GitHub 제공된 공개 runner에 개인 계정 로그인이나 카카오톡 개인정보가 섞인 artefact를 업로드하지 않는다.
+`cargo` 명령은 저장소 루트(워크스페이스 `Cargo.toml` 위치)에서 실행한다. `cargo audit`/mutation tool/Qt dev 환경이 없다면 해당 lane을 **미구축/NOT_RUN**으로 명시한다. CI에서 Microsoft/GitHub 제공된 공개 runner에 개인 계정 로그인이나 카카오톡 개인정보가 섞인 artefact를 업로드하지 않는다.
 
 ### 9.1 검증 보고 JSON 예시
 

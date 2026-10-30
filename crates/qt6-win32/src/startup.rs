@@ -6,6 +6,8 @@
 
 #![cfg(windows)]
 
+use std::path::{Path, PathBuf};
+
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_BINARY, REG_OPTION_NON_VOLATILE, REG_SZ,
@@ -18,6 +20,150 @@ const RUN_KEY: PCWSTR = w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run");
 const APPROVED_KEY: PCWSTR =
     w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
 const VALUE_NAME: PCWSTR = w!("KakaoTalkQt6AdBlocker");
+
+/// 로그인 자동 시작 등록의 실효 상태.
+///
+/// `Run` 값 존재만 보던 기존 판정은 "등록됐는데 재부팅하면 실행 안 됨"을
+/// 설명하지 못했다. 실제 현장 원인(재다운로드로 폴더가 ` (1)`로 바뀌어
+/// 등록 경로가 사라진 경우)을 잡기 위해 실행 경로 일치까지 본다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupState {
+    /// `Run`이 이 실행 파일을 가리키고 시스템 승인도 켜져 있다.
+    Current,
+    /// `Run` 값은 있으나 이 실행 파일이 아니다 (폴더 이동·재다운로드 등).
+    /// 재부팅하면 죽은 경로를 실행하려 하므로 시작되지 않는다.
+    Stale,
+    /// `Run` 값은 있으나 작업 관리자 등에서 사용 중지로 꺼져 있다.
+    /// 탐색기가 로그온 실행을 건너뛴다.
+    Disabled,
+    /// `Run` 값이 없다.
+    Missing,
+}
+
+impl StartupState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StartupState::Current => "current",
+            StartupState::Stale => "stale",
+            StartupState::Disabled => "disabled",
+            StartupState::Missing => "missing",
+        }
+    }
+}
+
+/// 등록 명령줄에서 실행 파일 부분만 꺼낸다.
+///
+/// `"C:\dir\app.exe" --tray` → `C:\dir\app.exe`,
+/// `C:\dir\app.exe --tray` → `C:\dir\app.exe`.
+/// 따옴표가 깨졌거나 비어 있으면 `None`.
+pub fn run_command_exe(command: &str) -> Option<PathBuf> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let exe = if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        rest[..end].trim()
+    } else {
+        trimmed.split_whitespace().next()?
+    };
+    if exe.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(exe))
+}
+
+fn normalize_exe(path: &Path) -> String {
+    let mut text = path.as_os_str().to_string_lossy().replace('/', "\\");
+    // `current_exe`가 돌려주는 확장 길이(`\\?\`) 접두를 벗긴다.
+    if let Some(rest) = text.strip_prefix("\\\\?\\UNC\\") {
+        text = format!("\\\\{rest}");
+    } else if let Some(rest) = text.strip_prefix("\\\\?\\") {
+        text = rest.to_string();
+    } else if let Some(rest) = text.strip_prefix("\\??\\") {
+        text = rest.to_string();
+    }
+    text = text.trim_end_matches('\\').to_string();
+    text.to_lowercase()
+}
+
+/// 두 경로가 같은 실행 파일을 가리키는가.
+///
+/// 표기 차이(대소문자·`/`·`\\?\` 접두)는 정규화하고, 그래도 다르면
+/// 8.3 짧은 이름·심링크 같은 경우를 위해 실제 파일 기준으로 확정한다.
+pub fn same_executable(a: &Path, b: &Path) -> bool {
+    if normalize_exe(a) == normalize_exe(b) {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => normalize_exe(&x) == normalize_exe(&y),
+        _ => false,
+    }
+}
+
+/// 레지스트리 값만으로 실효 상태를 판정한다 (순수 함수, 단위 테스트용).
+pub fn effective_startup_state(
+    run_command: Option<&str>,
+    approved_blob: &[u8],
+    current_exe: &Path,
+) -> StartupState {
+    let Some(command) = run_command else {
+        return StartupState::Missing;
+    };
+    if !startup_approved_is_enabled(approved_blob) {
+        return StartupState::Disabled;
+    }
+    match run_command_exe(command) {
+        Some(exe) if same_executable(&exe, current_exe) => StartupState::Current,
+        _ => StartupState::Stale,
+    }
+}
+
+/// 현재 실행 파일 기준 실효 상태 (레지스트리 읽기 포함).
+pub fn startup_state_for_current_exe() -> StartupState {
+    let command = get_run_command();
+    let approved = read_startup_approved();
+    let current =
+        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("kakaotalk-qt6-adblocker.exe"));
+    effective_startup_state(command.as_deref(), &approved, &current)
+}
+
+/// Disabled 상태에서 등록 경로까지 죽었으면 함께 알린다 (사용 중지 +
+/// 경로 이동이 겹치면 Disabled로만 보고돼 복구가 지연되기 때문).
+fn disabled_stale_note(command: &Option<String>) -> &'static str {
+    match command.as_deref().and_then(run_command_exe) {
+        Some(exe) => {
+            let current = std::env::current_exe()
+                .unwrap_or_else(|_| PathBuf::from("kakaotalk-qt6-adblocker.exe"));
+            if same_executable(&exe, &current) {
+                ""
+            } else {
+                "; registered path is also stale"
+            }
+        }
+        None => "; registered command is unreadable",
+    }
+}
+
+/// `--startup-status`·`--self-check`용 한 줄 요약.
+pub fn startup_status_line() -> String {
+    let command = get_run_command();
+    let state = startup_state_for_current_exe();
+    match state {
+        StartupState::Current => format!("startup: registered: {}", command.unwrap_or_default()),
+        StartupState::Missing => "startup: not registered".to_string(),
+        StartupState::Stale => format!(
+            "startup: stale: registered={} current={} (re-register to repair)",
+            command.unwrap_or_default(),
+            std::env::current_exe().unwrap_or_default().display()
+        ),
+        StartupState::Disabled => format!(
+            "startup: disabled: {} (re-register to re-enable){}",
+            command.as_deref().unwrap_or_default(),
+            disabled_stale_note(&command),
+        ),
+    }
+}
 
 pub fn startup_approved_is_enabled(data: &[u8]) -> bool {
     match data.first() {
