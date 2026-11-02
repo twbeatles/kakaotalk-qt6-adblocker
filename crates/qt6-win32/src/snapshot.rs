@@ -46,7 +46,10 @@ pub fn collect_snapshot<B: Win32Backend>(
         }
         // 타깃 보관 상한: 전역 열거를 먼저 자르면 다른 앱 창이 타깃 광고창을
         // 밀어내 탐지 누락(미차단)이 발생한다. 필터 뒤에 적용하고 초과분은
-        // `incomplete`으로 보고해 게이트가 fail-closed로 동작한다 (I06/I11).
+        // `incomplete`으로 보고한다 (I06/I11). 관찰(`Engine::shadow`)은 이 값을
+        // 라운드 전체 게이트에 넘긴다. 적용(`Engine::apply`)은 노드별 불완전만
+        // 게이트에 넘긴다: 빠진 창은 은닉 대상이 될 수 없고, 강한 판정은 메인
+        // 창·소유자·AdFit 근거를 모두 요구하므로 누락이 오탐을 만들지 않는다.
         if out.len() >= MAX_TOP_WINDOWS {
             stats.incomplete += 1;
             continue;

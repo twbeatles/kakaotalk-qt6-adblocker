@@ -45,7 +45,9 @@ pub struct WatchSession {
     /// 누적 복원 실패 수 (트레이 표시·초기화용).
     pub restore_failures: u32,
     /// 백그라운드 업데이트 확인 결과 수신단.
-    pub update_check: Option<crossbeam_channel::Receiver<String>>,
+    pub update_check: Option<crossbeam_channel::Receiver<super::round::UpdateCheckResult>>,
+    /// 마지막 확인에서 찾은 새 버전 (트레이 [업데이트 설치] 대상).
+    pub update_available: Option<String>,
     pub reflow: qt6_app::reflow::ReflowRuntime,
     /// 레이아웃 정리 실패 시 백오프 재시도 상태.
     pub reflow_retry: qt6_app::reflow::ReflowRetry,
@@ -76,7 +78,6 @@ impl WatchSession {
         // 가드는 세션 전체에 유지해야 하므로 의도적으로 해제하지 않는다.
         std::mem::forget(_config_guard);
 
-        let apply_mode = cli.apply;
         // 트레이 모드: `--tray` 강제, 또는 콘솔 없는 실행(더블클릭·로그인).
         let mut has_console = crate::runtime::ensure_console();
         if cli.tray && has_console {
@@ -100,10 +101,18 @@ impl WatchSession {
             ),
         }
         let _ = std::fs::remove_file(paths.watch_stop_request());
+        // 구버전이 명령줄에 고정한 관찰 모드(`--tray --shadow`)를 영속 의도로
+        // 옮긴다. 이번 실행의 `--shadow`는 이 등록에서 왔으므로 그대로 따른다.
+        crate::commands::startup::migrate_legacy_startup_mode();
+        // 차단 의도: 트레이 상주는 영속값을 따른다 (로그인 자동 시작·업데이트
+        // 후 재실행·더블클릭이 같은 의도로 시작한다). 콘솔 실행은 CLI 그대로.
+        let persisted = qt6_app::settings::AppSettings::load(&paths.settings_file).blocking_enabled;
+        let apply_mode = resolve_apply_mode(cli.apply, tray_mode, persisted);
+        let paused_by_user = tray_mode && cli.apply && !apply_mode;
         // 로그인 자동 시작 자가 복구: 폴더 이동·재다운로드로 등록 경로가
         // 깨졌으면 이번 실행 경로로 고쳐 다음 재부팅에 실행되게 한다.
         // (작업 관리자에서 끈 경우는 외부 의도로 보고 손대지 않는다.)
-        if let Some(command) = crate::commands::startup::heal_login_startup_if_wanted(!apply_mode) {
+        if let Some(command) = crate::commands::startup::heal_login_startup_if_wanted() {
             println!("startup healed: {command}");
         }
 
@@ -215,6 +224,8 @@ impl WatchSession {
                 "카카오톡 Qt6 광고 차단기",
                 if suspended {
                     "지원 확인되지 않은 카카오톡 빌드: 관찰만 합니다 (변경 없음)"
+                } else if paused_by_user {
+                    "차단이 꺼진 상태로 시작했습니다. 트레이 [차단 켜기]로 다시 켭니다"
                 } else if apply_mode {
                     "백그라운드에서 광고를 감시·차단합니다"
                 } else {
@@ -261,6 +272,7 @@ impl WatchSession {
             hidden_total: 0,
             restore_failures: 0,
             update_check: None,
+            update_available: None,
             reflow,
             reflow_retry: qt6_app::reflow::ReflowRetry::default(),
             paths,
@@ -270,6 +282,18 @@ impl WatchSession {
             stop_tx,
             tray,
         }
+    }
+
+    /// 레이아웃 헬퍼에 복원을 요청하고 기다린다. 대기(최대 15초) 동안에도
+    /// 트레이 메시지를 펌프해 메뉴·아이콘이 멈추지 않게 한다.
+    #[cfg(windows)]
+    pub fn stop_reflow(&mut self) -> Result<(), String> {
+        let tray = &self.tray;
+        self.reflow.stop_with(|| {
+            if let Some((t, _)) = tray {
+                t.pump();
+            }
+        })
     }
 
     /// 로그인 직후 탐색기가 늦게 뜨면 트레이 설치가 실패한다. 실패를
@@ -329,7 +353,7 @@ impl WatchSession {
         let (next_suspended, next_streak) =
             crate::runtime::next_suspend_state(self.suspended, self.suspend_streak, verified);
         if next_suspended && !self.suspended {
-            let _ = self.reflow.stop();
+            let _ = self.stop_reflow();
             println!("watch: build drift detected — suspending mutations");
         }
         if !next_suspended && self.suspended {
@@ -393,7 +417,7 @@ impl WatchSession {
                     );
                     self.retired.extend(retired);
                 }
-                let _ = self.reflow.stop();
+                let _ = self.stop_reflow();
                 // 새 세대는 실패 이력 없이 시작한다 (사용자 의도는 유지).
                 self.reflow_retry.reset();
                 self.engine.reset_respawn_circuit();
@@ -414,7 +438,7 @@ impl WatchSession {
     /// 닫은 뒤 대기 상태를 표시한다.
     #[cfg(windows)]
     fn release_target(&mut self) {
-        let _ = self.reflow.stop();
+        let _ = self.stop_reflow();
         if let Some(live) = qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE) {
             let pruned = self.engine.journal.prune_dead_entries(0, &live);
             if !pruned.is_empty() {
@@ -431,6 +455,18 @@ impl WatchSession {
                 "카카오톡이 종료됨: 다시 실행되면 이어서 차단합니다",
             );
         }
+    }
+}
+
+/// 이번 세션의 차단 의도.
+///
+/// 트레이 상주는 영속 의도(`persisted`)를 따르고, `--shadow`(`cli_apply`
+/// 거짓)는 언제나 관찰만 한다. 콘솔 실행은 사용자가 명시한 CLI를 따른다.
+pub fn resolve_apply_mode(cli_apply: bool, tray_mode: bool, persisted: bool) -> bool {
+    if tray_mode {
+        cli_apply && persisted
+    } else {
+        cli_apply
     }
 }
 
@@ -528,7 +564,19 @@ fn on_end_session() {
 
 #[cfg(test)]
 mod tests {
-    use super::{tray_retry_due, wait_for_target_with};
+    use super::{resolve_apply_mode, tray_retry_due, wait_for_target_with};
+
+    #[test]
+    fn tray_sessions_follow_the_persisted_intent() {
+        // 트레이: 영속 의도가 꺼져 있으면 기본 실행도 관찰로 시작한다.
+        assert!(resolve_apply_mode(true, true, true));
+        assert!(!resolve_apply_mode(true, true, false));
+        // `--shadow`는 의도와 무관하게 관찰만 한다.
+        assert!(!resolve_apply_mode(false, true, true));
+        // 콘솔 실행은 명시한 CLI 그대로다.
+        assert!(resolve_apply_mode(true, false, false));
+        assert!(!resolve_apply_mode(false, false, true));
+    }
 
     #[test]
     fn tray_retry_fires_once_due_then_reschedules() {

@@ -14,7 +14,8 @@
 
 #include <stdint.h>
 
-#define REFLOW_PROTOCOL "qt6-reflow/1"
+/* /2: adds LOADER_REPLACED and refuses remote ops after a stuck op. */
+#define REFLOW_PROTOCOL "qt6-reflow/2"
 
 /* State files inside the control dir (same names as the Python helper). */
 #define REFLOW_STATE_FILE "qt-reflow-state.json"
@@ -33,6 +34,10 @@
 #define ST_DETACHED "TARGET_DETACHED"
 #define ST_REIDENTIFY "REIDENTIFY_REQUIRED"
 #define ST_RESTORE_FAILED "RESTORE_FAILED"
+/* The owned Loader no longer exists in the live tree (KakaoTalk rebuilt
+ * its content): nothing of ours is left to restore. Clean, not a failure;
+ * the launcher re-applies to the new Loader at once. */
+#define ST_REPLACED "LOADER_REPLACED"
 
 /* Tree walk bounds. Raised over the agent's 1200/14: a populated chat
  * list holds thousands of legitimate delegate nodes nested deeper than

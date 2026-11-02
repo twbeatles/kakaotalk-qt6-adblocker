@@ -10,6 +10,7 @@ pub const MENU_RESET_FAILURES: usize = 1007;
 pub const MENU_OPEN_LOGS: usize = 1008;
 pub const MENU_OPEN_RELEASES: usize = 1009;
 pub const MENU_CHECK_UPDATE: usize = 1010;
+pub const MENU_INSTALL_UPDATE: usize = 1011;
 
 /// 트레이 메뉴 명령. 수신 측은 watch 루프이며, 적용·복원은 기존 게이트를
 /// 그대로 거쳐 실행된다 (메뉴 클릭 = 명시적 사용자 승인).
@@ -33,6 +34,8 @@ pub enum TrayCommand {
     OpenReleases,
     /// 백그라운드 업데이트 확인.
     CheckUpdate,
+    /// 확인된 새 버전 설치 (상주 감시기 복원·종료 후 교체).
+    InstallUpdate,
     /// 복원 후 종료.
     Quit,
 }
@@ -50,6 +53,7 @@ impl TrayCommand {
             MENU_OPEN_LOGS => Some(Self::OpenLogs),
             MENU_OPEN_RELEASES => Some(Self::OpenReleases),
             MENU_CHECK_UPDATE => Some(Self::CheckUpdate),
+            MENU_INSTALL_UPDATE => Some(Self::InstallUpdate),
             _ => None,
         }
     }
@@ -91,6 +95,7 @@ mod tests {
             (MENU_OPEN_LOGS, TrayCommand::OpenLogs),
             (MENU_OPEN_RELEASES, TrayCommand::OpenReleases),
             (MENU_CHECK_UPDATE, TrayCommand::CheckUpdate),
+            (MENU_INSTALL_UPDATE, TrayCommand::InstallUpdate),
         ];
         let mut ids: Vec<usize> = table.iter().map(|(id, _)| *id).collect();
         ids.sort_unstable();

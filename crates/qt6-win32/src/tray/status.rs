@@ -21,17 +21,43 @@ pub struct TraySnapshot {
     pub main_missing: bool,
     /// 최근 상태 한 줄 (폴백).
     pub last_status: String,
+    /// 기본(레이아웃 정리) 경로인가. 이 경로는 창을 숨기지 않으므로 광고·숨김
+    /// 카운터 대신 레이아웃 정리 상태를 보인다.
+    pub layout_mode: bool,
+    /// 레이아웃 실행기가 정리를 유지 중인가 (`layout_mode`에서만 의미).
+    pub layout_active: bool,
+    /// 확인된 새 버전. 있으면 메뉴 [업데이트 설치]가 켜진다.
+    pub update_available: Option<String>,
+}
+
+/// 차단 상태 한 줄. 레이아웃 정리 경로는 정리 유지 여부를, 외부 숨김
+/// 경로(`--no-reflow`)·관찰은 광고·숨김 카운터를 보인다.
+fn counter_line(snapshot: &TraySnapshot) -> String {
+    if snapshot.layout_mode && snapshot.enabled {
+        format!(
+            "차단 {} · {}라운드 · 레이아웃 {}",
+            on_off(snapshot.enabled),
+            snapshot.rounds,
+            if snapshot.layout_active {
+                "정리 유지 중"
+            } else {
+                "정리 대기"
+            },
+        )
+    } else {
+        format!(
+            "차단 {} · {}라운드 · 광고 {}건 · 숨김 {}건",
+            on_off(snapshot.enabled),
+            snapshot.rounds,
+            snapshot.confirmed_ads,
+            snapshot.hidden_total,
+        )
+    }
 }
 
 /// 알림 영역 툴팁 한 장 (NIF_TIP, 127 wchar 상한).
 pub fn tray_tooltip(snapshot: &TraySnapshot) -> String {
-    let mut text = format!(
-        "카카오톡 Qt6 광고 차단기\n차단 {} · {}라운드 · 광고 {}건 · 숨김 {}건",
-        on_off(snapshot.enabled),
-        snapshot.rounds,
-        snapshot.confirmed_ads,
-        snapshot.hidden_total,
-    );
+    let mut text = format!("카카오톡 Qt6 광고 차단기\n{}", counter_line(snapshot));
     if snapshot.restore_failures > 0 {
         text.push_str(&format!("\n복원 실패 {}건", snapshot.restore_failures));
     }
@@ -62,14 +88,11 @@ pub fn tray_status_balloon(snapshot: &TraySnapshot) -> String {
 pub fn tray_menu_lines(snapshot: &TraySnapshot) -> Vec<String> {
     let mut lines = vec![
         "카카오톡 Qt6 광고 차단기".to_string(),
-        format!(
-            "차단 {} · {}라운드 · 광고 {}건 · 숨김 {}건",
-            on_off(snapshot.enabled),
-            snapshot.rounds,
-            snapshot.confirmed_ads,
-            snapshot.hidden_total,
-        ),
+        counter_line(snapshot),
     ];
+    if let Some(version) = &snapshot.update_available {
+        lines.push(format!("새 버전 v{version} 설치 가능"));
+    }
     if snapshot.restore_failures > 0 {
         lines.push(format!(
             "복원 실패 {}건 (초기화 가능)",
@@ -121,7 +144,46 @@ mod tests {
             restore_failures: 2,
             main_missing: true,
             last_status: "관찰 중".into(),
+            ..TraySnapshot::default()
         }
+    }
+
+    #[test]
+    fn layout_mode_reports_layout_state_not_window_counters() {
+        // 레이아웃 정리 경로는 창을 숨기지 않으므로 0건 카운터를 보이지 않는다.
+        let mut snap = TraySnapshot {
+            enabled: true,
+            layout_mode: true,
+            layout_active: true,
+            rounds: 7,
+            ..TraySnapshot::default()
+        };
+        let tip = tray_tooltip(&snap);
+        assert!(tip.contains("레이아웃 정리 유지 중"), "{tip}");
+        assert!(!tip.contains("광고 0건"), "{tip}");
+        snap.layout_active = false;
+        assert!(tray_tooltip(&snap).contains("정리 대기"));
+        // 차단을 끄면 관찰 카운터로 돌아간다.
+        snap.enabled = false;
+        assert!(tray_tooltip(&snap).contains("광고 0건"));
+    }
+
+    #[test]
+    fn menu_lines_announce_available_update() {
+        let snap = TraySnapshot {
+            update_available: Some("0.2.0".into()),
+            ..TraySnapshot::default()
+        };
+        assert!(
+            tray_menu_lines(&snap)
+                .iter()
+                .any(|l| l.contains("새 버전 v0.2.0"))
+        );
+        assert!(
+            !tray_menu_lines(&TraySnapshot::default())
+                .iter()
+                .any(|l| l.contains("새 버전"))
+        );
     }
 
     #[test]

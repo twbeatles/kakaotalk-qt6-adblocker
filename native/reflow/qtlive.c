@@ -303,6 +303,10 @@ static int qt_walk_body(ReflowNode *nodes, int *count, int *incomplete) {
          * op at a time makes this safe (injector serializes ops). */
         static void *seen[WALK_MAX_NODES];
         static WalkFrame stack[WALK_MAX_NODES + 16];
+        /* Child buffer sized to the decoder's own cap: an item with more
+         * than a few hundred children (large Repeater) is valid and must
+         * not fence the whole walk. Static for the same reason as above. */
+        static void *kids[QLIST_MAX_ITEMS];
         int top = 0;
         if (root == NULL)
             return RES_FENCE;
@@ -313,7 +317,6 @@ static int qt_walk_body(ReflowNode *nodes, int *count, int *incomplete) {
         while (top > 0 && n < WALK_MAX_NODES) {
             WalkFrame fr;
             unsigned char childbuf[24];
-            void *kids[512];
             int nk;
             char cls[128], id[64];
             top--;
@@ -347,7 +350,7 @@ static int qt_walk_body(ReflowNode *nodes, int *count, int *incomplete) {
                 memset(childbuf, 0, sizeof(childbuf));
                 g_walk_diag = "walk:children";
                 g_qt.child_items(fr.obj, childbuf);
-                nk = qlist_items(childbuf, kids, 512);
+                nk = qlist_items(childbuf, kids, QLIST_MAX_ITEMS);
                 if (qlist_release(childbuf) != 0 || nk < 0)
                     return RES_FENCE;
                 for (int k = nk - 1; k >= 0; k--) {
@@ -394,9 +397,9 @@ int qt_walk(ReflowNode *nodes, int *count, int *incomplete) {
  * message makes the target thread run our work synchronously inside
  * SendMessageTimeout; no subclass state is left behind.
  *
- * Lifetime contract: the call lives in static storage (the injector
- * serializes ops, so one call is in flight at a time) and its state is
- * claimed atomically. When the send times out, the sender either abandons
+ * Lifetime contract: the call lives in static storage and its state is
+ * claimed atomically; a caller arriving while another call is in flight
+ * is refused (RES_FENCE, "marshal-busy") instead of sharing it. When the send times out, the sender either abandons
  * a call the GUI thread has not started (the hook then skips it) or waits
  * for the one it is running. The sender never returns while work() still
  * runs, so ctx (the caller's frame) and this DLL stay valid. */
@@ -405,6 +408,8 @@ int qt_walk(ReflowNode *nodes, int *count, int *incomplete) {
 #define MARSHAL_RUNNING 2
 #define MARSHAL_DONE 3
 #define MARSHAL_ABANDONED 4
+/* Claimed by a caller that is still filling g_call: the hook ignores it. */
+#define MARSHAL_SETUP 5
 
 static struct {
     HWND hwnd;
@@ -452,6 +457,14 @@ int qt_run_on_gui(HWND hwnd, qt_work_fn work, void *ctx) {
         || self == NULL) {
         snprintf(g_infra_diag, sizeof(g_infra_diag), "hook-self:%lu",
                  (unsigned long)GetLastError());
+        return RES_FENCE;
+    }
+    /* Single flight, enforced here rather than assumed: a remote op that
+     * outlived the injector's wait may still own g_call (and the static
+     * walk buffers). A second caller must not overwrite its state, steal
+     * its status, or replace its hook handle. */
+    if (InterlockedCompareExchange(&g_call_state, MARSHAL_SETUP, MARSHAL_IDLE) != MARSHAL_IDLE) {
+        snprintf(g_infra_diag, sizeof(g_infra_diag), "marshal-busy");
         return RES_FENCE;
     }
     g_call.hwnd = hwnd;

@@ -197,7 +197,7 @@ SetWinEventHook(
 | `--tray` | 트레이 상주 감시 (콘솔 유무와 무관하게 상주, 메뉴로 제어) |
 | `--stop` | 실행 중인 상주 감시기를 복원 후 종료 |
 | `--check-update` / `--update` | 서명된 업데이트 확인 / 다운로드·스테이징 후 헬퍼에 인계하고 종료 |
-| `--register-startup` / `--unregister-startup` / `--startup-status` | 로그인 자동 시작 등록 / 해제 / 실효 상태 확인 |
+| `--register-startup` / `--unregister-startup` / `--startup-status` | 로그인 자동 시작 등록 / 해제 / 실효 상태 확인. 등록 명령줄은 항상 `"<exe>" --tray`이며 차단 여부는 `qt6_settings.json`의 `blocking_enabled`(트레이 [차단 켜기/끄기]가 저장)를 따른다. `--register-startup --shadow`는 이 값을 꺼짐으로 기록한다 |
 
 ---
 

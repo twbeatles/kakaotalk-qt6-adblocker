@@ -48,10 +48,20 @@ fn prune_corrupt_backups(path: &Path) {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub schema_version: u32,
-    /// 로그인 자동 시작 등록 여부의 기록용 사본.
-    /// 동작 기준은 레지스트리(`HKCU\...\Run`)이며 이 값은 판정에 쓰지 않는다.
+    /// 로그인 자동 시작을 원하는가 (사용자 의도의 사본).
+    /// 등록 여부 표시의 기준은 레지스트리(`HKCU\...\Run`)다. 이 값은 상주
+    /// 시작 때 깨진 등록(Missing·Stale)을 자가 복구할지 정하는 데만 쓴다.
     /// 등록·해제·`--startup-status` 때 레지스트리에 맞춰 갱신된다.
     pub watch_on_startup: bool,
+    /// 트레이 상주의 차단 의도 (트레이 [차단 켜기/끄기]의 영속값).
+    /// 로그인 자동 시작·업데이트 후 재실행·더블클릭 모두 이 값으로 시작해
+    /// 등록 명령줄이 의도를 따로 고정하지 않는다. 구버전 파일은 켜짐으로 본다.
+    #[serde(default = "default_blocking_enabled")]
+    pub blocking_enabled: bool,
+}
+
+fn default_blocking_enabled() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -59,6 +69,7 @@ impl Default for AppSettings {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
             watch_on_startup: false,
+            blocking_enabled: default_blocking_enabled(),
         }
     }
 }
@@ -157,6 +168,27 @@ mod tests {
         .save(&path)
         .unwrap();
         assert!(AppSettings::load(&path).watch_on_startup);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_settings_default_to_blocking_enabled() {
+        // 차단 의도 필드가 없던 구버전 파일은 그대로 읽히고 켜짐으로 본다.
+        let dir =
+            std::env::temp_dir().join(format!("qt6adb-settings-legacy-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("s.json");
+        std::fs::write(&path, br#"{"schema_version":1,"watch_on_startup":true}"#).unwrap();
+        let s = AppSettings::load(&path);
+        assert!(s.watch_on_startup);
+        assert!(s.blocking_enabled);
+        AppSettings {
+            blocking_enabled: false,
+            ..s
+        }
+        .save(&path)
+        .unwrap();
+        assert!(!AppSettings::load(&path).blocking_enabled);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

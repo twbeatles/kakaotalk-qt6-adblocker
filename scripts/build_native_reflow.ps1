@@ -114,7 +114,7 @@ cl /nologo /utf-8 /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS "$native\session_lock_se
   & (Join-Path $workDir 'session_lock_selftest.exe')
   if ($LASTEXITCODE -ne 0) { throw 'Target session lock self-test failed' }
   $proto = & $exe --protocol-version
-  if ($LASTEXITCODE -ne 0 -or $proto.Trim() -ne 'qt6-reflow/1') { throw 'protocol mismatch' }
+  if ($LASTEXITCODE -ne 0 -or $proto.Trim() -ne 'qt6-reflow/2') { throw 'protocol mismatch' }
   & $exe --test-gates | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'fence self-test failed' }
   # SHA-256 oracle: independent Get-FileHash must agree with our implementation.

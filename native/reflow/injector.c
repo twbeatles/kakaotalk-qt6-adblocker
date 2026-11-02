@@ -991,12 +991,33 @@ restore_tail_body:
 restore_tail: {
             ReflowBlock res, fin;
             char extra[160];
+            int res_rc;
             memset(&res, 0, sizeof(res));
             res.op = OP_RESTORE;
             res.hwnd = (uint64_t)(uintptr_t)hwnd;
             res.loader_ptr = app.loader_ptr;
             res.value = 1; /* original visibility was visible */
-            if (run_remote_op(&sess, &res) != RES_OK || res.status != RES_OK) {
+            if (sess.unload_unsafe) {
+                /* An earlier op is still running inside the target and owns
+                 * the payload's call slot and walk buffers. Another op could
+                 * race it or report its result as ours: report the restore
+                 * as not done (the next launch adopts the live layout). */
+                fprintf(stderr, "Restore skipped: a remote op is still running in the target\n");
+                snprintf(extra, sizeof(extra), ",\"target_pid\":%lu,\"reason\":\"op-stuck\"",
+                         (unsigned long)pid);
+                write_state(o.control_dir, o.session_id, ST_RESTORE_FAILED, extra);
+                failed = 1;
+                goto restore_cleanup;
+            }
+            res_rc = run_remote_op(&sess, &res);
+            if (res_rc == RES_STALE && res.status == RES_STALE) {
+                /* The validated live tree holds a different Loader: ours is
+                 * gone and the new one was never hidden by us. */
+                fprintf(stderr, "Loader replaced by KakaoTalk; nothing to restore\n");
+                snprintf(extra, sizeof(extra), ",\"target_pid\":%lu", (unsigned long)pid);
+                if (write_state(o.control_dir, o.session_id, ST_REPLACED, extra) != 0)
+                    failed = 1;
+            } else if (res_rc != RES_OK || res.status != RES_OK) {
                 fprintf(stderr, "Restore failed; restart KakaoTalk to reset its original QML\n");
                 snprintf(extra, sizeof(extra), ",\"target_pid\":%lu", (unsigned long)pid);
                 write_state(o.control_dir, o.session_id, ST_RESTORE_FAILED, extra);
@@ -1014,6 +1035,7 @@ restore_tail: {
                 if (write_state(o.control_dir, o.session_id, ST_RESTORED, extra) != 0)
                     failed = 1;
             }
+restore_cleanup:
             unload_payload(&sess);
             if (lock != NULL) {
                 UnlockFile(lock, 0, 0, 1, 0);

@@ -10,7 +10,7 @@ use super::exit::exit_code_for;
 pub fn guard_single_instance() {
     #[cfg(windows)]
     {
-        match qt6_win32::InstanceMutex::acquire() {
+        match acquire_instance(resume_wait()) {
             Ok(_guard) => {
                 // 프로세스 종료까지 유지해야 하므로 의도적으로 해제하지 않는다.
                 std::mem::forget(_guard);
@@ -18,6 +18,34 @@ pub fn guard_single_instance() {
             Err(_) => {
                 reject_second_instance(super::console::ensure_console());
             }
+        }
+    }
+}
+
+/// 업데이트 실패 뒤 다시 띄운 상주는 아직 끝나지 않은 `--update` 프로세스가
+/// 뮤텍스를 쥐고 있으므로 잠시 기다린다. 표식은 자식에게 새지 않게 지운다.
+#[cfg(windows)]
+fn resume_wait() -> std::time::Duration {
+    let key = crate::commands::RESUME_DELAY_ENV;
+    if std::env::var_os(key).is_none() {
+        return std::time::Duration::ZERO;
+    }
+    // SAFETY: 시작 직후 단일 스레드에서 호출된다 (후크·트레이 스레드 생성 전).
+    unsafe { std::env::remove_var(key) };
+    std::time::Duration::from_secs(15)
+}
+
+/// `wait` 동안 단일 인스턴스 뮤텍스 확보를 다시 시도한다 (0이면 1회).
+#[cfg(windows)]
+fn acquire_instance(
+    wait: std::time::Duration,
+) -> Result<qt6_win32::InstanceMutex, qt6_win32::AlreadyRunning> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match qt6_win32::InstanceMutex::acquire() {
+            Ok(guard) => return Ok(guard),
+            Err(busy) if std::time::Instant::now() >= deadline => return Err(busy),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(200)),
         }
     }
 }

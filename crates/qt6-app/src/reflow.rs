@@ -15,7 +15,15 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 내장 레이아웃 실행기 프로토콜 버전. `native/reflow/reflow_proto.h`의
 /// `REFLOW_PROTOCOL`과 동기화한다 (한쪽을 바꾸면 다른 쪽도 바꾼다).
-pub const REFLOW_PROTOCOL: &str = "qt6-reflow/1";
+pub const REFLOW_PROTOCOL: &str = "qt6-reflow/2";
+
+/// 헬퍼가 복원할 것 없이 끝났음을 뜻하는 상태 (`reflow_proto.h`와 동기화).
+/// 카카오톡이 Loader를 다시 만들어 우리 소유분이 사라졌다: 실패가 아니며
+/// 즉시 새 Loader에 다시 적용한다.
+pub const STATE_LOADER_REPLACED: &str = "LOADER_REPLACED";
+
+/// 정상 종료로 보는 헬퍼 최종 상태. 이 외의 종료는 복원 미확인이다.
+pub const CLEAN_FINAL_STATES: [&str; 3] = ["RESTORED", "TARGET_DETACHED", STATE_LOADER_REPLACED];
 
 /// 내장 실행기 부재 시 사용자에게 보여줄 복구 안내.
 /// 스크립트명은 실제 파일(`scripts/build_native_reflow.ps1`)과 일치해야 한다.
@@ -80,7 +88,7 @@ fn read_state_status(control_dir: &Path) -> Option<(String, String)> {
 /// 이전 세션의 비정상 종료 흔적을 감지한다.
 ///
 /// 제어 상태가 `APPLIED_EXPERIMENT`로 멈춰 있으면 이전 프로세스가 복원 없이
-/// 죽은 것이다(정상 종료는 반드시 `RESTORED`·`TARGET_DETACHED`를 남긴다).
+/// 죽은 것이다(정상 종료는 반드시 [`CLEAN_FINAL_STATES`] 중 하나를 남긴다).
 /// 단일 인스턴스 가드가 살아있는 동시 실행을 막으므로, 이 흔적은 잔재다.
 /// 반환값: 잔재 세션 id.
 pub fn detect_unclean_shutdown(appdata: &Path) -> Option<String> {
@@ -99,7 +107,7 @@ pub fn stop_requested(appdata: &Path) -> bool {
 }
 
 /// 잔재 헬퍼에게 복원 후 분리를 요청한다. 이전 프로세스가 죽어 자식만
-/// 고아가 됐을 수 있으므로, 최대 `wait`까지 `RESTORED`·`TARGET_DETACHED`를
+/// 고아가 됐을 수 있으므로, 최대 `wait`까지 [`CLEAN_FINAL_STATES`]를
 /// 기다린다. 응답이 없어도 호출자는 새로 시작한다.
 pub fn nudge_stale_helper_to_restore(appdata: &Path, wait: Duration) {
     let control_dir = control_dir_for(appdata);
@@ -109,7 +117,7 @@ pub fn nudge_stale_helper_to_restore(appdata: &Path, wait: Duration) {
     let deadline = Instant::now() + wait;
     loop {
         match read_state_status(&control_dir) {
-            Some((_, status)) if status == "RESTORED" || status == "TARGET_DETACHED" => break,
+            Some((_, status)) if CLEAN_FINAL_STATES.contains(&status.as_str()) => break,
             _ => {}
         }
         if Instant::now() >= deadline {
@@ -253,11 +261,17 @@ impl ReflowRuntime {
         if self.target == Some((pid, start))
             && let Some(child) = &mut self.child
         {
-            return match child.try_wait().map_err(|e| e.to_string())? {
-                None if self.state_is("APPLIED_EXPERIMENT") => Ok(()),
-                None => Err("레이아웃 실행기 상태 변경: 재식별 필요".to_string()),
-                Some(code) => Err(describe_helper_exit(&self.control_dir, code)),
-            };
+            match child.try_wait().map_err(|e| e.to_string())? {
+                None if self.state_is("APPLIED_EXPERIMENT") => return Ok(()),
+                None => return Err("레이아웃 실행기 상태 변경: 재식별 필요".to_string()),
+                // 카카오톡이 Loader를 다시 만들었다: 실패로 세지 않고 아래에서
+                // 새 Loader에 바로 다시 적용한다.
+                Some(_) if self.state_is(STATE_LOADER_REPLACED) => {
+                    self.child = None;
+                    self.target = None;
+                }
+                Some(code) => return Err(describe_helper_exit(&self.control_dir, code)),
+            }
         }
         self.stop()?;
         if HELPER_BYTES.is_empty() {
@@ -341,6 +355,11 @@ impl ReflowRuntime {
         }
     }
 
+    /// 레이아웃 실행기를 붙잡고 있는가 (트레이 표시용; 생존 확인은 하지 않는다).
+    pub fn is_holding(&self) -> bool {
+        self.child.is_some()
+    }
+
     fn state_is(&self, status: &str) -> bool {
         fs::read(self.control_dir.join("qt-reflow-state.json"))
             .ok()
@@ -385,7 +404,10 @@ impl ReflowRuntime {
         }
         self.child = None;
         self.target = None;
-        if !self.state_is("RESTORED") && !self.state_is("TARGET_DETACHED") {
+        if !CLEAN_FINAL_STATES
+            .iter()
+            .any(|status| self.state_is(status))
+        {
             return Err("레이아웃 실행기의 복원 완료가 확인되지 않았습니다".to_string());
         }
         Ok(())
@@ -438,7 +460,7 @@ mod tests {
         assert_eq!(detect_unclean_shutdown(&dir), Some("s-1".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
 
-        for status in ["RESTORED", "TARGET_DETACHED"] {
+        for status in CLEAN_FINAL_STATES {
             let dir = appdata_with_state(status);
             assert_eq!(detect_unclean_shutdown(&dir), None);
             let _ = std::fs::remove_dir_all(&dir);
@@ -567,6 +589,29 @@ mod tests {
         retry.on_success(later);
         retry.on_success(later + RETRY_STABLE_RESET);
         assert_eq!(retry.failures(), 0);
+    }
+
+    #[test]
+    fn loader_replacement_counts_as_clean_end() {
+        // 우리 Loader가 사라진 종료는 복원 실패도, 비정상 종료 잔재도 아니다.
+        assert!(CLEAN_FINAL_STATES.contains(&STATE_LOADER_REPLACED));
+        let dir = appdata_with_state(STATE_LOADER_REPLACED);
+        nudge_stale_helper_to_restore(&dir, Duration::from_secs(2));
+        assert!(!control_dir_for(&dir).join("qt-reflow.stop").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn protocol_matches_native_header() {
+        let header = include_str!("../../../native/reflow/reflow_proto.h");
+        assert!(
+            header.contains(&format!("#define REFLOW_PROTOCOL \"{REFLOW_PROTOCOL}\"")),
+            "reflow_proto.h와 프로토콜 문자열이 같아야 한다"
+        );
+        assert!(
+            header.contains(&format!("#define ST_REPLACED \"{STATE_LOADER_REPLACED}\"")),
+            "Loader 교체 상태 문자열이 같아야 한다"
+        );
     }
 
     #[test]

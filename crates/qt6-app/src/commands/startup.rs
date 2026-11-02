@@ -6,35 +6,88 @@ use crate::cli::Cli;
 use crate::runtime::exit_code_for;
 
 /// 로그인 자동 시작 등록 명령줄을 만든다.
-/// 기본 트레이 실행은 광고 영역 정리, shadow=true면 관찰만 한다.
-pub fn startup_command_line(shadow: bool) -> String {
+///
+/// 차단 의도는 명령줄에 넣지 않는다: 트레이 상주는 시작할 때 설정 파일의
+/// 영속 의도(`blocking_enabled`)를 따른다. 명령줄에 모드를 고정하면 등록 뒤
+/// [차단 켜기/끄기]가 재부팅에 반영되지 않는다.
+pub fn startup_command_line() -> String {
     let exe =
         std::env::current_exe().unwrap_or_else(|_| PathBuf::from("kakaotalk-qt6-adblocker.exe"));
-    format!(
-        "\"{}\" --tray{}",
-        exe.display(),
-        if shadow { " --shadow" } else { "" }
-    )
+    format!("\"{}\" --tray", exe.display())
+}
+
+/// 구버전이 모드를 명령줄에 고정해 등록한 항목인가 (`--tray --shadow`).
+pub fn is_legacy_mode_command(command: &str) -> bool {
+    command.split_whitespace().any(|arg| arg == "--shadow")
+}
+
+/// 트레이 상주의 차단 의도를 영속 저장한다.
+pub fn persist_blocking_intent(enabled: bool) {
+    persist_blocking_intent_to(&qt6_app::config::runtime_paths(), enabled);
+}
+
+/// [`persist_blocking_intent`]의 경로 주입판 (상주 세션·테스트용).
+pub fn persist_blocking_intent_to(paths: &qt6_app::config::RuntimePaths, enabled: bool) {
+    use qt6_app::settings::AppSettings;
+    let mut settings = AppSettings::load(&paths.settings_file);
+    if settings.blocking_enabled != enabled {
+        settings.blocking_enabled = enabled;
+        if let Err(error) = settings.save(&paths.settings_file) {
+            qt6_app::log::log_event(
+                &paths.log_file,
+                &format!("blocking intent save failed: {error}"),
+            );
+        }
+    }
+}
+
+/// 구버전 등록(`--tray --shadow`) 이전: 명령줄에 고정된 관찰 모드를 영속
+/// 의도(꺼짐)로 옮기고 등록은 모드 없는 명령줄로 다시 쓴다. 사용자가 고른
+/// 결과(재부팅 시 관찰)는 그대로 유지되고, 이후 토글이 재부팅에 반영된다.
+/// 이 실행 파일의 등록일 때만 손댄다. 옮겼으면 `true`.
+#[cfg(windows)]
+pub fn migrate_legacy_startup_mode() -> bool {
+    let Some(command) = qt6_win32::get_run_command() else {
+        return false;
+    };
+    if !is_legacy_mode_command(&command)
+        || !matches!(
+            qt6_win32::startup_state_for_current_exe(),
+            qt6_win32::StartupState::Current
+        )
+    {
+        return false;
+    }
+    persist_blocking_intent(false);
+    let migrated = qt6_win32::set_run_command(&startup_command_line());
+    qt6_app::log::log_event(
+        &qt6_app::config::runtime_paths().log_file,
+        if migrated {
+            "startup migrated (mode moved to settings: blocking off)"
+        } else {
+            "startup migration failed (run entry not rewritten)"
+        },
+    );
+    migrated
 }
 
 /// 로그인 자동 시작을 등록한다. 성공 시 등록된 명령줄을 돌려준다.
 /// CLI·트레이 메뉴가 공유하는 단일 진입점이다.
-pub fn register_login_startup(shadow: bool) -> Result<String, String> {
+pub fn register_login_startup() -> Result<String, String> {
     #[cfg(not(windows))]
     {
-        let _ = shadow;
         return Err("startup registration requires Windows (Win32)".to_string());
     }
     #[cfg(windows)]
     {
         use qt6_app::settings::AppSettings;
         let paths = qt6_app::config::runtime_paths();
-        let command = startup_command_line(shadow);
+        let command = startup_command_line();
         if qt6_win32::set_run_command(&command) && qt6_win32::ensure_startup_approved_enabled() {
             let mut s = AppSettings::load(&paths.settings_file);
             s.watch_on_startup = true;
             let _ = s.save(&paths.settings_file);
-            qt6_app::log::log_event(&paths.log_file, "startup registered (tray; selected mode)");
+            qt6_app::log::log_event(&paths.log_file, "startup registered (tray)");
             Ok(command)
         } else {
             Err("failed to write startup entry".to_string())
@@ -92,7 +145,7 @@ pub fn login_startup_registered() -> bool {
 /// 작업 관리자에서 끈 경우(Disabled)는 외부 의도로 보고 손대지 않는다.
 /// 복구했으면 등록 명령줄을 돌려준다.
 #[cfg(windows)]
-pub fn heal_login_startup_if_wanted(shadow: bool) -> Option<String> {
+pub fn heal_login_startup_if_wanted() -> Option<String> {
     use qt6_app::config::runtime_paths;
     use qt6_app::log::log_event;
     use qt6_app::settings::AppSettings;
@@ -105,7 +158,7 @@ pub fn heal_login_startup_if_wanted(shadow: bool) -> Option<String> {
     }
     match qt6_win32::startup_state_for_current_exe() {
         StartupState::Current | StartupState::Disabled => None,
-        StartupState::Missing | StartupState::Stale => match register_login_startup(shadow) {
+        StartupState::Missing | StartupState::Stale => match register_login_startup() {
             Ok(command) => {
                 log_event(&paths.log_file, "startup healed (stale -> current)");
                 Some(command)
@@ -138,7 +191,9 @@ pub fn run_startup(cli: &Cli) {
             return;
         }
         if cli.register_startup {
-            match register_login_startup(cli.shadow) {
+            // `--shadow`는 이제 명령줄이 아니라 영속 의도(꺼짐)로 기록한다.
+            persist_blocking_intent(!cli.shadow);
+            match register_login_startup() {
                 Ok(command) => println!("startup: registered: {command}"),
                 Err(error) => {
                     eprintln!("error: {error}");
@@ -170,15 +225,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn startup_command_line_selects_tray_mode() {
-        // 등록된 명령줄은 항상 트레이 상주로 부팅한다.
-        let plain = startup_command_line(false);
-        assert!(plain.contains("--tray"), "{plain}");
-        assert!(!plain.contains("--shadow"), "{plain}");
-        assert!(plain.starts_with('"'), "{plain}");
+    fn startup_command_line_never_pins_a_mode() {
+        // 등록된 명령줄은 항상 트레이 상주로 부팅하고, 차단 의도는 설정이
+        // 정한다 (명령줄에 고정하면 이후 토글이 재부팅에 반영되지 않는다).
+        let command = startup_command_line();
+        assert!(command.contains("--tray"), "{command}");
+        assert!(!command.contains("--shadow"), "{command}");
+        assert!(!is_legacy_mode_command(&command), "{command}");
+        assert!(command.starts_with('"'), "{command}");
+    }
 
-        let shadow = startup_command_line(true);
-        assert!(shadow.contains("--tray"), "{shadow}");
-        assert!(shadow.contains("--shadow"), "{shadow}");
+    #[test]
+    fn legacy_shadow_registration_is_detected() {
+        assert!(is_legacy_mode_command(
+            r#""C:\Tools\kakaotalk-qt6-adblocker.exe" --tray --shadow"#
+        ));
+        assert!(!is_legacy_mode_command(
+            r#""C:\Tools\kakaotalk-qt6-adblocker.exe" --tray"#
+        ));
+        // 경로 일부가 비슷해도 인자 단위로만 본다.
+        assert!(!is_legacy_mode_command(
+            r#""C:\--shadow-dir\kakaotalk-qt6-adblocker.exe" --tray"#
+        ));
     }
 }

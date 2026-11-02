@@ -52,22 +52,29 @@ pub const ALREADY_RUNNING_BODY: &str = "이미 실행 중입니다.\n\n상주 �
 /// 조용히 끝나지 않게 메시지 박스로 알린다. 콘솔 실행은 호출자가
 /// stderr로 안내하고 이 함수는 쓰지 않는다.
 pub fn notify_already_running() {
-    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
+    show_message_box(ALREADY_RUNNING_TITLE, ALREADY_RUNNING_BODY, false);
+}
+
+/// 콘솔이 없는 실행(트레이에서 시작한 `--update` 등)의 결과 안내.
+/// 출력할 곳이 없으므로 메시지 박스로 알린다.
+pub fn show_message_box(title: &str, body: &str, is_error: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MessageBoxW,
+    };
     use windows::core::PCWSTR;
-    let title: Vec<u16> = ALREADY_RUNNING_TITLE
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let body: Vec<u16> = ALREADY_RUNNING_BODY
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let body: Vec<u16> = body.encode_utf16().chain(std::iter::once(0)).collect();
+    let icon = if is_error {
+        MB_ICONERROR
+    } else {
+        MB_ICONINFORMATION
+    };
     unsafe {
         let _ = MessageBoxW(
             None,
             PCWSTR(body.as_ptr()),
             PCWSTR(title.as_ptr()),
-            MB_OK | MB_ICONINFORMATION,
+            MB_OK | icon,
         );
     }
 }

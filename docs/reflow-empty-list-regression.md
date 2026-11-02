@@ -57,3 +57,16 @@ Qt의 빈 `QList`는 길이 0, 데이터 포인터 NULL인 정상 값이다. 기
 상주 감시기가 `APPLIED_EXPERIMENT`인 동안 다른 제어 폴더로 진단을 실행하면
 `Another reflow session owns this target`으로 거부됐으며, 기존 세션의 적용
 상태와 식별자가 유지되는 것을 확인했다.
+
+## 2026-11-02 감사 후속 (프로토콜 `qt6-reflow/2`)
+
+- 헬퍼 최종 상태에 `LOADER_REPLACED`가 추가됐다. 복원 요청이 `RES_STALE`(트리에
+  다른 Loader가 있음)로 거부되면 우리 소유분이 이미 사라진 것이므로 실패가
+  아니라 정상 종료로 기록하고, 상주는 실패 예산 없이 바로 다시 적용한다.
+- 원격 작업이 30초를 넘겨 `unload_unsafe`가 켜지면 같은 payload에 복원 요청을
+  더 보내지 않고 `RESTORE_FAILED`(`reason: op-stuck`)를 남긴다. payload의
+  `qt_run_on_gui`는 진행 중인 호출이 있으면 새 호출을 `marshal-busy`로 거부한다.
+- 트리 탐색의 자식 버퍼가 512개 고정에서 `QLIST_MAX_ITEMS`로 늘었다.
+- 회귀 검사: `marshal_selftest` case 4(동시 호출 거부), `walk_selftest`(자식 600개).
+  둘 다 수정 전 코드로 빌드하면 실패함을 확인했다.
+- 실기 검사(`live_reflow_check.ps1`)는 이 변경 이후 아직 다시 돌리지 않았다.

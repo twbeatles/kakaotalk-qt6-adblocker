@@ -37,7 +37,7 @@ pub use signature::embedded_signature_is_valid;
 #[cfg(windows)]
 pub use single_instance::{
     ALREADY_RUNNING_BODY, ALREADY_RUNNING_TITLE, AlreadyRunning, ConfigMutex, InstanceMutex,
-    notify_already_running,
+    notify_already_running, show_message_box,
 };
 pub use snapshot::{
     ADFIT_TOKEN, MAX_CHILD_DEPTH, MAX_CHILD_LINKS, MAX_TOP_WINDOWS, SnapshotBuilder, SnapshotStats,

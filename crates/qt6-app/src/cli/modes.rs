@@ -76,9 +76,9 @@ mod tests {
     fn tray_routing_defaults() {
         let bare = cli_of(&[]);
         assert!(is_bare_default(&bare));
-        // 더블클릭·시작프로그램(무콘솔) → 상주.
+        // 정규화 전 술어: 무콘솔 기본 호출 → 상주, 콘솔 기본 호출 → 상주 아님.
+        // (`main`은 정규화 뒤에 호출한다: 실제 경로는 아래 테스트가 고정한다.)
         assert!(should_enter_tray(false, &bare));
-        // 터미널 기본 호출 → 기존 1회성 shadow 유지.
         assert!(!should_enter_tray(true, &bare));
         // --tray는 콘솔 유무와 무관하게 상주.
         let tray = cli_of(&["--tray"]);
@@ -94,6 +94,29 @@ mod tests {
         assert!(!should_enter_tray(false, &apply));
         let shadow = cli_of(&["--shadow"]);
         assert!(!should_enter_tray(false, &shadow));
+    }
+
+    /// `main`과 같은 순서(정규화 → 상주 판정)로 최종 진입 경로를 구한다.
+    /// 반환: (상주 감시 진입, apply, 트레이 모드).
+    fn route(args: &[&str], has_console: bool) -> (bool, bool, bool) {
+        let mut cli = cli_of(args);
+        normalize_default_mode(&mut cli);
+        let watch = should_enter_tray(has_console, &cli) || cli.watch;
+        // `WatchSession::begin`의 판정과 동일하다.
+        let tray_mode = cli.tray || !has_console;
+        (watch, cli.apply, tray_mode)
+    }
+
+    #[test]
+    fn main_routing_after_normalization() {
+        // 더블클릭·로그인 자동 시작(무콘솔 기본) → 트레이 상주 + 정리.
+        assert_eq!(route(&[], false), (true, true, true));
+        // 터미널 기본 호출 → 콘솔 상주 감시 + 정리 (1회성 shadow가 아니다).
+        assert_eq!(route(&[], true), (true, true, false));
+        // 등록 명령줄(`--tray`) → 콘솔이 있어도 트레이 상주.
+        assert_eq!(route(&["--tray"], true), (true, true, true));
+        // `--tray --shadow` → 트레이 상주, 변경 없음.
+        assert_eq!(route(&["--tray", "--shadow"], false), (true, false, true));
     }
 
     #[test]

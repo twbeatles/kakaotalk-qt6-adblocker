@@ -30,7 +30,10 @@ I02 UnknownBuildNoTouch:  unverified exe/hash/signature => zero mutation
 I03 ProcessBoundary:     unapproved PID/creation-time => zero mutation
 I04 NormalViewNoTouch:    main/login/chat/settings/profile/media => never hide
 I05 UiaOnlyNoTouch:      UIA-only element without independent HWND => zero mutation
-I06 IncompleteNoTouch:    unknown/partial/timeout observation => zero mutation
+I06 IncompleteNoTouch:    unknown/partial/timeout observation of a candidate => zero mutation on it
+                          (windows missing from the snapshot cannot be hidden, and the strong
+                          signal set needs main window + owner + AdFit evidence, so omissions
+                          never promote another window to CONFIRMED_AD)
 I07 WeakSignalNoTouch:    position, Qt class, or text-only candidate => zero mutation
 I08 MutationOwnership:   restore only a window actually changed by this process
 I09 HandleReuseFence:    reused HWND/new PID/owner mismatch => zero mutation/restore

@@ -18,6 +18,7 @@ pub struct MenuFlags {
     pub open_logs: bool,
     pub open_releases: bool,
     pub check_update: bool,
+    pub install_update: bool,
 }
 
 impl MenuFlags {
@@ -32,6 +33,7 @@ impl MenuFlags {
         self.open_logs |= other.open_logs;
         self.open_releases |= other.open_releases;
         self.check_update |= other.check_update;
+        self.install_update |= other.install_update;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -42,7 +44,8 @@ impl MenuFlags {
             || self.reset_failures
             || self.open_logs
             || self.open_releases
-            || self.check_update)
+            || self.check_update
+            || self.install_update)
     }
 }
 
@@ -66,6 +69,7 @@ pub fn pump_tray(session: &WatchSession) -> MenuFlags {
                 qt6_win32::TrayCommand::OpenLogs => flags.open_logs = true,
                 qt6_win32::TrayCommand::OpenReleases => flags.open_releases = true,
                 qt6_win32::TrayCommand::CheckUpdate => flags.check_update = true,
+                qt6_win32::TrayCommand::InstallUpdate => flags.install_update = true,
                 qt6_win32::TrayCommand::ShowStatus => {
                     // 최근 한 줄만 띄우면 실패 시 exit 코드 문구만 보여
                     // 차단 상태와 헷갈린다. 헤더+최근 상태를 함께 보여준다.
@@ -128,7 +132,7 @@ pub fn wait_for_event(session: &WatchSession) -> bool {
 pub fn handle_menu_restore(session: &mut WatchSession) {
     use qt6_win32::RealWin32;
 
-    session.apply_mode = false;
+    set_blocking_intent(session, false);
     let tray = &session.tray;
     session.layout_error = session
         .reflow
@@ -191,7 +195,7 @@ pub fn plan_round(session: &mut WatchSession, menu_apply: bool) -> RoundPlan {
         } else {
             // 명시적 재적용: 실패 이력·백오프·차단기 래치 없이 바로 다시 시도한다.
             session.engine.reset_respawn_circuit();
-            session.apply_mode = true;
+            set_blocking_intent(session, true);
             session.layout_error = None;
             session.reflow_retry.reset();
             do_apply = true;
@@ -248,7 +252,7 @@ pub fn run_reflow_step(session: &mut WatchSession, menu_round: bool) {
 /// 멈춘다. 풍선은 첫 실패와 한도 도달 때만 띄운다 (재시도마다 알리지 않음).
 #[cfg(windows)]
 pub fn record_reflow_failure(session: &mut WatchSession, error: &str, now: std::time::Instant) {
-    let _ = session.reflow.stop();
+    let _ = session.stop_reflow();
     let retry = session.reflow_retry.on_failure(now);
     session.last_status = match retry {
         Some(delay) => format!(
@@ -268,11 +272,14 @@ pub fn record_reflow_failure(session: &mut WatchSession, error: &str, now: std::
     }
 }
 
-/// 로그인 자동 시작에 등록할 모드: 관찰 전용이면 true.
-/// 런타임 실패가 아니라 사용자 의도(`apply_mode`)만 따른다.
+/// 사용자 차단 의도를 바꾸고 영속 저장한다.
+///
+/// 트레이 메뉴(켜기/끄기·복원·1회 적용)만 호출한다. 런타임 실패는 이 값을
+/// 바꾸지 않는다. 저장값은 로그인 자동 시작·업데이트 후 재실행이 따른다.
 #[cfg(windows)]
-pub fn startup_registers_shadow(session: &WatchSession) -> bool {
-    !session.apply_mode
+pub fn set_blocking_intent(session: &mut WatchSession, enabled: bool) {
+    session.apply_mode = enabled;
+    crate::commands::startup::persist_blocking_intent_to(&session.paths, enabled);
 }
 
 /// 레거시 외부 은닉 경로 (`--no-reflow`).
@@ -364,6 +371,9 @@ pub fn tray_snapshot(session: &WatchSession) -> qt6_win32::TraySnapshot {
         restore_failures: session.restore_failures,
         main_missing: session.engine.main_missing(),
         last_status: session.last_status.clone(),
+        layout_mode: !session.no_reflow,
+        layout_active: session.reflow.is_holding() && session.layout_error.is_none(),
+        update_available: session.update_available.clone(),
     }
 }
 
@@ -388,15 +398,12 @@ pub fn sync_tooltip(session: &mut WatchSession) {
 #[cfg(windows)]
 pub fn handle_menu_toggle_enabled(session: &mut WatchSession) {
     if session.apply_mode {
-        session.apply_mode = false;
-        session.layout_error = session.reflow.stop().err();
+        set_blocking_intent(session, false);
+        session.layout_error = session.stop_reflow().err();
         session.reflow_retry.reset();
         session.last_status = "차단 중지 · 관찰 유지".to_string();
     } else if crate::runtime::verify_current_build(&session.profile, session.pid) {
-        session.apply_mode = true;
-        session.layout_error = None;
-        session.reflow_retry.reset();
-        session.last_status = "차단 시작".to_string();
+        enable_blocking_verified(session);
     } else {
         session.suspended = true;
         session.suspend_streak = 0;
@@ -405,6 +412,20 @@ pub fn handle_menu_toggle_enabled(session: &mut WatchSession) {
     if let Some((t, _)) = &session.tray {
         t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
     }
+}
+
+/// 전체 빌드 검증을 통과한 뒤 차단을 켠다.
+///
+/// 방금 검증을 통과했으므로 이전 드리프트로 남은 보류(`suspended`)도 푼다.
+/// 풀지 않으면 "차단 시작" 뒤 드리프트 검사 3회(약 90초)까지 적용이 멈춘다.
+#[cfg(windows)]
+pub fn enable_blocking_verified(session: &mut WatchSession) {
+    set_blocking_intent(session, true);
+    session.suspended = false;
+    session.suspend_streak = 0;
+    session.layout_error = None;
+    session.reflow_retry.reset();
+    session.last_status = "차단 시작".to_string();
 }
 
 /// 트레이 메뉴: 로그인 자동 시작 등록 토글.
@@ -421,7 +442,8 @@ pub fn handle_menu_startup(session: &mut WatchSession) {
             Err(error) => session.last_status = format!("시작프로그램 해제 실패: {error}"),
         }
     } else {
-        match register_login_startup(startup_registers_shadow(session)) {
+        // 모드는 명령줄에 고정하지 않는다: 재부팅 시 영속 의도를 따른다.
+        match register_login_startup() {
             Ok(cmd) => session.last_status = format!("시작프로그램 등록됨: {cmd}"),
             Err(error) => session.last_status = format!("시작프로그램 등록 실패: {error}"),
         }
@@ -497,6 +519,54 @@ pub fn dispatch_menu(session: &mut WatchSession, menu: &MenuFlags, open: fn(&str
     if menu.check_update {
         handle_menu_check_update(session);
     }
+    if menu.install_update {
+        handle_menu_install_update_with(session, spawn_update_process);
+    }
+}
+
+/// 업데이트 설치 프로세스(`--update`)를 띄운다. 그 프로세스가 이 상주
+/// 감시기에 복원·종료를 요청하고(`watch-stop.request`), 교체 뒤 새 버전을
+/// 다시 실행한다. 실패하면 이전 버전 상주를 다시 띄운다 (`update_cmd`).
+#[cfg(windows)]
+fn spawn_update_process() -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let exe = std::env::current_exe()?;
+    std::process::Command::new(exe)
+        .arg("--update")
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
+
+/// 트레이 메뉴: 확인된 새 버전 설치. `spawn` 주입으로 프로세스 없이 테스트한다.
+#[cfg(windows)]
+pub(crate) fn handle_menu_install_update_with(
+    session: &mut WatchSession,
+    spawn: fn() -> std::io::Result<()>,
+) {
+    let Some(version) = session.update_available.clone() else {
+        session.last_status = "먼저 [업데이트 확인]으로 새 버전을 확인하세요".to_string();
+        if let Some((t, _)) = &session.tray {
+            t.notify("업데이트 설치", &session.last_status);
+        }
+        return;
+    };
+    session.last_status = match spawn() {
+        Ok(()) => {
+            qt6_app::log::log_event(
+                &session.paths.log_file,
+                &format!("update install requested from tray: v{version}"),
+            );
+            format!("v{version} 설치를 시작합니다: 복원 후 종료하고 새 버전으로 다시 시작합니다")
+        }
+        Err(error) => format!("업데이트 설치 시작 실패: {error}"),
+    };
+    if let Some((t, _)) = &session.tray {
+        t.notify("업데이트 설치", &session.last_status);
+    }
 }
 
 /// 트레이 메뉴: 백그라운드 업데이트 확인. 결과는 다음 틱에 풍선으로 알린다.
@@ -518,33 +588,61 @@ pub fn handle_menu_check_update(session: &mut WatchSession) {
         }
         return;
     }
-    let (tx, rx) = bounded::<String>(1);
+    let (tx, rx) = bounded::<UpdateCheckResult>(1);
     session.update_check = Some(rx);
     std::thread::spawn(move || {
-        let message = match qt6_app::update::check_for_update() {
-            Ok(manifest) => format!(
-                "새 버전 v{}가 출시되었습니다. --update를 실행하면 이 상주 감시기를 복원·종료한 뒤 업데이트합니다.",
-                manifest.version
-            ),
-            Err(qt6_app::update::UpdateError::NoUpdate) => {
-                format!("이미 최신 버전입니다 ({}).", qt6_app::config::VERSION)
-            }
-            Err(error) => format!("업데이트 확인 실패: {error}"),
+        let result = match qt6_app::update::check_for_update() {
+            Ok(manifest) => UpdateCheckResult {
+                message: format!(
+                    "새 버전 v{}가 출시되었습니다. 트레이 [업데이트 설치]로 복원·종료 후 업데이트합니다.",
+                    manifest.version
+                ),
+                available: Some(manifest.version),
+                up_to_date: false,
+            },
+            Err(qt6_app::update::UpdateError::NoUpdate) => UpdateCheckResult {
+                message: format!("이미 최신 버전입니다 ({}).", qt6_app::config::VERSION),
+                available: None,
+                up_to_date: true,
+            },
+            Err(error) => UpdateCheckResult {
+                message: format!("업데이트 확인 실패: {error}"),
+                available: None,
+                up_to_date: false,
+            },
         };
         qt6_app::update::end_update();
-        let _ = tx.send(message);
+        let _ = tx.send(result);
     });
+}
+
+/// 백그라운드 업데이트 확인 결과: 풍선 문구 + 설치 가능한 새 버전.
+#[derive(Debug, Clone)]
+pub struct UpdateCheckResult {
+    pub message: String,
+    pub available: Option<String>,
+    /// 최신 확인 (이전에 찾은 새 버전 표시를 지운다).
+    pub up_to_date: bool,
 }
 
 /// 백그라운드 업데이트 확인 결과를 풍선으로 전달한다.
 #[cfg(windows)]
 pub fn poll_update_result(session: &mut WatchSession) {
-    let message = session
+    let result = session
         .update_check
         .as_ref()
         .and_then(|rx| rx.try_recv().ok());
-    if let Some(message) = message {
+    if let Some(UpdateCheckResult {
+        message,
+        available,
+        up_to_date,
+    }) = result
+    {
         session.update_check = None;
+        // 확인 실패는 이전에 찾은 새 버전을 지우지 않는다 (일시 네트워크 오류).
+        if available.is_some() || up_to_date {
+            session.update_available = available;
+        }
         if let Some((t, _)) = &session.tray {
             t.notify("업데이트 확인", &message);
         }
@@ -573,7 +671,13 @@ mod tests {
             "../../../../../profiles/beta-26.9.2.447.json"
         ))
         .expect("bundled profile parses");
-        let appdata = std::env::temp_dir().join(format!("qt6adb-round-{}", std::process::id()));
+        // 세션마다 고유 경로: 영속 의도(설정 파일)를 병렬 테스트가 공유하지 않게 한다.
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let appdata = std::env::temp_dir().join(format!(
+            "qt6adb-round-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         WatchSession {
             pid: 0,
             start: 0,
@@ -595,6 +699,7 @@ mod tests {
             hidden_total: 0,
             restore_failures: 0,
             update_check: None,
+            update_available: None,
             reflow: qt6_app::reflow::ReflowRuntime::default(),
             reflow_retry: qt6_app::reflow::ReflowRetry::default(),
             paths: qt6_app::config::RuntimePaths {
@@ -758,15 +863,19 @@ mod tests {
         assert_eq!(session.last_status, "릴리스 페이지 열기 실패");
     }
 
+    fn persisted_intent(session: &WatchSession) -> bool {
+        qt6_app::settings::AppSettings::load(&session.paths.settings_file).blocking_enabled
+    }
+
     #[test]
-    fn reflow_failure_keeps_user_intent_and_startup_mode() {
+    fn reflow_failure_keeps_user_intent() {
         let mut session = idle_session();
-        session.apply_mode = true;
+        set_blocking_intent(&mut session, true);
         let now = std::time::Instant::now();
         record_reflow_failure(&mut session, "레이아웃 실행기가 종료됨: 0", now);
-        // 실패는 의도를 끄지 않는다: 시작프로그램은 계속 정리 모드로 등록된다.
+        // 실패는 의도를 끄지 않는다: 재부팅도 계속 차단 모드로 시작한다.
         assert!(session.apply_mode);
-        assert!(!startup_registers_shadow(&session));
+        assert!(persisted_intent(&session));
         assert!(session.layout_error.is_some());
         // 백오프 동안은 재시도하지 않고, 간격이 지나면 다시 시도한다.
         assert!(!session.reflow_retry.due(now));
@@ -775,9 +884,125 @@ mod tests {
                 .reflow_retry
                 .due(now + qt6_app::reflow::RETRY_DELAYS[0])
         );
-        // 사용자가 명시적으로 끄면 그때만 관찰 모드로 등록된다.
-        session.apply_mode = false;
-        assert!(startup_registers_shadow(&session));
+    }
+
+    #[test]
+    fn toggling_blocking_persists_the_intent_for_next_launch() {
+        // ISSUE-001: 등록 뒤의 [차단 끄기/켜기]가 재부팅·재실행에 반영된다.
+        let mut session = idle_session();
+        set_blocking_intent(&mut session, true);
+        handle_menu_toggle_enabled(&mut session);
+        assert!(!session.apply_mode);
+        assert!(!persisted_intent(&session), "끈 의도가 저장돼야 한다");
+        enable_blocking_verified(&mut session);
+        assert!(session.apply_mode);
+        assert!(persisted_intent(&session), "켠 의도가 저장돼야 한다");
+    }
+
+    #[test]
+    fn menu_restore_persists_blocking_off() {
+        let mut session = idle_session();
+        set_blocking_intent(&mut session, true);
+        handle_menu_restore(&mut session);
+        assert!(!session.apply_mode);
+        assert!(!persisted_intent(&session));
+    }
+
+    #[test]
+    fn enabling_after_verification_clears_stale_suspension() {
+        // G5: 검증을 통과해 켰으면 이전 드리프트 보류로 적용이 멈추지 않는다.
+        let mut session = idle_session();
+        session.suspended = true;
+        session.suspend_streak = 2;
+        enable_blocking_verified(&mut session);
+        assert!(!session.suspended);
+        assert_eq!(session.suspend_streak, 0);
+        assert!(plan_round(&mut session, false).do_apply);
+    }
+
+    #[test]
+    fn layout_mode_snapshot_reports_layout_state() {
+        // ISSUE-003: 기본 경로는 창 카운터가 아니라 레이아웃 정리 상태를 보인다.
+        let mut session = idle_session();
+        session.apply_mode = true;
+        let snapshot = tray_snapshot(&session);
+        assert!(snapshot.layout_mode);
+        assert!(!snapshot.layout_active, "헬퍼가 없으면 정리 대기");
+        assert!(qt6_win32::tray_tooltip(&snapshot).contains("레이아웃 정리 대기"));
+        session.no_reflow = true;
+        assert!(!tray_snapshot(&session).layout_mode);
+    }
+
+    fn spawn_ok() -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn spawn_fail() -> std::io::Result<()> {
+        Err(std::io::Error::other("denied"))
+    }
+
+    #[test]
+    fn install_update_requires_a_found_version() {
+        let mut session = idle_session();
+        handle_menu_install_update_with(&mut session, spawn_ok);
+        assert!(
+            session.last_status.contains("업데이트 확인"),
+            "{}",
+            session.last_status
+        );
+        session.update_available = Some("9.9.9".into());
+        handle_menu_install_update_with(&mut session, spawn_ok);
+        assert!(
+            session.last_status.contains("v9.9.9 설치를 시작"),
+            "{}",
+            session.last_status
+        );
+        handle_menu_install_update_with(&mut session, spawn_fail);
+        assert!(
+            session.last_status.contains("시작 실패"),
+            "{}",
+            session.last_status
+        );
+    }
+
+    #[test]
+    fn update_result_keeps_found_version_on_transient_failure() {
+        let mut session = idle_session();
+        let send = |session: &mut WatchSession, result: UpdateCheckResult| {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            tx.send(result).unwrap();
+            session.update_check = Some(rx);
+            poll_update_result(session);
+        };
+        send(
+            &mut session,
+            UpdateCheckResult {
+                message: "new".into(),
+                available: Some("1.0.0".into()),
+                up_to_date: false,
+            },
+        );
+        assert_eq!(session.update_available.as_deref(), Some("1.0.0"));
+        // 일시 네트워크 오류는 찾아 둔 새 버전을 지우지 않는다.
+        send(
+            &mut session,
+            UpdateCheckResult {
+                message: "fail".into(),
+                available: None,
+                up_to_date: false,
+            },
+        );
+        assert_eq!(session.update_available.as_deref(), Some("1.0.0"));
+        // 최신 확인은 지운다.
+        send(
+            &mut session,
+            UpdateCheckResult {
+                message: "latest".into(),
+                available: None,
+                up_to_date: true,
+            },
+        );
+        assert!(session.update_available.is_none());
     }
 
     #[test]

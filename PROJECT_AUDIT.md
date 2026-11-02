@@ -1,356 +1,368 @@
-# Project Audit — kakaotalk-qt6-adblocker
+# Project Audit
 
-- 감사 일자: 2026-10-30 (UTC)
-- 대상 트리: `0.1.8` + 미커밋 작업 포함 (시작프로그램 실효판정·자가복구·트레이 재시도 변경분)
-- 감사 방식: 영역별 병렬 코드 감사(4개 영역, 전 크레이트 소스·테스트 직접 열람) + 본문 핵심 주장의 직접 재검증 + 게이트·테스트 실측
-- 주의: CodeGraph MCP는 이 환경에 없어 사용하지 않았으며, 사용했다고 기술하지 않는다. ripgrep 상당 검색과 직접 파일 열람으로 대체했다.
+- 감사 일자: 2026-11-02
+- 대상: `main` @ `a9c669c` (v0.1.8 + 2026-11-02 후속 커밋 3건: 스냅샷 순서·서브트리 탐색, 빈 Qt 자식 목록, 타깃별 세션 직렬화)
+- 방식: 문서 확인 → CodeGraph 탐색 → 핵심 파일 직접 열람 → 테스트·네이티브 셀프테스트 실행 → 이슈별 반증 시도
+- 범위 밖: 코드 수정 없음. 실제 카카오톡 대상 실기 스크립트는 실행하지 않음(아래 3절)
+- 이전 감사(2026-10-30, ISSUE-001~011)는 조치 완료 기록과 함께 git 이력(`a5433ef`의 `PROJECT_AUDIT.md`)에 있다. 이번 문서는 현재 트리 기준으로 새로 작성했다
 
-## 0. 조치 현황 (2026-10-30, 본 감사 후속 수정 — 아래 커밋에 반영)
+## 0. 조치 현황 (2026-11-02, 본 감사 후속 수정)
 
-| 이슈 | 조치 |
-| :--- | :--- |
-| ISSUE-001 | `qtlive.c`: `data == NULL` 검사 + `qt_walk` SEH 래퍼(`RES_FENCE` 반환). MSVC 네이티브 빌드·셀프테스트 통과 |
-| ISSUE-002 | heal 로그에서 실행경로 제거 (`startup healed (stale -> current)`) |
-| ISSUE-003 | `mask_title` 완전일치로 변경 + 테스트 전환(접두·접미·채팅제목 마스킹 단언) |
-| ISSUE-004 | 복원 타임아웃 시 헬퍼 kill+핸들 정리, `Drop` 비차단 분리 |
-| ISSUE-005·G2 | 단발 복원에 `retire_stale_generations` 통일 + 퇴역 1회 보고 회귀 테스트 |
-| ISSUE-006 | 헬퍼 `--sha256` 필수화(설치 경로) + handshake 상시화 + CLI 파싱 테스트 2건 |
-| ISSUE-007 | 백업 해시 사이드카(`*.old.sha256`): 교체 시 기록·성공 시 정리, 롤백 강제 대조·중단 복구 경고 후 진행 + 테스트 4건 |
-| ISSUE-008 | 기동 전 `--protocol-version` 대조(2초, 불일치 즉시 실패) |
-| ISSUE-009 | `window_text` → `SendMessageTimeoutW`(200ms, 실패 시 빈 문자열) |
-| ISSUE-010 | 데스크톱 바인딩을 트레이 창 생성 전으로 이동 + 결과 로그 |
-| ISSUE-011 | busy 메시지 안내 문구 + stop 테스트 러너 감지 시 skip |
-| G1 | `Engine::reset_respawn_circuit` + 명시 재적용·타깃 재시작 시 해제 |
-| G3 | 다중 타깃 경고 로그(최저 pid 감시 유지) |
-| G4 | Disabled 상태줄에 등록 경로 stale 병기 |
-| G5 | 저널 저장 `fsync` |
-| 문서 6건 | 기본 모드·CLI 표·뮤텍스명·LICENSE·게이트 경로·예제 테스트 정합화 |
+아래 본문(1~9절)은 감사 시점(`a9c669c`) 기준 기록이며 그대로 둔다. 조치 결과만 여기에 적는다.
 
-### 2026-11-02 로그 분석 후속 (아래 커밋에 반영)
+| 항목 | 조치 | 검증 |
+| :--- | :--- | :--- |
+| ISSUE-001 | 차단 의도를 `qt6_settings.json`의 `blocking_enabled`(구버전 파일은 켜짐)로 영속 저장한다. 트레이 [차단 켜기/끄기]·[숨긴 창 복원]·[지금 광고 적용]이 저장하고, 트레이 상주는 시작 시 이 값을 따른다(`resolve_apply_mode`). 시작프로그램은 항상 `"<exe>" --tray`로 등록한다. 구버전 `--tray --shadow` 등록은 상주 시작 때 의도 꺼짐으로 옮긴 뒤 다시 쓴다(`migrate_legacy_startup_mode`). CLI `--register-startup --shadow`는 의도 꺼짐으로 기록한다 | 단위 테스트: 토글·복원 영속, 의도 해석 5조합, 구버전 등록 감지, 등록 명령줄에 모드 없음, 구버전 설정 기본값 |
+| ISSUE-002 | payload `qt_run_on_gui`가 IDLE→SETUP CAS로 동시 진입을 거부한다(`marshal-busy`, RES_FENCE). injector는 `unload_unsafe` 이후 OP_RESTORE를 보내지 않고 `RESTORE_FAILED(reason=op-stuck)`를 기록한다 | `marshal_selftest` case 4 추가. 수정 전 `qtlive.c`로 빌드하면 case 4 실패(2초 대기 후 잘못된 결과), 수정 후 통과 |
+| ISSUE-003 | 레이아웃 정리 경로에서는 툴팁·메뉴 헤더가 "레이아웃 정리 유지 중/정리 대기"를 보인다. `--no-reflow`·차단 꺼짐은 기존 카운터를 유지한다 | `status.rs`·`round.rs` 단위 테스트 |
+| ISSUE-004 | OP_RESTORE가 RES_STALE(트리에 다른 Loader)을 돌려주면 새 상태 `LOADER_REPLACED`로 정상 종료한다. Rust는 이를 정상 종료로 보고 실패 예산·풍선 없이 곧바로 다시 적용한다. 상태 계약이 바뀌어 프로토콜을 `qt6-reflow/2`로 올렸다(Rust·C·CI·빌드 스크립트 동기화) | 프로토콜·상태 문자열 일치 테스트, 정상 종료 상태 테스트 |
+| G1 | 트레이 [업데이트 설치 (vX)] 메뉴 추가(확인으로 새 버전을 찾았을 때만 활성). 누르면 `--update` 프로세스를 띄우고, 그 프로세스가 상주를 복원·종료한 뒤 교체한다. `--update`가 실패하면 멈췄던 상주를 다시 띄우고(뮤텍스 해제를 최대 15초 대기), 콘솔이 없으면 메시지 박스로 알린다 | 단위 테스트: 설치 메뉴 전제·성공·실패, 일시 확인 실패가 찾은 버전을 지우지 않음 |
+| G3 | ISSUE-001 조치로 해결: 업데이트 후 재실행도 저장된 의도로 시작한다 | 위와 같음 |
+| G4 | 세션의 헬퍼 정지를 트레이를 펌프하는 `WatchSession::stop_reflow`로 통일(드리프트·재시작·대상 종료·실패 기록·토글) | 컴파일·기존 테스트 |
+| G5 | 검증 통과 후 차단을 켜면 남은 `suspended`/`suspend_streak`도 해제(`enable_blocking_verified`) | 단위 테스트 |
+| G6 | 트리 탐색 자식 버퍼를 512 고정에서 `QLIST_MAX_ITEMS`(정적)로 확대 | `walk_selftest`에 자식 600개 사례 추가. 수정 전 코드에서 실패, 수정 후 통과 |
+| D1·D2 | README 트레이 표시·메뉴·업데이트 절차(트레이 설치, `--update`, 헬퍼는 ZIP 재설치 필요)·재부팅 시 의도 유지 설명 갱신 | — |
+| D3 | 동작은 유지(반증 결과 오탐 불가)하고 `snapshot.rs` 주석과 `QT6_QUALITY_GATES.md` I06 정의를 실제 의미로 정정 | — |
+| D4 | `settings.rs` `watch_on_startup` 주석 정정 | — |
+| D5 | `main`과 같은 순서(정규화 → 상주 판정)로 최종 경로를 검증하는 `main_routing_after_normalization` 테스트 추가, 기존 테스트 주석 정정 | 단위 테스트 |
 
-- 검토한 로그: `evidence/private`·`evidence/public`의 2026-10-28 실기 기록 전건. HWND 숨김·복원·재적용 PASS, 리플로우 목록 904→1030px 확장 확인, 에러 로그 없음. 단, 단일 버전(26.9.2.447)·100% DPI·단일 세션 범위이며 장시간 유지·DPI 변경·버전업 이후는 미검증.
-- FIX-LOG-001 스냅샷 수집 순서 (`snapshot.rs`): 전역 512 truncate 후 PID 필터 → 타깃 광고창이 잘려 미차단. PID 필터 뒤에 타깃 보관 상한 적용, 초과분은 `incomplete` 보고(I06/I11). 탐색 깊이 4→6.
-- FIX-LOG-002 서브트리 탐색 (`real.rs`): 깊이 0 노드 제목 미검사(한 겹만 깊어져도 토큰을 `없음`으로 오보고), 타임아웃을 빈 문자열로 취급. `window_text_opt`로 실패·빈 제목 구분, 깊이 0도 검사.
-- 회귀 테스트 3건(구 코드에서 실패 확인 후 수정 적용): 타깃 외 600개 선열거 시 타깃 보관, 타깃 상한 초과 시 `incomplete`, 숨김 창 5홉 체인 깊이 검사.
-- 게이트: `fmt`·`clippy -D warnings`·`cargo test --workspace`·`sign_update` 예제 전부 통과. 네이티브 헬퍼 재빌드+셀프테스트 통과, 릴리스 재빌드 후 새 바이너리 `--self-check` 정상(프로파일 ok, `bundled_runtime: true`).
+**하지 않은 것과 이유**
+
+- G2(업데이터 자체 갱신): 매니페스트·서명 형식과 구버전 클라이언트 호환을 바꾸는 릴리스 프로토콜 변경이라 이번 범위에서 뺐다. 기존 헬퍼 프로토콜 대조가 호환되지 않는 조합을 막고, README에 ZIP 재설치 절차를 적었다.
+- G7(다중 카카오톡 프로세스): 카카오톡이 다중 실행을 지원하지 않는 추정 사항이라 코드를 바꾸지 않았다.
+- G8·G9: 설계상 fail-closed이거나 실기 검증 범위 문제라 코드 변경 대상이 아니다.
+- Phase 3의 상주 루프 오케스트레이션 분리(7절 9번)와 injector `run_remote_op` 주입 구조(10번)는 큰 구조 변경이라 하지 않았다. 대신 ISSUE-002·G6은 네이티브 셀프테스트로, ISSUE-001·003·G1·G5는 세션 단위 테스트로 고정했다.
+
+**검증 결과**: `cargo fmt`, `cargo clippy --workspace --all-targets -D warnings` 통과. `cargo test --workspace` 192개 통과(기존 178 + 신규 14), `sign_update` 예제 4개 통과. `build_native_reflow.ps1` 셀프테스트 전부 통과. 릴리스 빌드 후 `--self-check` 정상(`bundled_runtime: true`). 실제 카카오톡 대상 `live_reflow_check.ps1`은 실행하지 않았다(실사용 앱에 변경을 적용하므로 사용자가 직접 실행해야 한다).
+
+---
 
 ## 1. Executive Summary
 
 ### 프로젝트 전체 상태
 
-Windows 전용 Rust 네이티브 도구. 카카오톡 Qt6 베타(`KakaoTalkUI.exe`, 검증 빌드 26.9.2.447) 하단 광고 공간을 제거하고 채팅 목록을 확장한다. 5개 크레이트(`qt6-core` 순수 판정 / `qt6-win32` Win32 어댑터 / `qt6-engine` 상태 기계·저널·검증 / `qt6-app` CLI 진입점 / `qt6-updater` 셀프 업데이트 헬퍼)로 책임이 분리되어 있고, 관찰→판정→안전 게이트→적용→복원의 fail-closed 설계가 코드 전반에 일관되게 적용되어 있다.
+Windows 전용 Rust 도구로, 카카오톡 PC 베타(Qt6, `KakaoTalkUI.exe`)의 하단 광고 영역을 없애고 채팅 목록을 넓힌다. 기본 경로는 MSVC 네이티브 헬퍼가 검증된 카카오톡 프로세스에 payload DLL을 주입해 QML `bannerLoader`를 숨기는 방식이다. 대체 경로(`--no-reflow`)는 외부에서 광고 HWND를 `SW_HIDE`로 숨긴다.
+
+설계가 fail-closed로 일관된다. 해시 핀(exe + Qt DLL 4종), Authenticode 검증, 단일 인스턴스·PID별 세션 뮤텍스, 저널 기반 소유분 복원, 서명된 업데이트 매니페스트, rename-rename 교체 트랜잭션이 모두 갖춰져 있다. 이전 감사 지적 11건과 2026-11-02 로그 분석 결과도 코드에 반영되어 있다. 테스트는 Rust 178개 + 예제 4개 + 네이티브 셀프테스트 6종이 모두 통과한다.
 
 ### 전체 위험도
 
-**Acceptable (배포 전 정리 필요).** 핵심 안전 설계(게이트·저널·원자 교체·서명 업데이트)는 견고하고 게이트가 녹색이다. 다만 타깃 프로세스 안에서 동작하는 네이티브 코드의 방어 공백 1건(High)과 개인정보·복원·업데이트 경로의 Medium 7건을 확인했다. 데이터 유실·대규모 장애로 이어지는 Critical은 없다.
+**Low–Medium.** Critical·High 이슈는 찾지 못했다. 남은 문제는 특정 조건에서의 상태 불일치나 오보고(Medium 2건, Low 2건)다. 기능 자체를 망가뜨리거나 데이터를 손상시키는 결함은 없다.
 
-### 가장 중요한 문제 5개
+### 가장 중요한 문제
 
-1. [ISSUE-001] Qt 리스트 역참조 경로 SEH 미적용 — 손상된 힙에서 타깃(카카오톡) 크래시 가능 (High / Likely)
-2. [ISSUE-003] 제목 마스킹이 부분일치 우회로 채팅 제목 누출 (Medium / Confirmed)
-3. [ISSUE-002] 시작프로그램 자가복구 로그에 실행경로(PII) 그대로 기록 — "제목·경로 미기록" 주장과 충돌 (Medium / Confirmed)
-4. [ISSUE-007] 롤백·중단복구 경로의 백업 해시 미검증 (Medium / Confirmed)
-5. [ISSUE-006] readiness handshake가 sha256 유무에 종속 (Medium / Confirmed)
+1. [ISSUE-001] 로그인 자동 시작의 실행 모드(`--shadow` 여부)가 등록 시점에 고정됨: 나중에 차단을 켜거나 꺼도 반영되지 않고, 체크 표시도 모드를 보여주지 않음 (Medium / Confirmed)
+2. [ISSUE-002] 원격 op가 30초를 넘기면 injector가 같은 payload에 다음 op(OP_RESTORE)를 그대로 보냄: payload의 단일 비행 전제(static `g_call`/`g_hook`/`g_nodes`)가 깨져 복원 결과를 잘못 보고할 수 있음 (Medium / Likely, 발생 확률 낮음)
+3. [ISSUE-003] 기본(리플로우) 모드에서 트레이 툴팁·메뉴 헤더의 "광고 N건·숨김 N건"이 갱신되지 않음. README 설명과 다름 (Low / Confirmed)
+4. [ISSUE-004] Loader가 교체되는 정상 상황이 "Restore failed; restart KakaoTalk" 실패로 보고되고 재시도 예산을 씀 (Low / Likely)
 
 ### 데이터 손상/유실 가능성
 
-사용자 데이터(채팅·설정)를 직접 다루지 않으므로 사용자 데이터 유실 가능성은 사실상 없다. 업데이트 교체는 rename-rename + 중단 복구 + 해시 재검증(정상 경로)으로 커버된다. 다만 롤백·복구 경로만 해시 검증이 없어 변조·부분 손상된 백업을 설치할 수 있다([ISSUE-007]). 저널은 원자 저장 + 손상 시 자가치유되나 `fsync`가 없어 전원 손실 시 최근분이 유실될 수 있다(치명적 오적용으로는 이어지지 않음).
+**사실상 없음.** 사용자 데이터(채팅·카카오톡 파일·시스템 설정)는 건드리지 않는다. 앱 자체 상태 파일(저널·설정)은 임시파일 + `sync_all` + rename으로 저장하고, 손상되면 `.corrupt-*.bak`으로 옮긴 뒤 기본값으로 시작한다. 업데이트는 서명 매니페스트 → 다운로드 해시 → 교체 직전 재해시 → 백업 해시 사이드카 → 준비 handshake 실패 시 롤백 순서로 보호된다. ISSUE-002가 터지더라도 결과는 "레이아웃이 복원되지 않은 채 RESTORED로 기록"하는 수준이고, 카카오톡을 재시작하면 원상태로 돌아간다.
 
 ### 가장 먼저 수정할 영역
 
-네이티브 역참조 방어(`qtlive.c`), 진단 출력의 개인정보(마스크 규칙 + 자가복구 로그), 업데이트 롤백 경로의 해시 검증.
+1. 시작프로그램 등록 모드와 `apply_mode`의 동기화 (`commands/watch/round.rs`, `commands/startup.rs`)
+2. injector의 `unload_unsafe` 이후 원격 op 차단 (`native/reflow/injector.c`)
+3. 리플로우 모드의 트레이 카운터 의미 정리 (`commands/watch/round.rs`, `qt6-win32/src/tray/status.rs`)
+
+---
 
 ## 2. Project Understanding
 
 ### 프로젝트 목적
 
-새 카카오톡 PC 베타(Qt6, `KakaoTalkUI.exe`) 하단 광고 공간을 제거하고 채팅 목록을 확장한다. 기본값은 네이티브 리플로우 + 트레이 상주이며, `--no-reflow`(외부 Win32 숨김만), `--shadow`(변경 없는 관찰) 대체 경로가 있다. 관리자 권한 불필요(asInvoker), 설치된 카카오톡·hosts·DNS·네트워크는 변경하지 않는다.
+README 기준: 카카오톡 PC 베타(Qt6) 전용 광고 차단기. 설치·관리자 권한 없이 더블클릭으로 트레이에 상주하며, 하단 광고와 빈 공간을 없애고 종료할 때 원래대로 복원한다. `CLAUDE.md`·`AGENTS.md`는 저장소에 없다. 개발 규칙은 `QT6_QUALITY_GATES.md`(I01~I16 불변식), `docs/ARCHITECTURE_AND_HANDOFF_PLAN.md`, `docs/RELEASE.md`에 있다.
 
 ### 주요 entrypoint
 
-- `crates/qt6-app/src/main.rs` — 얇은 컴포지션 루트. 파싱(`cli/`) → 프로파일 로딩(`runtime/profile.rs`) → 분기(`commands/`).
-  종료 코드: 0 정상 / 2 지원 외 OS / 3 미검증 빌드 / 4 관찰 오류 / 5 복원 실패 / 6 권한·타깃 검증 실패.
-- `crates/qt6-updater/src/main.rs` — 셀프 업데이트 헬퍼 (`--protocol-version` / `--recover` / 교체 실행).
-- `crates/qt6-app/examples/sign_update.rs` — 오프라인 릴리스 서명 헬퍼.
-- `scripts/new_release.ps1` — 릴리스 진입점 (기본 드라이런).
+| Entrypoint | 역할 |
+| :--- | :--- |
+| `crates/qt6-app/src/main.rs` `main` | CLI 파싱 → `normalize_default_mode` → 명령 분기. 인자 없이 실행하면 `watch + apply`(트레이 상주 + 리플로우) |
+| `crates/qt6-app/src/commands/watch/mod.rs` `run_watch` | 상주 루프 (트레이·후크·라운드·teardown) |
+| `native/reflow/injector.c` `wmain` | 내장 헬퍼 `qt6-reflow-<digest>.exe`. 검증 → 주입 → inspect/apply → hold 루프 → restore |
+| `native/reflow/payload.c` `ReflowOp` | 카카오톡 프로세스 안에서 실행되는 유일한 export. GUI 스레드로 마샬링해 Qt 트리 탐색·`setVisible` 수행 |
+| `crates/qt6-updater/src/main.rs` | 셀프 업데이트 헬퍼 (교체 / `--recover` / `--protocol-version`) |
+| `crates/qt6-app/examples/sign_update.rs` | 오프라인 매니페스트 서명 도구 |
 
 ### 핵심 모듈
 
 | 모듈 | 책임 |
 | :--- | :--- |
-| `qt6-core` | 순수 판정. `evaluate`/`signals`/`profile`/`graph`/`model`. I/O 없음 |
-| `qt6-win32` | Win32 어댑터. `RealWin32`(읽기+`SW_HIDE`/`SW_SHOWNA`만) / `FakeWin32` / `hook`(WinEventHook) / `tray` / `process` / `startup`(실효판정) / `signature` / `single_instance` |
-| `qt6-engine` | `Engine`(관찰→게이트→적용→복원) / `gate`(MutationsSafetyGate) / `journal`(복원 저널, 영속+자가치유) / `verifier`(해시·서명·시작시각) |
-| `qt6-app` | `cli`+`runtime`(console/instance/target/profile/redact/suspend) / `commands`(watch 세션/라운드 포함) / `update`(서명 매니페스트·다운로드·스테이징) / `settings`·`log`·`config`·`reflow` |
-| `qt6-updater` | 원자적 교체 트랜잭션(`transaction`) + 준비 handshake + 롤백·복구 |
+| `qt6-core` | 순수 판정(`evaluate_with_profile`, 신호 5종 결합), 프로파일 스키마 |
+| `qt6-win32` | Win32 어댑터(스냅샷·창 조작·프로세스·서명·트레이·시작프로그램 레지스트리·뮤텍스) |
+| `qt6-engine` | 안전 게이트(`decide`), 상태 기계(`Engine`), 복원 저널, 타깃 검증 |
+| `qt6-app` | CLI·상주 세션·리플로우 런타임(`reflow.rs`)·업데이트·로그·설정 |
+| `qt6-updater` | rename-rename 교체, 백업 해시 사이드카, 준비 handshake, 롤백 |
+| `native/reflow` | injector EXE + payload DLL(리소스로 내장, 해시 핀) |
 
 ### 데이터 저장 방식
 
-`%APPDATA%\KakaoTalkQt6AdBlocker\` 아래에 저널 JSON(원자 저장, 스키마 버전, 손상 시 `.bak`), 설정 JSON, 1MB×3세대 회전 로그, `watch-stop.request`, `reflow-runtime\`(헬퍼·상태·`runtime.log`)를 둔다. 시작프로그램은 `HKCU\...\Run`(`KakaoTalkQt6AdBlocker`) + `StartupApproved\Run`에 등록하며, 실효 상태(Current/Stale/Disabled/Missing)를 판정해 UI 체크·토글·자가복구에 쓴다. 업데이트 중에는 `%TEMP%`에 스테이징 파일과 `qt6adb-update.lock`을 만든다.
+- `%APPDATA%\KakaoTalkQt6AdBlocker\`: `qt6_settings.json`(시작프로그램 의도 사본), `restore_journal.json`(레거시 HWND 은닉 저널), `qt6_adblock.log`(1MB × 3세대), `watch-stop.request`
+- `%APPDATA%\...\reflow-runtime\`: 헬퍼 EXE·payload DLL(다이제스트 이름), `qt-reflow-state.json`(세션 id + 상태), `qt-reflow.stop`, `runtime.log`, inspect/apply/restored 산출물
+- `HKCU\...\Run` + `StartupApproved\Run`: 로그인 자동 시작
+- `%TEMP%`: 업데이트 스테이징, `qt6adb-update.lock`(2시간 이상 지나면 회수)
+- DB는 없다
 
 ### 외부 의존성
 
-- 카카오톡 베타 프로세스(관찰·검증 대상, 수정 대상 아님. Reflow 모드에서는 내부 Qt 속성 변경용 헬퍼가 대상 프로세스에 로드됨)
-- GitHub Releases(업데이트 매니페스트·아티팩트, ed25519 서명 + URL 핀 + 해시·크기 검증)
-- Windows OS API(Win32, WinVerifyTrust, 레지스트리 HKCU Run, 트레이)
+`windows` 0.62, `ureq` 3.4(HTTPS, 타임아웃·재시도), `ed25519-dalek` 3.0(매니페스트 서명), `sha2`, `serde_json`, `clap`, `crossbeam-channel`. 네이티브 쪽은 MSVC + Windows SDK(`rc.exe`)만 쓴다. 대상인 카카오톡 Qt 6.10.3 DLL의 C++ mangled export에 직접 바인딩한다.
 
 ### 핵심 실행 흐름
 
-`CLI 파싱 → 프로파일 로드 → 단일/설정 뮤텍스 → 타깃 탐색·검증(해시·서명·시작시각) → 후크+주기 재평가 → 게이트 판정 → 적용(SW_HIDE·저널 기록·영속 저장) → 종료/복원`
+**기본(리플로우) 경로**
 
-업데이트 흐름: `run_update → guard_single_instance → try_begin_update → check_for_update(서명 검증) → prepare_update(파일 락·헬퍼 해석·프로토콜 확인·스트리밍 다운로드+해시) → lock 인계 → helper spawn → 프로세스 종료 → 헬퍼가 원자 교체`
+```
+main → normalize_default_mode(watch+apply) → run_watch
+  → WatchSession::begin
+      (단일 인스턴스·설정 뮤텍스 → 데스크톱 바인딩 → 시작프로그램 자가복구
+       → 트레이 → 타깃 탐색/대기 → verify_current_build → 후크 스레드
+       → 비정상 종료 흔적 정리 → 저널 로드)
+  → loop:
+      pump_tray → wait_for_event → refresh_target_on_restart → check_drift
+      → dispatch_menu / handle_menu_restore → plan_round
+      → run_reflow_step → ReflowRuntime::ensure_running
+          → (헬퍼 EXE 해시 스테이징 → --protocol-version → spawn --apply --hold)
+          → injector: verified_image → acquire_target_lock(PID 뮤텍스) → acquire_lock(파일)
+                      → stage_payload_dll → LoadLibrary 원격 스레드
+                      → OP_INSPECT → OP_APPLY → 1초 후 OP_INSPECT(기하 검증)
+                      → state=APPLIED_EXPERIMENT → hold(600ms마다 OP_MAINTAIN)
+          ← Rust는 state 파일의 session_id·status로 적용 여부 판단
+  → teardown: stop_with(stop 파일 → RESTORED 대기 15초) → 저널 복원 → exit(0|5)
+```
+
+**레거시 경로(`--no-reflow`)**
+
+```
+run_legacy_apply_step → detect_respawns → Engine::apply
+  → collect_snapshot(PID 필터 → 상한 512 → 서브트리 AdFit 토큰 깊이 6)
+  → evaluate_with_profile → gate::decide(I01~I16) → 생존·소유 재확인
+  → hide_window → journal.record_hide → save(fsync)
+```
+
+**업데이트 경로**
+
+```
+--update → check_for_update(서명·만료·URL 핀) → stop_running_watcher(복원·종료)
+  → prepare_update(락 → 헬퍼 스테이징 → 프로토콜 대조 → 스트리밍 다운로드+해시)
+  → launch_helper → exit(0)
+  → qt6-updater: 부모 종료 대기 → 중단 복구 → 재해시 → PreparedInstall.commit
+               → 새 앱 준비 handshake(60초) → 실패 시 롤백
+```
+
+---
 
 ## 3. Audit Coverage & Limitations
 
-### 실제 확인한 주요 모듈
+### 직접 확인한 주요 모듈
 
-- 전 크레이트 소스·테스트 직접 열람(영역별 분담, 본문 쟁점은 직접 재검증): `startup`(실효판정·등록/해제/승인키), `tray`(설치·재시도·ENDSESSION·펌프), `single_instance`, `hook`, `process`, `real`(서브트리 탐색), `desktop`, `signature`, `snapshot`, `main`·`modes`, watch `session`·`round`, `commands/startup`(heal·동기화), `stop`, `self_check`, `apply`·`restore`, `update/*`, `config`·`settings`·`log`·`reflow`, `gate`·`state`·`journal`·`verifier`, `transaction`·updater `main`·`lib`, `native/reflow` C 전체, `redact`·`target`·`suspend`·`instance`.
-- 문서: `README.md`, `QT6_QUALITY_GATES.md`, `docs/RELEASE.md`·`ARCHITECTURE_AND_HANDOFF_PLAN.md`·`PROVENANCE.md`·`FEASIBILITY.md`, `packaging/README.md`, `scripts/dev_check.ps1`, `.github/workflows/*.yml`, 전 크레이트 `Cargo.toml`, `rust-toolchain.toml`. `CLAUDE.md`·`AGENTS.md`는 저장소에 없어 대조 불가.
+전체 열람: `reflow.rs`(상단 345행), `watch/mod.rs`, `watch/session.rs`, `watch/round.rs`, `engine/state.rs`, `engine/journal.rs`, `engine/gate.rs`, `win32/snapshot.rs`, `core/evaluate.rs`, `native/reflow/injector.c`, `payload.c`, `qtlive.c`, `update/staging.rs`, `updater/main.rs`, `updater/lib.rs`(교체·handshake), `updater/transaction.rs`(상단), `runtime/instance.rs`, `runtime/target.rs`, `runtime/profile.rs`, `cli/modes.rs`, `main.rs`, `commands/{apply,restore,stop,update_cmd,startup}.rs`, `win32/single_instance.rs`, `win32/tray/status.rs`, `tray/mod.rs`(창 프로시저), `log.rs`, `settings.rs`(상단), `config.rs`.
 
-### 실행한 테스트 (직접 실행)
+부분 확인: `win32/startup.rs`(상태 판정), `win32/process.rs`(시작시각·PID 열거), `update/http.rs`(타임아웃·재시도), `update/manifest.rs`(함수 목록), CI·빌드 스크립트, `docs/reflow-empty-list-regression.md`.
 
-- `cargo fmt --all -- --check` → 종료 0
-- `cargo clippy --workspace --all-targets -- -D warnings` → 종료 0
-- `cargo test --workspace` → exit 101. 내역: qt6-app lib 34 통과, bin 27 통과, `profile_cli` 4 통과 + 1 실패(`stop_without_...`, 45초 `STOP_WAIT` 타임아웃). 실패는 이 세션에 상주 감시기가 실행 중이라 단일 인스턴스 뮤텍스가 잡혀 있는 환경 문제이며, 수정 전 원본 트리(stash)에서도 동일하게 실패함을 확인했다(회귀 아님).
-- `cargo test -p qt6-app --example sign_update` → 4 통과
-- `cargo test -p qt6-core -p qt6-win32 -p qt6-engine -p qt6-updater` → 전부 통과 (core 18, win32 lib 22 + 통합 fake 3 + startup_state 5, engine 24, updater lib 5 + swap 25). 총 정적 테스트 약 172개.
-- 읽기 전용 진단(임시 APPDATA): `--self-check` 종료 0, `--startup-status` 종료 0(`stale` 등록 표시).
+### CodeGraph로 분석한 호출 관계
 
-### 확인하지 못한 환경/외부 서비스
+- `codegraph_explore`를 1회 호출해 `run_watch → handle_menu_restore → Engine::restore` 흐름, `ReflowRuntime`·`stop_with`·`Session`·`acquire_target_lock` 원문과 blast radius를 확인했다. CodeGraph는 `run_watch`, `WatchSession`에 대해 "3홉 이내 테스트 없음"으로 보고했다. 상주 루프 오케스트레이션 자체는 단위 테스트가 없다는 뜻이고, 직접 확인한 결과와 같다.
+- 나머지 caller/callee는 직접 열람과 grep으로 보완했다(`register_login_startup`, `ConfigMutex::acquire` 등 사용처 전수 확인).
+- 한계: Rust ↔ native 경계(state 파일·stop 파일·CLI 인자)와 native ↔ Qt 경계(mangled export 호출)는 그래프 엣지로 잡히지 않는다. 이 구간은 수작업으로 추적했다.
 
-- 실제 재부팅→로그온 자동시작 e2e, 장시간 상주·버전 드리프트 실측
-- 타깃 프로세스 내 네이티브 헬퍼 동작·SEH·좀비 스레드 실측 (정적 감사만 수행)
-- `Wow64`/짧은이름/`REG_EXPAND_SZ` 등 레지스트리 실기 동작 (읽기 전용 감사이므로 코드·테스트 기반 판정)
-- 실제 GitHub Release 게시 경로
+### 실행한 테스트
 
-### CodeGraph 또는 분석상의 한계
+| 명령 | 결과 |
+| :--- | :--- |
+| `cargo test --workspace` | **178 passed, 0 failed** (qt6-app lib 34 / bin 27 / profile_cli 5, core 3+2+13, engine safety 21 / verifier 4, updater lib 5 / bin 2 / swap 29, win32 lib 23 / fake_snapshot 5 / startup_state 5) |
+| `cargo test -p qt6-app --example sign_update` | **4 passed** |
+| `scripts/build_native_reflow.ps1` | **성공**. walk·session lock·protocol·fence·sha256·GUI marshal 셀프테스트 모두 OK (`target/reflow-helper/qt6-reflow.exe` 재생성, 추적 파일 변경 없음) |
 
-- CodeGraph MCP 미사용(환경 부재). ripgrep 상당 검색 + 직접 열람으로 대체.
-- 정적 감사为主. 아래 이슈의 심각도는 코드 경로 도달 가능성과 영향으로 산정했고, 런타임 재현까지 한 것은 아니다.
+실행하지 않은 것: `cargo clippy`, `cargo fmt --check`, `scripts/live_reflow_check.ps1`, `scripts/live_apply_check.ps1`. 마지막 둘은 실제 카카오톡에 변경을 적용하므로 감사 제약(실사용 환경 변경 금지)에 따라 실행하지 않았다.
+
+### 확인하지 못한 환경
+
+- 실제 카카오톡 26.9.2.447 프로세스에 대한 주입·hold·복원 동작(문서상 실기 기록 `docs/reflow-empty-list-regression.md`, `evidence/public/*`만 참고)
+- GitHub Releases 네트워크 경로, 실제 서명키 교체 시나리오
+- 고DPI·다중 모니터·장시간(수일) 상주, 로그오프·절전 복귀
+- 다른 Windows 빌드(테스트 호스트는 Windows 11 26300 1대)
+
+### 분석상의 한계
+
+- ISSUE-002는 코드 흐름으로 경로를 확인했지만 재현하지는 못했다. 30초 넘게 걸리는 원격 op를 만들려면 실제 대상에서 GUI 스레드를 정지시켜야 한다.
+- Qt 내부 구조(QList·QString 레이아웃, vtable 첫 슬롯이 `metaObject`라는 가정)는 프로파일에 고정된 Qt 6.10.3에서만 유효하다. 해시 핀이 다른 빌드를 막으므로 이번 감사에서는 전제로 받아들였다.
+
+---
 
 ## 4. High-Risk Issues
 
-### [ISSUE-001] Qt 리스트 역참조 경로의 SEH 미적용
+### [ISSUE-001] 로그인 자동 시작 실행 모드가 등록 시점의 차단 상태로 고정됨
 
-- **위치:** `native/reflow/qtlive.c:114-126` (`qlist_items`), 호출자 `qt_walk` (`qtlive.c:253`)
-- **우선순위:** High
-- **신뢰도:** Likely
-- **문제:** `qlist_items`는 QList의 `size`는 상한(`QLIST_MAX_ITEMS`, cap)으로 검사하지만 `data` 포인터의 유효성은 검사하지 않고 `memcpy(&items[i], data + i*8, 8)`로 직접 역참조한다. `qstring_copy`(`qtlive.c:145-161`)는 `data == NULL`을 검사하지만 이 함수는 NULL 검사조차 없다.
-- **발생 조건:** 대상 Qt 힙이 손상되어 `data`가 무효 주소를 가리키는 경우. 페이로드는 대상 프로세스 안에서 실행되므로 접근 위반은 카카오톡 자체 크래시가 된다.
-- **영향:** 타깃(카카오톡) 프로세스 크래시. 정상 상태에서는 도달하지 않는다.
-- **근거:** 코드 직접 확인. 파일 내 `__try`는 `maintain_body` 호출부(`qtlive.c:553-555`)에만 있고 `qt_walk` 전체에는 SEH가 없다.
-- **반증 확인:** `size` 상한 검사는 있으나 포인터 유효성 보호가 아니다. `live_class_name` 등 다른 경로는 `obj == NULL` 검사가 있다. 정상 힙에서는 문제없음.
-- **호출/영향 범위:** `qt_walk` → `qlist_items`/`qstring_copy` → 상태 판단. 크래시 시 헬퍼 비정상 종료 → `reflow` 경로의 실패·백오프·잔재 처리로 흡수되나, 카카오톡 자체가 죽는 것은 막지 못한다.
-- **권장 수정 방향:** `data == NULL` 검사 + `IsBadReadPtr` 성격의 사전 검증(또는 `qt_walk` 전체를 `__try`로 감싸고 실패를 불완전 관찰로 보고). 크기만이 아니라 포인터도 검증한다.
-- **필요한 회귀 테스트:** 손상 QList 버퍼(`data=NULL`, 범위를 벗어난 size)에 대한 `qlist_items` 단위 테스트(네이티브 셀프테스트 패턴 `sha_selftest.c`·`marshal_selftest.c`에 추가). 입력: `{size=1, data=NULL}` → 기대: `-1` 반환, 크래시 없음.
-
-### [ISSUE-002] 시작프로그램 자가복구 로그에 실행경로(PII) 그대로 기록
-
-- **위치:** `crates/qt6-app/src/commands/startup.rs:110` (`heal_login_startup_if_wanted`)
+- **위치:** `crates/qt6-app/src/commands/watch/round.rs` `handle_menu_startup`(414–432), `handle_menu_toggle_enabled`(389–408) / `crates/qt6-app/src/commands/startup.rs` `startup_command_line`(10–18), `heal_login_startup_if_wanted`(95–118) / `crates/qt6-win32/src/startup.rs` `effective_startup_state`(105–121)
 - **우선순위:** Medium
-- **신뢰도:** Confirmed
-- **문제:** 복구 성공 시 등록 명령줄 전체(`"C:\Users\<사용자명>\..." --tray`)를 그대로 로그에 기록한다. `log.rs:1`의 "개인정보(창 제목·본문)는 기록하지 않는다" 주장 및 `inspect_build`의 경로 비공개 방침과 충돌한다.
-- **발생 조건:** Missing·Stale 상태에서 상주가 시작될 때마다 1회 기록.
-- **영향:** 사용자명 포함 절대경로가 로그 파일에 남아, 로그 공유 시 개인정보 노출.
-- **근거:** 코드 직접 확인. 실패 분기(`startup heal failed`)는 결과만 기록해 대조적으로 안전하다.
-- **반증 확인:** 로그 회전·권한으로 완화되지 않는다(파일 자체에 남음).
-- **호출/영향 범위:** `WatchSession::begin` → `heal_login_startup_if_wanted` → `log_event`. 트레이 토글 등록 로그(`startup registered`)도 동일 패턴인지 함께 점검할 것.
-- **권장 수정 방향:** 경로가 아니라 결과 상태만 기록 (`startup healed (stale -> current)`).
-- **필요한 회귀 테스트:** `heal` 동작의 로그 캡처 테스트는 파일 부작용이 있어, 대신 로그 메시지를 만드는 순수 함수 분리 + 사용자명·드라이브 문자 미포함 단언 테스트.
+- **신뢰도:** Confirmed (코드 흐름)
+- **문제:** 트레이 [시작프로그램 등록]은 그 순간의 `apply_mode`로 `"<exe>" --tray` 또는 `"<exe>" --tray --shadow`를 Run 키에 쓴다. 이후 [차단 끄기/켜기]는 `apply_mode`만 바꾸고 Run 키를 다시 쓰지 않는다. 등록 상태 판정(`effective_startup_state`)은 exe 경로만 비교하고 인자는 보지 않으므로, 메뉴 체크(✓)는 등록 모드가 현재 의도와 달라도 그대로 켜져 있다.
+- **발생 조건:** (a) 차단을 잠시 끈 상태(README 표현으로 "일시 중지")에서 시작프로그램을 등록하고, 나중에 차단을 다시 켠다. (b) 반대로 차단 중에 등록하고 나중에 끈다.
+- **영향:** (a)는 재부팅할 때마다 관찰 전용(`--shadow`)으로 떠서 광고가 차단되지 않는다. 트레이에 OFF로 표시되지만 사용자는 등록 후 "켜 두었다"고 생각한다. (b)는 사용자가 끈 차단이 재부팅 후 다시 켜진다. 어느 쪽도 데이터 손상은 없고, 다시 등록하면 해결된다.
+- **근거:** `round.rs:424` `register_login_startup(startup_registers_shadow(session))`는 등록할 때만 호출된다. `register_login_startup`의 호출부는 `round.rs:424`, `startup.rs:108`(Stale/Missing 자가복구), `startup.rs:141`(CLI) 세 곳뿐이다(grep 전수). `handle_menu_toggle_enabled`에는 Run 키 갱신이 없다. `effective_startup_state`는 `run_command_exe(command)`로 exe만 뽑아 `same_executable`로 비교한다.
+- **반증 확인:** 상주 시작 때 자가복구(`heal_login_startup_if_wanted`)가 있지만 `Missing·Stale`일 때만 동작하고, 등록이 `Current`이면 손대지 않는다. 그래서 모드 불일치는 고쳐지지 않는다. `round.rs`의 doc 주석("차단을 켜 두었으면 정리 모드, 껐으면 관찰 모드")은 등록 순간의 의도만 다루며, 이후 토글과 동기화한다는 보장은 없다. 테스트 `reflow_failure_keeps_user_intent_and_startup_mode`도 `startup_registers_shadow`의 반환값만 검증하고 Run 키 동기화는 다루지 않는다.
+- **호출/영향 범위:** `dispatch_menu → handle_menu_startup / handle_menu_toggle_enabled`, `WatchSession::begin → heal_login_startup_if_wanted`, `tray_snapshot.startup ← login_startup_registered`. 영향 모듈: qt6-app(watch, startup), qt6-win32(startup)
+- **권장 수정 방향:** 둘 중 하나를 고른다. (1) 등록 상태가 `Current`일 때 `handle_menu_toggle_enabled`에서 새 모드로 Run 키를 다시 쓴다. (2) 시작프로그램은 항상 `--tray`로 등록하고, 차단 의도는 `qt6_settings.json`에 영속 저장해 다음 기동 때 복원한다. (2)가 업데이트 후 재실행(5절 G3)과도 일관된다. 아울러 상태 판정에 "모드 불일치"를 구분해 체크 표시나 상태 줄에 드러낸다.
+- **필요한 회귀 테스트:** 순수 함수로 분리한 뒤 다음을 검증한다. `apply_mode=false`에서 등록 → `apply_mode=true`로 토글 → 등록 명령줄에 `--shadow`가 없어야 한다. 반대 방향도 같다. `effective_startup_state`에 `--shadow` 등록 + 현재 의도 apply를 넣으면 "Current"가 아닌 별도 상태(또는 불일치 플래그)가 나와야 한다.
 
-### [ISSUE-003] 제목 마스킹이 부분일치 우회로 채팅 제목 누출
+### [ISSUE-002] 원격 op 타임아웃 후 같은 payload에 후속 op를 보내 단일 비행 전제가 깨짐
 
-- **위치:** `crates/qt6-app/src/runtime/redact.rs:20-25` (`mask_title`), 테스트 `redact.rs:44-57`
+- **위치:** `native/reflow/injector.c` `run_remote_op`(528–536), hold 루프(945–962), `restore_tail`(991–1016) / `native/reflow/qtlive.c` `g_call`·`g_call_state`·`g_hook`(409–416), `qt_run_on_gui`(436–492) / `native/reflow/payload.c` `g_nodes`(28), `qt_walk_body`의 `static seen/stack`(304–305)
 - **우선순위:** Medium
-- **신뢰도:** Confirmed
-- **문제:** KEEP 문자열을 `contains` 부분일치로 살리므로, "카카오톡"을 포함한 모든 제목(예: `카카오톡 - 홍길동과의 채팅`)이 통째로 `dump_tree`·`shadow` 출력에 남는다. 카카오톡 창 제목은 사실상 항상 "카카오톡"을 포함하므로 마스킹이 의도대로 동작하지 않는다. 테스트가 `prefix {keep} suffix` 통과를 고정하고 있어 회귀망이 오히려 누출을 보호한다.
-- **발생 조건:** `--dump-tree`·`--shadow`·트레이 상태 출력에 채팅 상대 이름이 포함된 제목이 있는 경우.
-- **영향:** 진단 출력 공유 시 채팅 상대 식별 정보 노출.
-- **근거:** 코드·테스트 직접 확인.
-- **반증 확인:** `--no-redact` 명시 opt-out과 무관하게 기본 마스킹이 뚫린다. 진단 식별자(클래스명 등)는 살려야 하므로 단순 전체 마스킹이 답이 아님.
-- **호출/영향 범위:** `dump_tree`·`shadow`·툴팁/풍선 경로의 제목 출력 전부.
-- **권장 수정 방향:** KEEP은 완전일치(또는 허용 목록의 접두 식별자)만 살리고 나머지는 마스킹. 테스트의 `prefix/suffix` 케이스를 차단 케이스로 전환.
-- **필요한 회귀 테스트:** `mask_title("카카오톡 - 홍길동", true) == "***"`, `mask_title("카카오톡", true) == "카카오톡"` 단언.
+- **신뢰도:** Likely (경로는 코드로 확인, 재현은 못 함. 발생 확률 낮음)
+- **문제:** `run_remote_op`는 원격 스레드가 30초 안에 끝나지 않으면 `unload_unsafe=1`로 표시하고 -1을 돌려준다. 그 스레드는 카카오톡 안에서 계속 돌 수 있다. 그런데 hold 루프는 `op_rc`가 `RES_MARSHAL_TIMEOUT`(5)이 아니면 곧바로 `REIDENTIFY → restore_tail`로 가서 OP_RESTORE용 원격 스레드를 새로 만든다. 초기 적용 단계의 `post-apply inspect` 타임아웃도 `restore_and_fail`로 같은 일을 한다. payload는 "injector가 op를 직렬화한다"는 전제로 `g_call`, `g_hook`, `g_nodes`, `seen`, `stack`을 static 하나로 공유한다(`qtlive.c:397-402` 주석, `qtlive.c:302-303` 주석).
+- **발생 조건:** 원격 op 하나가 30초를 넘겨야 한다. `SendMessageTimeoutW`는 5초로 묶여 있으므로, (a) GUI 스레드가 우리 `work()`를 실행하는 도중 25초 넘게 멈추거나 (b) 원격 스레드 시작 자체가 로더 락 등으로 30초 넘게 지연될 때만 생긴다. 일반 사용에서는 드물다.
+- **영향:** 두 번째 스레드는 `g_call_state`를 `RUNNING`에서 `PENDING`으로 덮어쓰고 `g_hook`도 덮어쓴다. 그 결과로 나올 수 있는 경우는 다음과 같다.
+  - 첫 `work()`가 끝나며 쓴 `g_call.status`(예: RES_OK)를 두 번째 호출이 자기 결과로 읽는다. 실제로 실행되지 않은 RESTORE가 성공으로 보고되고 state가 `RESTORED`가 된다. 레이아웃은 숨겨진 채 남고, payload는 `unload_unsafe` 때문에 언로드되지 않는다.
+  - 첫 스레드가 덮어써진 `g_hook`(두 번째 스레드의 훅)을 해제하면서 원래 자기 훅 핸들이 카카오톡 GUI 스레드에 남는다. 훅 프로시저는 상태가 `PENDING`이 아니면 건너뛰므로 크래시로 이어지지는 않는다.
+  - Rust 쪽은 `RESTORED`를 정상 종료로 받아들인다(`reflow.rs:388`). 다음 기동의 비정상 종료 감지(`detect_unclean_shutdown`)도 이 상태를 놓친다.
+  카카오톡을 재시작하면 원상태로 돌아가므로 데이터 손상은 아니다.
+- **근거:** `injector.c:946-951`: 타임아웃 허용은 `op_rc == RES_MARSHAL_TIMEOUT && !sess.unload_unsafe`일 때만 적용된다. `run_remote_op` 타임아웃은 -1을 돌려주므로 바로 952행 실패 분기로 간다. `injector.c:999`: `restore_tail`은 `sess.unload_unsafe`를 확인하지 않고 `run_remote_op(&sess, &res)`를 호출한다. `qtlive.c:457-461`은 이미 진행 중인 호출이 있는지 확인하지 않고 `g_call`을 덮어쓴 뒤 `InterlockedExchange(..., MARSHAL_PENDING)`을 실행한다.
+- **반증 확인:** (1) `acquire_target_lock`(PID 뮤텍스)과 파일 락은 프로세스 사이 직렬화만 보장한다. 같은 injector 안의 연속 op는 막지 않는다. (2) `unload_unsafe`는 언로드만 막고 후속 op 발행은 막지 않는다(`unload_payload` 486–490). (3) payload의 상태 CAS는 늦게 도착한 메시지(ABANDONED)만 다루고, 동시 진입 두 개는 다루지 않는다. (4) `marshal_selftest.c`는 단일 호출과 타임아웃을 검사할 뿐 이 경로는 다루지 않는다.
+- **호출/영향 범위:** `wmain`(hold·restore_tail·restore_and_fail) → `run_remote_op` → 원격 `ReflowOp` → `qt_run_on_gui` → `reflow_hook_proc`. Rust 쪽 영향: `ReflowRuntime::stop_with`, `state_is`, `detect_unclean_shutdown`
+- **권장 수정 방향:** `sess.unload_unsafe`가 켜지면 그 세션에서는 원격 op를 더 보내지 않는다. 대신 `RESTORE_FAILED`(또는 새 상태 `OP_STUCK`)를 기록하고 detach만 한다. 그러면 Rust는 실패로 처리하고, 다음 시작의 adopt 경로가 레이아웃을 이어받는다. payload 쪽도 `qt_run_on_gui` 진입 때 `InterlockedCompareExchange(&g_call_state, PENDING, IDLE)`로 동시 진입을 거부하는 방어선을 하나 더 둔다.
+- **필요한 회귀 테스트:** `marshal_selftest.c` 확장. 첫 `work()`가 이벤트를 기다리며 멈춘 동안 두 번째 `qt_run_on_gui`를 호출하면 두 번째는 즉시 RES_FENCE를 돌려줘야 하고, 첫 호출 결과는 첫 호출자에게만 가야 한다. injector 쪽은 `run_remote_op`를 주입 가능한 함수 포인터로 빼낸 뒤, 타임아웃 후 OP_RESTORE를 보내지 않고 state가 `RESTORED`가 아님을 검사한다.
 
-### [ISSUE-004] reflow 복원 타임아웃 시 헬퍼 좀비 잔존
+### [ISSUE-003] 리플로우 모드에서 트레이 "광고 N건·숨김 N건"이 갱신되지 않음
 
-- **위치:** `crates/qt6-app/src/reflow.rs:315-343` (`stop_with`), `346-350` (`Drop`)
-- **우선순위:** Medium
-- **신뢰도:** Confirmed
-- **문제:** 복원 응답 대기 15초 초과 시 `Err`만 반환하고 자식 프로세스를 kill하지 않으며 `self.child` 핸들도 유지된다. 다음 `ensure_running` 판정에 좀비 핸들이 영향을 준다.
-- **발생 조건:** 헬퍼가 `restore-and-detach`에 15초 안에 응답하지 않을 때.
-- **영향:** 좀비 헬퍼 잔존 + 후속 라운드의 상태 판단 오염. 종료 경로(`teardown`) 지연에도 기여.
-- **근거:** 코드 직접 확인. 초기화 경로(`ensure_running` 30초)는 중단 시 `stop()`을 호출하나, 타임아웃 초과분은 kill이 없다.
-- **반증 확인:** `try_wait` 폴링·트레이 펌프 유지는 있으나 프로세스 회수는 없음. 타임아웃 빈도는 낮음.
-- **호출/영향 범위:** `run_reflow_step`·`handle_menu_restore`·`teardown` → `stop_with`/`stop`/`Drop`(`Drop`은 최대 15초 블로킹).
-- **권장 수정 방향:** 타임아웃 시 자식 kill 후 핸들 정리. `Drop`에서는 대기 없이 분리(detach)하고, 대기는 명시적 `stop` 호출자에게 맡긴다.
-- **필요한 회귀 테스트:** 응답 없는 가짜 자식(또는 모의 `Child`)에 대한 `stop_with` 타임아웃 테스트. 입력: 영원히 살은 자식 → 기대: `Err` + 핸들 `None` + 프로세스 종료 확인.
+- **위치:** `crates/qt6-app/src/commands/watch/mod.rs` 라운드 분기(71–84) / `round.rs` `run_shadow_step`(328–352), `tray_snapshot`(356–368) / `crates/qt6-win32/src/tray/status.rs` `tray_tooltip`·`tray_menu_lines`(27–80)
+- **우선순위:** Low
+- **신뢰도:** Confirmed (코드 흐름)
+- **문제:** `confirmed_last`는 `run_shadow_step`에서만, `hidden_total`은 `run_legacy_apply_step`에서만 갱신된다. 기본 모드(`apply_mode && !no_reflow`)에서 리플로우가 정상이면 매 라운드 `run_reflow_step`만 실행된다. 그래서 툴팁과 메뉴 헤더에는 계속 "광고 0건 · 숨김 0건"이 나오거나, 백오프 중 마지막 shadow 라운드의 값이 그대로 남는다.
+- **발생 조건:** 기본 실행(더블클릭·시작프로그램)에서 차단이 정상 동작하는 동안 늘 발생한다.
+- **영향:** README의 "아이콘 마우스 오버: … 차단된 광고 건수를 한눈에 확인"과 메뉴 예시("차단 ON · 광고 1건 정리 완료")와 맞지 않는다. 사용자가 차단이 안 된다고 오해하거나 잘못된 버그 보고를 낼 수 있다. 기능 자체에는 영향이 없다.
+- **근거:** `mod.rs:71-77`: 리플로우가 `due`이면 `run_reflow_step`만 실행된다. `run_reflow_step`(209–242)은 `confirmed_last`·`hidden_total`을 건드리지 않는다. `main_missing`도 `Engine::shadow/apply`에서만 갱신되므로 리플로우 모드에서는 낡은 값이 남는다.
+- **반증 확인:** 메뉴의 `last_status`에는 "하단 광고 영역 제거 · 채팅 목록 확장 중"이 정상으로 나온다. 다만 툴팁과 헤더 첫 줄은 카운터를 보여주고 상태 문구는 보여주지 않는다(`tray_tooltip`). 리플로우 모드에서 카운터를 대체하는 값은 없다.
+- **호출/영향 범위:** `run_watch → run_reflow_step / run_shadow_step → sync_tooltip → tray_snapshot → tray_tooltip / tray_menu_lines`
+- **권장 수정 방향:** 리플로우 모드용 지표를 둔다. 예를 들어 헬퍼의 `maintenance_count`나 "레이아웃 정리 유지 중 N분"을 state 파일로 전달해 표시하고, 리플로우 모드에서는 "광고/숨김" 카운터를 숨긴다. 그게 아니면 README의 툴팁·메뉴 설명을 실제 표시 형식에 맞춘다.
+- **필요한 회귀 테스트:** `tray_snapshot` 단위 테스트. `apply_mode=true, no_reflow=false`이고 리플로우 성공 상태인 세션에서 툴팁이 "광고 0건"을 포함하지 않아야 한다(또는 리플로우 지표를 포함해야 한다).
 
-### [ISSUE-005] 저널 NotOwned 항목 미종결로 복원 보고 반복·파일 팽창
+### [ISSUE-004] Loader 교체(REIDENTIFY)가 "Restore failed; restart KakaoTalk" 실패로 보고됨
 
-- **위치:** `crates/qt6-engine/src/journal.rs:297-306` (`restore_all`), `save` (`journal.rs:170-190`)
-- **우선순위:** Medium
-- **신뢰도:** Confirmed
-- **문제:** pid·시작시각 불일치(`NotOwned`) 분기는 `restored=true`를 표시하지 않고 보고만 한다. `save()`는 미복원 항목만 영속하므로, 세대 교체가 반복되면 같은 NotOwned 항목이 단발 `--off`/`--restore` 실행마다 다시 저장·재보고되고 저널이 팽창한다.
-- **발생 조건:** 타깃 재설치·PID 재사용 등으로 세대가 바뀌고 단발 복원을 반복 실행할 때.
-- **영향:** 저널 팽창 + 매번 동일한 미복원 보고. 오적용은 아니다.
-- **근거:** 코드 직접 확인. `AlreadyGone`·비가시 분기는 `restored=true`로 종결하는 것과 대조적이다.
-- **반증 확인:** 상주 경로(`session.rs`)는 `retire_stale_generations`로 구세대를 정리하나, 단발 경로(`restore.rs:34-38`)는 `prune_dead_entries`만 호출하고 retire를 호출하지 않아 이 문제가 남는다.
-- **호출/영향 범위:** `run_restore`(단발) → `Engine::restore` → `restore_all` → `save_journal`.
-- **권장 수정 방향:** `NotOwned`도 종결 표시하거나(재보고 방지), 단발 복원에도 `retire_stale_generations`를 호출해 세대 퇴역 경로를 통일한다.
-- **필요한 회귀 테스트:** pid 불일치 저널에 대한 `restore_all` 2회 호출 테스트. 입력: 구세대 항목 → 기대: 2회차 보고에서 중복 NotOwned 없음(또는 retire로 정리됨).
+- **위치:** `native/reflow/injector.c` hold 루프(952–961) → `restore_tail`(999–1003) / `native/reflow/payload.c` `work_restore`(273–285) / `crates/qt6-app/src/reflow.rs` `describe_helper_exit`(64–70) / `round.rs` `record_reflow_failure`(250–269)
+- **우선순위:** Low
+- **신뢰도:** Likely (흐름은 코드로 확인. 실제 Loader 교체 빈도는 미확인)
+- **문제:** `OP_MAINTAIN`이 `loader-invalid`(소유 Loader 계통이 바뀜)를 보고하면 injector는 `REIDENTIFY_REQUIRED`를 쓴 뒤 곧바로 `restore_tail`에서 **옛 `loader_ptr`**로 OP_RESTORE를 보낸다. 새 트리에서는 포인터가 다르므로 `work_restore`가 `RES_STALE`로 거부한다. injector는 `"Restore failed; restart KakaoTalk to reset its original QML"`과 `RESTORE_FAILED`를 남기고 exit 1로 끝난다. Rust는 이 마지막 stderr 줄을 첫 실패 풍선으로 그대로 보여준다.
+- **발생 조건:** 카카오톡이 `MainWindowContent`나 `bannerLoader`를 다시 만들 때(재로그인, 잠금 해제 등 내부 재생성으로 추정).
+- **영향:** 새 Loader는 원래 보이는 상태이므로 실제로 복원할 것이 없다. 5초 뒤 재시도에서 다시 적용되며 자동으로 회복된다. 그럼에도 사용자에게 "카카오톡을 재시작하라"는 잘못된 안내가 뜨고, 재시도 예산(5칸, 120초 안정 시 초기화)을 쓴다. 이런 일이 자주 반복되면 한도에 도달해 수동 재적용 전까지 차단이 멈춘다.
+- **근거:** `injector.c:952-961`은 `ST_REIDENTIFY`를 쓰고 `break`한 뒤 968행 `goto restore_tail`로 간다. `restore_tail`은 이유와 상관없이 OP_RESTORE를 보낸다. `payload.c:281-282`는 포인터가 다르면 `RES_STALE`을 돌려준다. `injector.c:1000-1002`는 복원 실패 문구와 `ST_RESTORE_FAILED`를 남긴다. `reflow.rs:47-53`은 runtime.log에서 300자 이하인 마지막 줄을 고른다.
+- **반증 확인:** `RES_STALE` 거부 자체는 남의 Loader를 건드리지 않으려는 올바른 fail-closed 동작이다. 문제는 그 결과를 "복원 실패"로 분류하고 사용자에게 안내하는 부분이다. `ReflowRetry`가 백오프로 회복은 시켜 주지만 안내 문구와 예산 소모는 막지 못한다.
+- **호출/영향 범위:** injector hold → restore_tail → payload `work_restore`. Rust: `ensure_running → describe_helper_exit → record_reflow_failure → tray.notify`
+- **권장 수정 방향:** `loader-invalid` 사유로 hold를 끝낼 때는 OP_RESTORE를 건너뛴다(이미 소유 객체가 사라졌다). 또는 `RES_STALE`을 "복원 불필요(대상 교체)"로 분류해 `TARGET_REPLACED` 같은 별도 상태와 exit 코드를 쓴다. Rust는 이 상태를 실패 예산에서 빼고 즉시 재적용한다.
+- **필요한 회귀 테스트:** payload `work_restore`에 다른 `loader_ptr`를 주면 RES_STALE이 나오는지 셀프테스트하고, injector가 이 경우 `RESTORE_FAILED`가 아닌 상태를 쓰는지 검사한다. Rust `ReflowRetry`에는 "교체 사유 실패는 `failures`를 늘리지 않는다"는 단위 테스트를 추가한다.
 
-### [ISSUE-006] readiness handshake가 sha256 유무에 종속됨
-
-- **위치:** `crates/qt6-updater/src/main.rs:156-161`, `crates/qt6-updater/src/lib.rs:54-55`, `lib.rs:309-331`
-- **우선순위:** Medium
-- **신뢰도:** Confirmed
-- **문제:** `readiness_timeout`이 `sha256` 인자 존재 시에만 60초로 설정되고, `lib.rs:54-55`는 `None`이면 handshake 없이 단순 spawn한다. `update_executable_with`도 `expected_sha256`이 `None`이면 대체 파일 해시 검증을 건너뛰고(`lib.rs:309`) 그대로 commit한다. 즉 sha256 없는 수동 호출은 미검증 설치 + 준비 확인 없는 교체가 성공 처리될 수 있다.
-- **발생 조건:** `--sha256` 없는 헬퍼 직접 호출. 정상 업데이트 흐름(매니페스트에 sha256 필수)에서는 노출되지 않는다.
-- **영향:** 검증 우회 설치 경로. 도달은 수동 호출로 제한.
-- **근거:** 코드 직접 확인.
-- **반증 확인:** 정상 흐름의 매니페스트 검증·`prepare` 이중 검증과 무관한 별도 진입 조건이다.
-- **호출/영향 범위:** updater `main` → `update_executable_with` → `commit` + `launch_verified`.
-- **권장 수정 방향:** sha256 없는 호출을 거부하거나, handshake 타임아웃을 sha256과 분리된 필수 인자로 만든다.
-- **필요한 회귀 테스트:** `expected_sha256: None` + `readiness_timeout: None` 호출 테스트. 기대: `ReplaceFailed` 계열 거부(또는 명시적 경고 후 중단).
-
-### [ISSUE-007] 롤백·중단복구 경로의 백업 해시 미검증
-
-- **위치:** `crates/qt6-updater/src/transaction.rs:217-265` (`restore_previous_version`), `crates/qt6-updater/src/lib.rs:226-240` (`recover_interrupted_swap`)
-- **우선순위:** Medium
-- **신뢰도:** Confirmed
-- **문제:** 스테이징 교체 경로(`prepare`+`commit` 이중 해시 검증)와 달리, 롤백·복구 경로는 백업 바이트를 해시 검증 없이 설치 위치로 이동한다(`rename` 직접 이동 포함). 백업 변조·부분 손상을 걸러내지 못한다.
-- **발생 조건:** 롤백·복구 실행 시 백업이 손상·변조된 경우. 호출 전 앱 종료가 전제라 노출은 제한적.
-- **영향:** 손상된 바이너리 설치. 서명 검증도 이 경로에는 없다.
-- **근거:** 코드 직접 확인. `restore_previous_version`의 길이>0 검사는 존재하나 해시 검사는 없다.
-- **반증 확인:** `PreparedInstall`의 이중 검증과 대조된다. 백업 생성 시점의 해시 기록이 없어 사후 검증 기반이 없음.
-- **호출/영향 범위:** `--recover`·롤백 호출자 → 백업 이동 → 설치.
-- **권장 수정 방향:** 교체 성공 시 설치본 해시를 별도 파일에 기록하고, 롤백·복구 시 대조. 불일치면 중단하고 수동 복구 안내.
-- **필요한 회귀 테스트:** 변조된 백업(1바이트 변경)에 대한 `restore_previous_version` 테스트. 기대: `RollbackFailed`, 설치본 불변.
-
-### [ISSUE-008] reflow 헬퍼 기동에 프로토콜 버전 협상 없음
-
-- **위치:** `crates/qt6-app/src/reflow.rs:255-271` (spawn 인자), 대조 `crates/qt6-app/src/update/staging.rs`의 `verify_helper_protocol`
-- **우선순위:** Medium
-- **신뢰도:** Confirmed
-- **문제:** updater 경로는 `HELPER_PROTOCOL`을 엄격 대조하지만, reflow 헬퍼 기동은 `--protocol-version` 대조 없이 `--apply --hold ...`로 바로 실행한다. 구형 헬퍼가 남아 있으면 프로토콜 불일치가 상태 파일 실패로만 드러나고 사전 거부 메시지가 없다.
-- **발생 조건:** `reflow-runtime/`에 구버전 해시 헬퍼가 남아 있고 새 바이너리가 뜨는 경우(해시 파일명이라 보통은 분리되나, 동일 해시 재사용 시나리오).
-- **영향:** 원인 불명의 초기화 실패·30초 대기 후 백오프. 진단은 `runtime.log`로 가능.
-- **근거:** 코드 직접 확인.
-- **반증 확인:** 헬퍼 파일명이 내용 해시라 버전 섞임 빈도는 낮다.
-- **호출/영향 범위:** `ensure_running` → 기동 → 상태 폴링 실패 → `record_reflow_failure` → 백오프.
-- **권장 수정 방향:** updater와 동일한 프로토콜 대조를 기동 직후에 수행하고, 불일치면 즉시 명확한 에러로 종료.
-- **필요한 회귀 테스트:** 프로토콜 불일치 헬퍼 스텁에 대한 `ensure_running` 테스트. 기대: 30초 대기 없이 즉시 프로토콜 오류.
-
-### [ISSUE-009] 서브트리 탐색에 행걸림 창 타임아웃 가드 없음
-
-- **위치:** `crates/qt6-win32/src/real.rs:25-29` (`window_text`), `136-156` (`subtree_title_match`)
-- **우선순위:** Medium
-- **신뢰도:** Likely
-- **문제:** `window_text`가 `GetWindowTextW`를 직접 호출한다. 타 프로세스 소유 창에는 크로스 프로세스 `WM_GETTEXT`가 전송되므로, 응답 없는(행걸림) 창이 있으면 수 초 블로킹될 수 있고 타임아웃(`SendMessageTimeout`) 가드가 없다. 매 라운드 스냅샷이 정체되면 후크·디바운스 설계와 무관하게 틱이 밀린다.
-- **발생 조건:** 열거된 창 중 행걸림 프로세스 창이 서브트리 탐색에 걸릴 때.
-- **영향:** watch 라운드 정체. `MAX_SUBTREE_VISITS`(8192) 상한은 호출 횟수만 제한하고 단건 블로킹은 막지 못한다.
-- **근거:** 코드 직접 확인.
-- **반증 확인:** budget(`*budget`)·깊이 제한은 있으나 시간 제한이 아니다. 정상 창에서는 즉시 반환.
-- **호출/영향 범위:** 매 라운드 `collect_snapshot` → 서브트리 탐색.
-- **권장 수정 방향:** `SendMessageTimeoutW` 기반 읽기(예: 200ms) + 타임아웃 시 해당 서브트리 건너뜀(불완전 표시).
-- **필요한 회귀 테스트:** Win32 통합 특성상 단위 테스트는 어렵고, 행걸림 창 픽스처 대상 수동 측정(라운드 시간 예산 초과 여부)을 권장. 자동 테스트는 `FakeWin32`에 지연 백엔드를 넣어 예산 초과 시 불완전 보고를 단언.
-
-### [ISSUE-010] 데스크톱 바인딩이 트레이 창 생성 뒤에 호출됨
-
-- **위치:** `crates/qt6-app/src/commands/watch/session.rs:104` (트레이 설치) → `:162` (`ensure_default_desktop`, 결과 무시)
-- **우선순위:** Medium
-- **신뢰도:** Likely
-- **문제:** `SetThreadDesktop`은 스레드가 창을 만든 뒤에는 실패하므로, 트레이 창 생성 이후 호출은 정상 경로에서 사실상 무효이고 `Err`도 무시된다(`let _`). 서비스·샌드박스 세션 보호 의도가 달성되지 않는다. 후크 워커 스레드에서는 이 호출 자체가 없다.
-- **발생 조건:** 기본이 아닌 데스크톱·세션에서 실행될 때.
-- **영향:** 창 열거가 빈 목록을 반환할 수 있는 환경에서 보호 없음. 일반 로그온 세션에서는 무영향.
-- **근거:** 코드 순서 직접 확인 + Win32 문서화된 동작.
-- **반증 확인:** 일반 데스크톱에서는 바인딩 불필요라 정상 동작한다.
-- **호출/영향 범위:** `WatchSession::begin` 시작 순서. 후크 스레드(`spawn_hook_thread`)는 바인딩 없음.
-- **권장 수정 방향:** 트레이 창 생성 전(또는 후크 스레드 시작 시점)으로 이동하고 실패를 로그·상태에 남긴다.
-- **필요한 회귀 테스트:** 순서 회귀를 막는 정적 테스트는 어려우므로, 시작 로그에 바인딩 결과(`ok`/실패 사유)를 남기고 자가진단에 노출한다.
-
-### [ISSUE-011] 상주 중 CLI 단발 적용이 항상 busy로 거부됨 (테스트 취약성 포함)
-
-- **위치:** `crates/qt6-app/src/commands/watch/session.rs:69-77` (`ConfigMutex` forget 보유), `crates/qt6-app/src/commands/apply.rs:24` (5초 후 busy 종료), `crates/qt6-app/tests/profile_cli.rs:25-43`
-- **우선순위:** Medium
-- **신뢰도:** Confirmed
-- **문제:** (a) watch 세션이 `ConfigMutex`를 세션 전체 보유하므로, 감시기 실행 중 별도 `--apply`는 5초 대기 후 항상 종료 코드 6으로 거부된다. 저널 경합 방지 설계이나, 감시 중 CLI 단발 적용이 항상 거부됨을 문서·에러문에 명시하지 않았다. (b) `stop_without_running_watcher_reports_and_leaves_no_request` 테스트는 "이 세션에 상주 감시기가 없다"를 전제하지만, 격리 수단(APPDATA 분리)이 세션 뮤텍스를 격리하지 못해 감시기 실행 중이면 45초(`STOP_WAIT`) 대기 후 실패한다. 본 감사 실행에서 46.37초 만에 실패했고, 수정 전 원본 트리에서도 동일 실패(환경 문제, 회귀 아님)를 확인했다.
-- **발생 조건:** (a) 감시기 실행 중 CLI `--apply`. (b) 감시기가 켜진 머신에서 테스트 실행.
-- **영향:** (a) 사용자 혼란(에러문에 "감시기가 동작 중" 안내 부재). (b) CI/로컬 게이트의 flaky 실패.
-- **근거:** 코드 직접 확인 + 원본 트리 대조 실행으로 환경성 입증.
-- **반증 확인:** 뮤텍스 보유는 의도된 설계이나, 안내·테스트 격리는 빠져 있다.
-- **호출/영향 범위:** 상주·단발·진단 프로세스 간 설정 트랜잭션 직렬화 전체.
-- **권장 수정 방향:** (a) busy 종료 메시지에 "상주 감시기가 설정 중 — `--stop` 후 재시도" 안내 추가. (b) 테스트를 뮤텍스 보유 여부 사전 확인 후 skip하거나, 테스트 전용 뮤텍스명으로 격리.
-- **필요한 회귀 테스트:** 뮤텍스 보유 상태에서 `--apply` 실행 시 종료 코드 6 + 안내 문구 단언 테스트(격리된 뮤텍스 사용).
+---
 
 ## 5. Potential Functional Gaps
 
-- **G1 (Confirmed Gap, Low) respawn 차단기 세션 래치.** `state.rs:138-152`는 차단기를 `true`로만 세팅하고 `false` 복귀 경로가 없다(`= false`는 초기화 `state.rs:88`뿐). 저널 타격 이력은 시간 윈도우로 소멸해도 bool은 유지되므로, 레거시(`--no-reflow`) 경로에서는 트립 후 세션 내내 mutation이 중단된다. fail-closed라 안전 방향이며, 메뉴 재적용(`plan_round`)도 래치를 풀지 않아 복구는 감시 재시작뿐이다. 기본 reflow 경로는 `reflow_retry` 백오프(명시적 재적용으로 해제)를 쓰므로 영향 없음.
-- **G2 (Confirmed Gap, Low) 단발 복원의 세대퇴역 누락.** `restore.rs:34-38`은 `prune_dead_entries`만 호출하고 `retire_stale_generations`(호출은 watch `session.rs`뿐)를 호출하지 않는다. [ISSUE-005]의 한 원인이며, 퇴역 경로 통일이 수정이다.
-- **G3 (Likely Gap, Low) 복수 타깃 PID 중 하나만 감시.** `target.rs:7-13`은 `find_pids_by_name` 결과 중 최저 PID 1개만 본다. `KakaoTalkUI.exe`가 2개 이상이면 나머지는 감시·복원 범위 밖. 단일 실행이 정상이므로 빈도 낮음.
-- **G4 (Likely Gap, Low) Disabled 판정이 Stale 복구를 가림.** `startup.rs:105-120`은 Disabled를 Stale보다 먼저 판정한다. 비활성화+경로이동이 겹치면 Disabled로 보고되고 heal 대상에서 제외돼, 사용자가 다시 켜기 전까지 깨진 경로가 남는다. 재부팅 미실행 자체는 Disabled 상태라 발생하지 않으나 복구가 지연된다.
-- **G5 (Likely Gap, Low) 저널 원자저장의 내구성(fsync) 공백.** `journal.rs:170-190`은 tmp+rename이나 파일 `sync_all`·디렉터리 fsync가 없다(같은 파일의 `synced_copy`는 수행). 전원 손실 시 최근 저널 유실 후 빈 저널로 자가치유되며, 치명적 오적용으로는 이어지지 않는다.
-- **G6 (추정) 업데이트 확인 스레드 패닉 시 단일비행 플래그 고착.** `round.rs:522-535` 백그라운드 확인 스레드가 `check_for_update` 패닉 시 `end_update()`에 도달하지 못하면 이후 확인·`--update`가 영구 거부될 수 있다. 패닉 경로 미관측이므로 추정으로만 기록한다.
-- **검토 후 제외(반증됨):** `gate.decide()`의 `profile_allows_mutation` 미참조 — P3 "검증+명시승인" 경로의 의도된 설계이며 `apply.rs:35-39` 경고+감사 기록이 있다. 낡은 백업 선삭제(`transaction.rs:161-180`) — 설치본 보존이라 원자성 위반 아님. 릴리스 빌드의 헬퍼 미빌드 panic(`build.rs:74-78`) — 의도된 fail-fast. injector 원격 op 타임아웃 누수 — 주석에 명시된 의도적 선택(크래시보다 누수). `ConfigMutex` `WAIT_ABANDONED` 인수·스냅샷 512 상한·후크 교체 과도기 — 도달·영향이 극히 낮아 제외.
+| ID | 분류 | 내용 |
+| :--- | :--- | :--- |
+| G1 | Confirmed Gap | **트레이에서 업데이트를 적용할 수 없다.** [업데이트 확인]은 "--update를 실행하면…" 안내 풍선만 띄운다(`round.rs:525-527`). 터미널을 쓰지 않는 사용자는 ZIP을 수동으로 받아야 하는데, README FAQ Q4는 이 절차를 설명하지 않는다 |
+| G2 | Confirmed Gap | **`qt6-updater.exe` 자체는 셀프 업데이트로 갱신되지 않는다.** 매니페스트 아티팩트는 메인 exe 하나뿐이다(`update.json`). 헬퍼 프로토콜 대조(`verify_helper_protocol`)가 호환되지 않는 조합을 거부하므로 안전하지만, 헬퍼 쪽 수정은 ZIP 재설치로만 배포된다 |
+| G3 | Confirmed Gap | **업데이트 후 재실행은 항상 기본(차단) 모드다**(`staging.rs` `relaunch_args_from` → 빈 인자). `--tray --shadow`로 쓰던 사용자는 업데이트 직후 차단 모드로 바뀐다. 코드 주석에 의도가 적혀 있지만 사용자 문서에는 없다. ISSUE-001과 같은 원인(차단 의도가 영속 저장되지 않음)이다 |
+| G4 | Likely Gap | **리플로우 정지 대기 중 트레이 무응답.** `ReflowRuntime::stop()`은 idle 콜백이 비어 있다. `record_reflow_failure`, `check_drift`, `handle_menu_toggle_enabled`, `refresh_target_on_restart`, `release_target`는 `stop()`을 써서 헬퍼가 느리면 최대 15초 동안 트레이 메시지를 펌프하지 않는다. teardown과 메뉴 복원은 `stop_with`로 펌프한다 |
+| G5 | Likely Gap | **차단 켜기 직후 최대 약 90초 적용 보류.** 이전 드리프트로 `suspended=true`가 남은 상태에서 [차단 켜기]가 검증에 통과하면 `apply_mode`만 켜지고 `suspended`는 그대로 남는다(`round.rs:395-399`). 상태는 "차단 시작"인데 실제 적용은 30초 간격 드리프트 검사를 3회 통과한 뒤에야 재개된다 |
+| G6 | 추정 | **Qt 아이템 하나의 자식이 512개를 넘으면 트리 탐색 전체가 거부된다**(`qtlive.c:316,350` `kids[512]`, `qlist_items`의 `size > cap`). 2026-11-02 실측(2,065 노드)에서는 문제가 없었다. 카카오톡 UI가 큰 Repeater를 쓰게 되면 차단이 fail-closed로 멈출 수 있다. 현재 버그는 아니다 |
+| G7 | 추정 | **카카오톡 프로세스가 여럿이면 첫 PID에 고정된다**(`runtime/target.rs` `discover_target_pid`). 로그는 남긴다(`session.rs:150-156`). 카카오톡이 다중 실행을 지원하지 않으므로 현실적인 위험은 낮다 |
+| G8 | Confirmed Gap (설계) | **카카오톡이 자체 업데이트하면 해시 핀 때문에 관찰 전용으로 바뀐다.** 이것은 의도된 fail-closed다. 새 빌드에 대응하려면 새 프로파일과 새 릴리스가 필요하고, 그 사이에는 차단이 멈춘다. 트레이 알림으로 안내는 한다 |
+| G9 | 추정 | 장시간 상주, DPI 변경, 다중 모니터, 절전 복귀 이후의 리플로우 유지는 실기 기록 범위(단일 세션·100% DPI) 밖이다 |
+
+---
 
 ## 6. Documentation Mismatches
 
-없다고 하지 않는다 — 다음 불일치를 확인했다.
+| # | 문서 위치 | 문서 내용 | 실제 구현 |
+| :--- | :--- | :--- | :--- |
+| D1 | README 77행, 81–97행 | 툴팁에서 "차단된 광고 건수" 확인, 메뉴 헤더 예시 "차단 ON · 광고 1건 정리 완료" | 헤더 형식은 "차단 ON · N라운드 · 광고 N건 · 숨김 N건"이고, 기본(리플로우) 모드에서는 카운터가 갱신되지 않는다(ISSUE-003) |
+| D2 | README 126행 (FAQ Q4) | "[업데이트 확인]을 누르면 … `qt6-updater.exe`가 안전한 업데이트를 지원" | 트레이는 확인만 한다. 적용은 터미널 `--update`가 필요한데, README 터미널 팁에도 `--update`가 없다(G1) |
+| D3 | `crates/qt6-win32/src/snapshot.rs` 46–49행 주석, `QT6_QUALITY_GATES.md` I06 | 상한 초과분 등 스냅샷 불완전은 "`incomplete`으로 보고해 게이트가 fail-closed로 동작한다" | `Engine::shadow`만 `stats.incomplete`를 게이트에 넘긴다. `Engine::apply`(`state.rs:290-298`)는 노드별 `has_adfit_child.is_none()`만 본다. **반증 결과:** `evaluate_with_profile`이 메인 창·소유자·AdFit 근거를 모두 요구하므로(`evaluate.rs:81-105`), 누락된 창 때문에 `ConfirmedAd` 오탐이 생기지는 않는다. 안전 영향은 없고 주석·문서의 주장만 실제보다 강하다. 수정하려면 apply에도 `snapshot_incomplete`를 넘기거나 주석을 고친다 |
+| D4 | `crates/qt6-app/src/settings.rs` `watch_on_startup` doc 주석 | "동작 기준은 레지스트리이며 이 값은 판정에 쓰지 않는다" | `heal_login_startup_if_wanted`(`commands/startup.rs:102-105`)가 이 값을 자가복구 여부의 관문으로 쓴다 |
+| D5 | `crates/qt6-app/src/cli/modes.rs` 테스트 `tray_routing_defaults` 주석 | "터미널 기본 호출 → 기존 1회성 shadow 유지" | `main`이 `should_enter_tray` 전에 `normalize_default_mode`를 호출하므로(`main.rs:31, 70`), 실제 터미널 기본 호출은 콘솔 `watch + apply`다. 테스트는 정규화 전의 `Cli`로 `should_enter_tray`를 검증하는데, 운영 경로에는 이런 입력이 들어오지 않는다(8절 참고) |
 
-- **기본 실행 모드 문서-코드 정반대 (안전 관련, 우선 수정).** `docs/ARCHITECTURE_AND_HANDOFF_PLAN.md:44-45`·`192`·`FEASIBILITY.md`는 기본 모드가 `--shadow`(변경 0건)라고 기술한다. 실제 `modes.rs:27-37`은 bare 실행을 `watch+apply`로 전환하고, `README` 즉시적용·`--self-check`의 `default_mode:layout-reflow`와 일치한다. 안전 불변조건 문서가 코드와 정반대이므로 아키텍처 문서의 해당 절을 고쳐야 한다.
-- **`--self-check` 종료 코드 주장과 코드 불일치.** `docs/RELEASE.md:77-78`은 타깃 부재 시 종료 6이라 주장하지만, `self_check.rs:7-60`은 종료 코드를 호출하지 않아 항상 0이다.
-- **아키텍처 문서의 크레이트·CLI 목록 노후화.** `ARCHITECTURE §1.1`은 크레이트 4종·구 경로를 적고 있으나 실제 5종(`qt6-updater` 누락)이며, `§5` CLI표에 `--watch`·`--stop`·`--tray`·`--update`·등록 명령이 빠져 `args.rs`와 불일치한다.
-- **PROVENANCE 노후 서술 2건.** `docs/PROVENANCE.md:27`의 뮤텍스명은 `KakaoTalkQt6AdBlockerSingleInstanceMutex`라 적었으나 실제 상수는 `Local\KakaoTalkQt6AdBlockerSingleInstance`(`single_instance.rs:15`). 같은 파일의 "루트 LICENSE 없음" 취지 서술(`§2`)은 현재 루트 `LICENSE`(MIT, 1066B)와 맞지 않고, `config.rs:22-26` 주석의 "공개키 미발급(빈 문자열)"도 실제 `UPDATE_PUBLIC_KEY_B64`가 채워진 상태와 맞지 않는다.
-- **품질게이트의 경로 서술 오류.** `QT6_QUALITY_GATES.md:216`은 `cargo` 명령을 각 프로젝트 `rust/` 폴더에서 실행하라 명시하나, 저장소에 `rust/` 디렉터리는 없고 루트 `Cargo.toml` 워크스페이스가 정답이다.
-- **빌드 가이드의 예제 테스트 누락.** `README.md:177-178`의 전체 테스트 안내는 `cargo test --workspace`만 적고 있으나, `dev_check.ps1`·CI가 추가로 돌리는 `sign_update` 예제 테스트(4건)가 빠져 있다. 동일 사유로 `.github/workflows/release.yml:39-40`도 예제 테스트를 빠뜨려 CI와 릴리스 검증 범위가 다르다.
+그 밖의 README 주장(무관리자 실행, 단일 인스턴스 종료 코드 6, Ctrl+C 복원, 카카오톡 재시작 자동 재탐지, 종료 시 복원, `*.exe.old` 처리)은 코드와 일치한다.
+
+---
 
 ## 7. Recommended Fix Plan
 
 ### Phase 1 — Immediate
 
-- `qtlive.c` 포인터 검증 + SEH ([ISSUE-001]). 타깃 크래시로 직결되는 유일한 High.
-- 진단 개인정보 2건 ([ISSUE-002] 로그 상태문구, [ISSUE-003] 마스크 규칙+테스트 전환).
-- 롤백·복구 해시 검증 기반 마련 ([ISSUE-007]) + sha256 없는 헬퍼 호출 거부 ([ISSUE-006]).
-- 문서 긴급 2건: 기본 모드 정반대 서술, `--self-check` 종료 코드.
+이번 감사에서는 데이터 손상이나 심각한 보안 문제를 찾지 못했다. 아래 두 건은 사용자에게 보이는 기능 오동작이거나 대상 프로세스 안의 동시성 결함이라 먼저 처리한다.
+
+1. **ISSUE-001**: 차단 의도를 설정 파일에 영속 저장하고, 시작프로그램은 의도와 무관한 고정 명령줄(`--tray`)로 등록한다. 기동 때 저장된 의도를 복원하면 G3도 함께 해결된다. 단기적으로는 토글할 때 `Current` 등록을 다시 쓰는 것으로 충분하다.
+2. **ISSUE-002**: `unload_unsafe` 이후 원격 op 발행을 금지한다(injector). 그리고 `qt_run_on_gui` 진입 시 IDLE→PENDING CAS로 동시 진입을 거부한다(payload).
 
 ### Phase 2 — Stability
 
-- reflow 타임아웃 kill·핸들 정리 + `Drop` 블로킹 제거 ([ISSUE-004]).
-- 저널 NotOwned 종결 + 단발 복원 retire 통일 ([ISSUE-005], G2).
-- reflow 프로토콜 사전 대조 ([ISSUE-008]).
-- `GetWindowTextW` 타임아웃 읽기 ([ISSUE-009]), 데스크톱 바인딩 순서 ([ISSUE-010]).
-- CLI busy 안내 문구 + stop 테스트 격리 ([ISSUE-011]).
-- respawn 래치 해제 조건(G1: 메뉴 명시 재적용 시 해제 등 fail-closed 유지선에서).
+3. **ISSUE-004**: `loader-invalid`나 `RES_STALE`을 "대상 교체"로 분류해 OP_RESTORE를 생략하고, 재시도 예산과 실패 풍선에서 뺀다.
+4. **G4**: `stop()` 호출부를 트레이를 펌프하는 `stop_with`로 통일한다(세션이 펌프 클로저를 주입).
+5. **G5**: 차단을 켤 때 검증에 통과하면 `suspended`와 `suspend_streak`도 함께 초기화한다(메뉴 1회 적용 경로와 맞춘다).
+6. **D3**: `Engine::apply`에 스냅샷 수준의 `incomplete`를 전달할지 정한다. 전달하면 일시적인 다른 앱 창의 PID 조회 실패로도 그 라운드 은닉이 막히므로, "타깃 PID 범위의 불완전"만 세도록 `collect_snapshot` 집계를 나누는 편이 낫다.
 
 ### Phase 3 — Structural
 
-- ARCHITECTURE·PROVENANCE·QT6_QUALITY_GATES·README·release.yml 문서 정합화.
-- 저널 fsync(G5), 업데이트 락 창 문서화, 네이티브 셀프테스트 확충(`qlist_items` 손상 입력 등).
-- 실제 코드 수정 없이 수행(본 감사는 리포트만 작성).
+7. **ISSUE-003·D1**: 리플로우 모드 전용 상태 지표(유지 시간, 재숨김 횟수)를 state 파일로 노출하고, 트레이 표시를 모드에 맞게 나눈다. README를 갱신한다.
+8. **G1·G2·D2**: 트레이에 [업데이트 설치] 메뉴(상주 감시기 자기 종료 → 헬퍼 인계)를 추가할지 정한다. 매니페스트를 다중 아티팩트(앱 + 헬퍼)로 확장할지도 검토한다. 최소한 README에 `--update` 절차를 적는다.
+9. 상주 루프 오케스트레이션(`run_watch`의 라운드 순서)을 백엔드 주입이 가능한 형태로 빼서 테스트 가능하게 만든다. CodeGraph 기준으로 현재 3홉 안에 테스트가 없다.
+10. injector의 `run_remote_op`·state 기록을 함수 포인터로 주입할 수 있게 해 hold·restore 상태 전이를 셀프테스트로 고정한다.
+
+---
 
 ## 8. Test Recommendations
 
-- **Unit:** `qlist_items` 손상 입력(`data=NULL`, 초과 size) → `-1`, 크래시 없음. `mask_title` 차단 케이스 전환. `restore_all` 2회 호출 중복 NotOwned 없음. `expected_sha256: None` 호출 거부. 변조 백업 `restore_previous_version` → `RollbackFailed`·설치본 불변.
-- **Integration:** 서명 왕복(이미 `verifier`·`swap`에 존재, 유지) + 프로토콜 불일치 헬퍼 스텁 `ensure_running` 즉시 오류. `ConfigMutex` 보유 중 `--apply` → 종료 6 + 안내 문구.
-- **End-to-End:** `--shadow --json` 실측(광고 탐지·mutations 0) + `--watch --apply`→`--stop` 복원 사이클은 카카오톡 실행 환경에서만. `--update`는 스테이징까지만(헬퍼 교체는 격리 환경).
-- **Concurrency:** 상주 중 `--apply` busy(종료 6), 업데이트 락 stale 회수(가짜 오래된 락 → 획득 성공).
-- **Regression:** 커밋된 `update.json` 임베디드 키 검증 유지 + CI privacy 게이트 유지 + `startup_state` 5건(본 트리 신규) 유지.
-- **Platform-specific:** PS 5.1 `ParseFile`로 `scripts/*.ps1` 파싱 검사(CI `windows-latest`), MSVC 부재 시 `build_native_reflow.ps1` 오류 메시지 확인.
+### Unit
+
+| 대상 | 입력 | 기대 결과 |
+| :--- | :--- | :--- |
+| 시작프로그램 모드 동기화 (ISSUE-001) | `apply_mode=false`에서 등록 → 토글 ON | 등록 명령줄에 `--shadow` 없음. 반대 방향은 `--shadow` 있음 (또는 의도가 설정에 저장되고 명령줄은 고정) |
+| `effective_startup_state` | Run=`"<cur>" --tray --shadow`, 현재 의도 apply | `Current`가 아닌 불일치 상태 또는 플래그 |
+| `tray_snapshot` (ISSUE-003) | 리플로우 성공 세션, `confirmed_last=0` | 툴팁에 리플로우 지표가 있거나 "광고 0건" 문구가 없음 |
+| `handle_menu_toggle_enabled` (G5) | `suspended=true`, 검증 통과 | `apply_mode=true` 그리고 `suspended=false` |
+| `ReflowRetry` (ISSUE-004) | "대상 교체" 사유 실패 3회 | `failures==0`, `due(now)==true` |
+| `Engine::apply` (D3) | 타깃 PID 창 513개(상한 초과) + 유효 광고 1개 | 정책 결정에 따라 은닉 0건(fail-closed) 또는 1건이며, 어느 쪽이든 주석과 일치 |
+
+### Integration
+
+- **CLI 라우팅:** `main`과 같은 순서(`normalize_default_mode` 후 `should_enter_tray`)로 `[]`, `["--tray"]`, `["--tray","--shadow"]`를 넣고 콘솔 유무를 조합한다. 최종 분기(run_watch 여부, apply, tray_mode)를 검증한다. 현재 `tray_routing_defaults`가 정규화 전 입력을 검사하는 문제(D5)를 대체한다.
+- **ReflowRuntime ↔ 가짜 헬퍼:** `HELPER_BYTES` 대신 주입 가능한 테스트용 EXE(지정 시간 뒤 state 파일을 쓰는 스텁)로 다음을 검증한다. (a) 30초 안에 `APPLIED_EXPERIMENT`가 오면 Ok. (b) state의 `session_id`가 다르면 Err. (c) stop 파일을 받은 뒤 15초 안에 `RESTORED`를 안 쓰면 kill + Err, 그리고 다음 `ensure_running`이 새로 기동함.
+
+### End-to-End (실기, 수동 게이트)
+
+- `live_reflow_check.ps1`에 시나리오를 추가한다. 적용 중 카카오톡 로그아웃 → 재로그인(Loader 교체)을 하면 실패 풍선 없이 재적용되어야 한다(ISSUE-004).
+- 트레이 [차단 끄기] → [시작프로그램 등록] → [차단 켜기] → 로그오프·로그인을 하면 차단 ON으로 기동해야 한다(ISSUE-001).
+
+### Concurrency
+
+- `marshal_selftest.c`: 첫 `work()`가 이벤트 대기로 멈춘 상태에서 두 번째 `qt_run_on_gui`를 호출하면 두 번째는 즉시 RES_FENCE를 돌려주고, 첫 호출의 status는 첫 호출자에게만 간다. 훅 핸들은 각자 해제한다(ISSUE-002).
+- `--stop` 요청 파일이 `WatchSession::begin`의 stale 요청 삭제(`session.rs:102`)보다 먼저 쓰이는 경합에서 `stop_running_watcher`가 `TimedOut`을 명확히 보고하는지 확인한다(현재 동작 고정용).
+
+### Regression
+
+- 이번에 통과한 셀프테스트(walk·session lock·marshal·fence·sha256·protocol)는 CI에서 계속 유지한다(`ci.yml` "Build native layout runtime" 단계).
+- ISSUE-002 수정 후 `run_remote_op` 타임아웃을 흉내 낸 빌드에서 `RESTORED`가 기록되지 않는지 확인하고, 수정 전 조건으로 되돌린 빌드에서는 테스트가 실패하는지 확인한다(기존 `walk_selftest`와 같은 방식).
+
+### Platform-specific
+
+- 고DPI(150%, 200%)에서 `verify_reflow_geometry`의 `main_w/h` 정확 일치 비교가 부동소수 반올림 때문에 오탐하지 않는지 실기로 확인한다.
+- 다중 모니터 간 창 이동 중 apply(1초 정착 구간)를 하면 기하 검증이 실패하고 복원되며, 백오프 후 재적용되는지 확인한다.
+- 사용자명에 비ASCII 문자가 있는 `%APPDATA%`에서 `--control-dir`(UTF-16 그대로 전달)과 payload 경로 정확 일치(`_wcsicmp`)가 동작하는지 확인한다.
+
+---
 
 ## 9. Final Assessment
 
-| 영역 | 평가 | 근거 |
+| 항목 | 평가 | 근거 |
 | :--- | :--- | :--- |
-| Functional Correctness | Acceptable | 탐지·게이트·적용·복원·업데이트 경로를 코드·테스트로 확인. 잔여 11건은 High 1 + Medium 10(기능 장애보다 방어·정보·복구 공백). |
-| Runtime Stability | Acceptable | 상주 뮤텍스·저널 영속·후크 세대 가드 확인. 좀비([ISSUE-004])·라운드 정체([ISSUE-009])는 조건부이며 치명 경로 아님. |
-| Data Integrity | Acceptable | 원자 교체+백업+이중 해시 검증(정상 경로), 저널·설정 자가치유. 롤백 경로 미검증([ISSUE-007])이 유일한 구멍. |
-| Error Resilience | Acceptable | fail-closed 일관(미검증 빌드·서명·URL pin·만료). handshake 조건부([ISSUE-006])·프로토콜 무협상([ISSUE-008])은 수동·구버전 조건에서만 노출. |
-| Cross-platform Robustness | Acceptable | Windows 전용으로 명시·CI도 `windows-latest`. 비-Windows 가드는 종료 코드 2로 일관. |
-| Test Confidence | Acceptable | 정적 약 172개 전부 녹색(환경성 1건 제외하고 직접 재확인). 공백은 네이티브 손상 입력·Win32 통합·장시간 상주 실측. |
+| Functional Correctness | **Acceptable** | 핵심 차단·복원 경로는 정확하고 실기 기록과도 맞는다. 시작프로그램 모드 고정(ISSUE-001)과 트레이 카운터(ISSUE-003)는 사용자에게 보이는 오동작이다 |
+| Runtime Stability | **Good** | 백오프 재시도, 타깃 재시작 재탐지, 셸 지연 시 트레이 재설치, 로그오프 복원, 단일 인스턴스, PID별 세션 뮤텍스, SEH 방어가 갖춰져 있다. ISSUE-002는 드문 조건에서만 생긴다 |
+| Data Integrity | **Good** | 원자 저장 + fsync, 손상 자가치유, 서명·해시 다중 검증, 백업 해시 사이드카, 중단 복구가 있다. 사용자 데이터에는 접근하지 않는다 |
+| Error Resilience | **Acceptable** | 대부분 fail-closed로 정리되어 있다. 다만 일부 정상 사건(Loader 교체)을 실패로 분류하고(ISSUE-004), 원격 op 타임아웃 뒤 처리가 전제를 어긴다(ISSUE-002) |
+| Cross-platform Robustness | **Acceptable** | Windows 전용이 명시되어 있고 비Windows는 종료 코드 2로 끝난다. Windows 안에서도 단일 빌드·단일 DPI·단일 호스트에서만 검증됐다 |
+| Test Confidence | **Acceptable** | 순수 로직·업데이터·스냅샷·네이티브 셀프테스트는 충실하다(178 + 4 + 6종). 상주 루프 오케스트레이션, Rust↔헬퍼 상태 전이, injector hold·restore 경로는 자동 테스트가 없고 수동 실기에 의존한다 |
 
-**실제로 먼저 수정할 문제 3개:**
+### 실제로 먼저 수정할 문제 3개
 
-1. `qtlive.c` 리스트 역참조 방어 ([ISSUE-001]) — 타깃 크래시 방지.
-2. 진단 개인정보 2건 ([ISSUE-002] + [ISSUE-003]) — 로그·출력 공유 시 노출.
-3. 롤백·복구 해시 검증 ([ISSUE-007]) — 업데이트 채널 신뢰의 마지막 구멍.
+1. **[ISSUE-001]** 시작프로그램 실행 모드를 차단 의도와 동기화한다(의도 영속 저장 + 고정 명령줄). 재부팅 후 차단이 꺼져 있는 사용자 체감 결함이다.
+2. **[ISSUE-002]** injector에서 `unload_unsafe` 이후 원격 op를 금지하고, payload `qt_run_on_gui`에 동시 진입 거부 CAS를 둔다. 대상 프로세스 안의 동시성 전제 위반을 막는다.
+3. **[ISSUE-004]** Loader 교체를 실패가 아닌 "대상 교체"로 분류한다. 잘못된 "카카오톡 재시작" 안내와 재시도 예산 소모를 없앤다.

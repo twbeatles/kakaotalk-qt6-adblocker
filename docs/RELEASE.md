@@ -75,6 +75,8 @@ cargo test --workspace
 ```
 
 `--self-check`는 항상 종료 코드 0으로 보고만 한다.
+
+헬퍼 프로토콜(`native/reflow/reflow_proto.h`의 `REFLOW_PROTOCOL`)을 바꾸면 `crates/qt6-app/src/reflow.rs`, `.github/workflows/ci.yml`, `scripts/build_native_reflow.ps1`의 값도 함께 바꾼다. `protocol_matches_native_header` 테스트가 헤더와 Rust 값의 불일치를 잡는다.
 (타깃 없음도 `target_processes: 0` 보고 후 종료 0 — 타깃 부재를 오류로 취급하지 않는다.)
 
 ### 업데이트 락이 걸렸을 때

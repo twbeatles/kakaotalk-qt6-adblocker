@@ -82,12 +82,64 @@ pub fn run_update(cli: &Cli) {
         }
         Err(err) => {
             eprintln!("error: update failed: {err}");
-            if watcher_stopped {
+            qt6_app::log::log_event(
+                &config::runtime_paths().log_file,
+                &format!("update failed: {err}"),
+            );
+            // 이 업데이트를 위해 멈춘 상주 감시기는 되살린다: 트레이에서 시작한
+            // 설치가 실패해도 차단이 꺼진 채 남지 않게 한다.
+            let resumed = watcher_stopped && relaunch_resident();
+            if watcher_stopped && !resumed {
                 eprintln!("hint: 상주 감시기를 멈췄습니다. 앱을 다시 실행해 차단을 이어가세요");
             }
+            notify_without_console(&format!(
+                "업데이트 실패: {err}{}",
+                if resumed {
+                    "\n이전 버전으로 차단을 이어갑니다."
+                } else {
+                    ""
+                }
+            ));
             exit_code_for(4);
         }
     }
+}
+
+/// 업데이트 실패 뒤 이전 버전 상주를 다시 띄운다. 인자 없는 기본 실행이므로
+/// 저장된 차단 의도로 시작한다. 성공하면 `true`.
+fn relaunch_resident() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let mut command = std::process::Command::new(exe);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0000_0008); // DETACHED_PROCESS
+    }
+    // 이 프로세스가 단일 인스턴스 뮤텍스를 쥐고 있으므로, 자식은 이 프로세스가
+    // 끝난 뒤에야 뮤텍스를 얻는다. 잠시 기다렸다가 다시 시도하게 한다.
+    command
+        .arg("--tray")
+        .env(RESUME_DELAY_ENV, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok()
+}
+
+/// 업데이트 실패로 다시 띄운 상주가 부모 종료를 기다리게 하는 표식.
+pub const RESUME_DELAY_ENV: &str = "QT6ADB_RESUME_AFTER_UPDATE";
+
+/// 콘솔 없이 실행됐으면(트레이 [업데이트 설치]) 결과를 메시지 박스로 알린다.
+fn notify_without_console(message: &str) {
+    #[cfg(windows)]
+    if !crate::runtime::ensure_console() {
+        qt6_win32::show_message_box("카카오톡 Qt6 광고 차단기", message, true);
+    }
+    #[cfg(not(windows))]
+    let _ = message;
 }
 
 /// 교체 전 단일 인스턴스 확보. 상주 감시기(트레이)가 실행 중이면 복원 후
@@ -104,13 +156,15 @@ fn acquire_instance_for_update() -> bool {
                 true
             }
             Ok(StopOutcome::TimedOut) => {
-                eprintln!(
-                    "error: 상주 감시기가 종료되지 않았습니다. 트레이 [복원 후 종료] 후 다시 실행하세요"
-                );
+                let message =
+                    "상주 감시기가 종료되지 않았습니다. 트레이 [복원 후 종료] 후 다시 실행하세요";
+                eprintln!("error: {message}");
+                notify_without_console(message);
                 exit_code_for(6);
             }
             Err(error) => {
                 eprintln!("error: 상주 감시기 중지 요청 실패: {error}");
+                notify_without_console(&format!("상주 감시기 중지 요청 실패: {error}"));
                 exit_code_for(6);
             }
         }

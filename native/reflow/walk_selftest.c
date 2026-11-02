@@ -19,8 +19,17 @@ static void title_value(void *wnd, void *out) {
     list_value(out, L"\uCE74\uCE74\uC624\uD1A1", 4);
 }
 static void *content_value(void *wnd) { return wnd; }
+/* A root with more children than the old fixed 512-slot buffer held. */
+#define WIDE_KIDS 600
+static int wide;
+static void **wide_objects[WIDE_KIDS];
+static void *wide_items[WIDE_KIDS];
+
 static void children_value(void *obj, void *out) {
-    (void)obj;
+    if (wide && obj == (void *)&root_object) {
+        list_value(out, wide_items, WIDE_KIDS);
+        return;
+    }
     list_value(out, NULL, malformed ? 1 : 0);
 }
 static void clear_value(void *str) { (void)str; }
@@ -67,6 +76,16 @@ int main(void) {
     CHECK(qt_walk(nodes, &count, &incomplete) == RES_OK);
     CHECK(count == 1 && incomplete == 0 && nodes[0].parent == -1);
     CHECK(strcmp(nodes[0].cls, "QQuickItem") == 0);
+    /* Wide fan-out: every child is walked, nothing is fenced. */
+    for (int i = 0; i < WIDE_KIDS; i++) {
+        wide_objects[i] = root_vtable;
+        wide_items[i] = &wide_objects[i];
+    }
+    wide = 1;
+    CHECK(qt_walk(nodes, &count, &incomplete) == RES_OK);
+    CHECK(count == WIDE_KIDS + 1 && incomplete == 0);
+    CHECK(nodes[1].parent == 0 && nodes[WIDE_KIDS].parent == 0);
+    wide = 0;
     malformed = 1;
     CHECK(qt_walk(nodes, &count, &incomplete) == RES_FENCE);
     CHECK(strcmp(qt_walk_diag(), "walk:children") == 0);

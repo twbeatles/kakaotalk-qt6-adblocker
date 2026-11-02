@@ -21,5 +21,5 @@ pub use self_check::run_self_check;
 pub use shadow::run_shadow;
 pub use startup::run_startup;
 pub use stop::run_stop;
-pub use update_cmd::{run_check_update, run_update};
+pub use update_cmd::{RESUME_DELAY_ENV, run_check_update, run_update};
 pub use watch::run_watch;

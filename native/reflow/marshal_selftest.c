@@ -6,7 +6,8 @@
  *   2. GUI thread busy past the send timeout: RES_MARSHAL_TIMEOUT and the
  *      work never runs, even after the thread starts pumping again;
  *   3. work outliving the send timeout: the caller does not return until
- *      the work finished writing into ctx (no use-after-free window).
+ *      the work finished writing into ctx (no use-after-free window);
+ *   4. a concurrent second caller is refused without touching the first.
  * Exit code 0 on success, the failing case number otherwise. */
 #include <stdio.h>
 #include <windows.h>
@@ -71,6 +72,18 @@ static int work(void *ctx) {
     return 42;
 }
 
+typedef struct {
+    HWND hwnd;
+    WorkCtx *ctx;
+    volatile int rc;
+} Caller;
+
+static DWORD WINAPI call_from_thread(LPVOID param) {
+    Caller *c = (Caller *)param;
+    c->rc = qt_run_on_gui(c->hwnd, work, c->ctx);
+    return 0;
+}
+
 int main(void) {
     WNDCLASSW wc;
     GuiThread g;
@@ -123,6 +136,43 @@ int main(void) {
         fprintf(stderr, "case 3: rc=%d finished=%ld elapsed=%lu\n", rc, w.finished,
                 (unsigned long)elapsed);
         return 3;
+    }
+
+    /* 4. a second caller while the first call's work still runs is refused
+     *    at once, never runs, and leaves the first call's result intact. */
+    {
+        Caller first;
+        WorkCtx w2;
+        HANDLE caller;
+        thread = start_gui(&g, 0, &tid);
+        memset(&w, 0, sizeof(w));
+        memset(&w2, 0, sizeof(w2));
+        w.sleep_ms = 2000;
+        first.hwnd = g.hwnd;
+        first.ctx = &w;
+        first.rc = -1;
+        caller = CreateThread(NULL, 0, call_from_thread, &first, 0, NULL);
+        while (w.runs == 0)
+            Sleep(5);
+        t0 = GetTickCount();
+        rc = qt_run_on_gui(g.hwnd, work, &w2);
+        elapsed = GetTickCount() - t0;
+        WaitForSingleObject(caller, INFINITE);
+        CloseHandle(caller);
+        if (rc != RES_FENCE || w2.runs != 0 || elapsed > 1000 || first.rc != 42) {
+            stop_gui(thread, tid);
+            fprintf(stderr, "case 4: rc=%d runs=%ld elapsed=%lu first=%d\n", rc, w2.runs,
+                    (unsigned long)elapsed, first.rc);
+            return 4;
+        }
+        /* The slot is free again once the first call returned. */
+        memset(&w2, 0, sizeof(w2));
+        rc = qt_run_on_gui(g.hwnd, work, &w2);
+        stop_gui(thread, tid);
+        if (rc != 42 || w2.runs != 1) {
+            fprintf(stderr, "case 4: follow-up rc=%d runs=%ld\n", rc, w2.runs);
+            return 4;
+        }
     }
 
     printf("{\"marshal_selftest\":\"ok\"}\n");

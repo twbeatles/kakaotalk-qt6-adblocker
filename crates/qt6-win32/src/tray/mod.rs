@@ -35,8 +35,8 @@ pub use shell::shell_open;
 pub use status::{TraySnapshot, tray_menu_lines, tray_status_balloon, tray_tooltip};
 
 use command::{
-    MENU_APPLY_ONCE, MENU_CHECK_UPDATE, MENU_OPEN_LOGS, MENU_OPEN_RELEASES, MENU_QUIT,
-    MENU_RESET_FAILURES, MENU_RESTORE, MENU_STARTUP, MENU_STATUS, MENU_TOGGLE_ENABLED,
+    MENU_APPLY_ONCE, MENU_CHECK_UPDATE, MENU_INSTALL_UPDATE, MENU_OPEN_LOGS, MENU_OPEN_RELEASES,
+    MENU_QUIT, MENU_RESET_FAILURES, MENU_RESTORE, MENU_STARTUP, MENU_STATUS, MENU_TOGGLE_ENABLED,
 };
 
 const WM_TRAYICON: u32 = WM_APP + 1;
@@ -75,6 +75,9 @@ static TRAY_SNAPSHOT: Mutex<TraySnapshot> = Mutex::new(TraySnapshot {
     restore_failures: 0,
     main_missing: false,
     last_status: String::new(),
+    layout_mode: false,
+    layout_active: false,
+    update_available: None,
 });
 
 /// watch 루프가 매 틱 채우는 표시 스냅샷. 메뉴 팝업 시 읽는다.
@@ -213,6 +216,18 @@ fn show_menu(hwnd: HWND) {
         append_item(menu, MENU_OPEN_LOGS, "로그 폴더 열기", false, true);
         append_item(menu, MENU_OPEN_RELEASES, "GitHub 릴리스 열기", false, true);
         append_item(menu, MENU_CHECK_UPDATE, "업데이트 확인", false, true);
+        // 확인으로 새 버전을 찾았을 때만 켠다 (최신이면 할 일이 없다).
+        let install_label = match &snapshot.update_available {
+            Some(version) => format!("업데이트 설치 (v{version})"),
+            None => "업데이트 설치".to_string(),
+        };
+        append_item(
+            menu,
+            MENU_INSTALL_UPDATE,
+            &install_label,
+            false,
+            snapshot.update_available.is_some(),
+        );
         append_sep(menu);
         append_item(menu, MENU_QUIT, "복원 후 종료", false, true);
         let mut cursor = Default::default();
