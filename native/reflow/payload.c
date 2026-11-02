@@ -133,7 +133,7 @@ static int walk_and_validate(OpCtx *o) {
     int geom_idx[4];
     rc = qt_walk(g_nodes, &count, &incomplete);
     if (rc != 0)
-        DENY(o, rc, "walk");
+        DENY(o, rc, qt_walk_diag());
     o->report.nodes = g_nodes;
     o->report.count = count;
     o->report.incomplete = incomplete;

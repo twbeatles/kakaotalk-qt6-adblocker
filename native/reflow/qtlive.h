@@ -27,6 +27,8 @@ int qt_init(const wchar_t *image_dir);
  * cut short. Geometry is NOT read here (only id/class/parent).
  * Returns 0 on success, RES_* on refusal. */
 int qt_walk(ReflowNode *nodes, int *count, int *incomplete);
+/* Structural failure stage only; never includes window titles or QML text. */
+const char *qt_walk_diag(void);
 
 /* Reads width/height/visible for one live item. Returns 0 on success. */
 int qt_geometry(uint64_t ptr, double *w, double *h, int *visible);

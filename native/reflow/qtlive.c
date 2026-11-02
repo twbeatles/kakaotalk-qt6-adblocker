@@ -120,7 +120,9 @@ static int qlist_items(const unsigned char buf[24], void **items, int cap) {
         return -1;
     if (size > cap)
         return -1;
-    if (data == NULL)
+    /* Qt uses a null data pointer for a valid empty QList. Leaf items
+     * therefore have no child storage; only nonempty null lists are bad. */
+    if (size > 0 && data == NULL)
         return -1;
     for (int64_t i = 0; i < size; i++)
         memcpy(&items[i], (const char *)data + i * 8, 8);
@@ -252,6 +254,10 @@ static int node_seen(void **seen, int n, void *obj) {
     return 0;
 }
 
+static const char *g_walk_diag = "walk";
+
+const char *qt_walk_diag(void) { return g_walk_diag; }
+
 static int qt_walk_body(ReflowNode *nodes, int *count, int *incomplete) {
     unsigned char winbuf[24];
     void *windows[256];
@@ -263,14 +269,17 @@ static int qt_walk_body(ReflowNode *nodes, int *count, int *incomplete) {
     if (!g_ready)
         return RES_QT_MISSING;
     memset(winbuf, 0, sizeof(winbuf));
+    g_walk_diag = "walk:windows";
     g_qt.all_windows(winbuf);
     nw = qlist_items(winbuf, windows, 256);
-    if (nw < 0 || qlist_release(winbuf) != 0)
+    /* Always release even when decoding fails (no short-circuit leak). */
+    if (qlist_release(winbuf) != 0 || nw < 0)
         return RES_FENCE;
     for (int i = 0; i < nw; i++) {
         unsigned char titlebuf[24];
         wchar_t title[TITLE_MAX_UTF16 + 1];
         memset(titlebuf, 0, sizeof(titlebuf));
+        g_walk_diag = "walk:title";
         g_qt.title(windows[i], titlebuf);
         if (qstring_copy(titlebuf, TITLE_MAX_UTF16, title, TITLE_MAX_UTF16 + 1) != 0) {
             g_qt.clear_qstring(titlebuf);
@@ -283,10 +292,13 @@ static int qt_walk_body(ReflowNode *nodes, int *count, int *incomplete) {
                 mains[nmain++] = windows[i];
         }
     }
+    g_walk_diag = "walk:main-count";
     if (nmain != 1)
         return RES_FENCE;
     {
-        void *root = g_qt.content_item(mains[0]);
+        void *root;
+        g_walk_diag = "walk:root";
+        root = g_qt.content_item(mains[0]);
         /* Static: 8192 nodes would overflow a thread stack. Single
          * op at a time makes this safe (injector serializes ops). */
         static void *seen[WALK_MAX_NODES];
@@ -313,8 +325,10 @@ static int qt_walk_body(ReflowNode *nodes, int *count, int *incomplete) {
             if (fr.obj == NULL || node_seen(seen, n, fr.obj))
                 continue;
             seen[n] = fr.obj;
+            g_walk_diag = "walk:class";
             if (live_class_name(fr.obj, cls, sizeof(cls)) != 0)
                 return RES_FENCE;
+            g_walk_diag = "walk:qml-id";
             if (live_qml_id(fr.obj, id, sizeof(id)) != 0)
                 return RES_FENCE;
             nodes[n].ptr = 0;
@@ -331,9 +345,10 @@ static int qt_walk_body(ReflowNode *nodes, int *count, int *incomplete) {
                 int me = n;
                 n++;
                 memset(childbuf, 0, sizeof(childbuf));
+                g_walk_diag = "walk:children";
                 g_qt.child_items(fr.obj, childbuf);
                 nk = qlist_items(childbuf, kids, 512);
-                if (nk < 0 || qlist_release(childbuf) != 0)
+                if (qlist_release(childbuf) != 0 || nk < 0)
                     return RES_FENCE;
                 for (int k = nk - 1; k >= 0; k--) {
                     if (top < (int)(sizeof(stack) / sizeof(stack[0]))) {
