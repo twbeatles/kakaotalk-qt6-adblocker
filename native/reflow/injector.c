@@ -382,43 +382,23 @@ typedef struct {
  * replaced Loader is not, and is reported immediately. */
 #define MAINTAIN_MARSHAL_TOLERANCE 6
 
-/* Frees stale payload copies leaked by earlier runs (exact-path match
- * in the loader below would otherwise stay ambiguous). Best effort. */
-static void unload_stale_payloads(HANDLE target, const wchar_t *dll_path) {
-    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
-    FARPROC free_lib = GetProcAddress(k32, "FreeLibrary");
-    HMODULE mods[1024];
-    DWORD needed = 0;
-    if (free_lib == NULL)
-        return;
-    if (!EnumProcessModules(target, mods, sizeof(mods), &needed))
-        return;
-    for (DWORD i = 0; i < needed / sizeof(HMODULE); i++) {
-        wchar_t name[1024];
-        const wchar_t *leaf;
-        size_t len;
-        HANDLE thread;
-        if (GetModuleFileNameExW(target, mods[i], name, 1023) == 0)
-            continue;
-        if (_wcsicmp(name, dll_path) == 0)
-            continue;
-        leaf = base_name(name);
-        len = wcslen(leaf);
-        {
-            static const wchar_t prefix[] = L"qt6-reflow-payload-";
-            size_t pfx = wcslen(prefix);
-            if (_wcsnicmp(leaf, prefix, pfx) != 0)
-                continue;
-            if (len != pfx + 16 + 4 || _wcsicmp(leaf + len - 4, L".dll") != 0)
-                continue;
-        }
-        thread = CreateRemoteThread(target, NULL, 0, (LPTHREAD_START_ROUTINE)free_lib,
-                                    mods[i], 0, NULL);
-        if (thread == NULL)
-            continue;
-        WaitForSingleObject(thread, 15000);
-        CloseHandle(thread);
+/* All helpers in this Windows session serialize by target PID, even
+ * when diagnostics use a different control directory. */
+static HANDLE acquire_target_lock(DWORD pid) {
+    wchar_t name[96];
+    HANDLE mutex;
+    DWORD wait;
+    _snwprintf(name, 96, L"Local\\KakaoTalkQt6Reflow-%lu", (unsigned long)pid);
+    mutex = CreateMutexW(NULL, FALSE, name);
+    if (mutex == NULL)
+        return NULL;
+    wait = WaitForSingleObject(mutex, 0);
+    if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
+        CloseHandle(mutex);
+        return NULL;
     }
+    /* Owned until process exit, including every early-return path. */
+    return mutex;
 }
 
 static int inject_payload(HANDLE target, const wchar_t *dll_path, Session *s) {
@@ -431,7 +411,8 @@ static int inject_payload(HANDLE target, const wchar_t *dll_path, Session *s) {
     s->target = target;
     s->payload_base = NULL;
     s->entry = NULL;
-    unload_stale_payloads(target, dll_path);
+    /* Never unload another session's DLL: it may still own GUI work.
+     * Exact-path resolution below supports other loaded copies safely. */
     remote_path = VirtualAllocEx(target, NULL, path_bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (remote_path == NULL) {
         fprintf(stderr, "remote alloc failed\n");
@@ -682,7 +663,7 @@ static void print_block_json(const ReflowBlock *b) {
 int wmain(int argc, wchar_t **argv) {
     Options o;
     wchar_t target_dir[32768], dll_path[32768];
-    HANDLE lock = NULL, target = NULL, parent = NULL;
+    HANDLE lock = NULL, target = NULL, parent = NULL, target_lock = NULL;
     Session sess;
     HWND hwnd;
     DWORD pid;
@@ -751,6 +732,13 @@ int wmain(int argc, wchar_t **argv) {
     pid = (DWORD)o.pid;
     if (verified_image(pid, target_dir, 32767) != 0)
         return 1;
+    /* Apply AND inspect must serialize by target, independent of control
+     * directory. Otherwise diagnostics can unload or race a held session. */
+    target_lock = acquire_target_lock(pid);
+    if (target_lock == NULL) {
+        fprintf(stderr, "Another reflow session owns this target; stop it before inspecting or applying\n");
+        return 1;
+    }
     if (o.hwnd != 0) {
         DWORD wpid = 0;
         hwnd = (HWND)(uintptr_t)o.hwnd;

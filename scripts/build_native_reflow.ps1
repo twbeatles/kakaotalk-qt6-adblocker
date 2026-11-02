@@ -101,6 +101,8 @@ if errorlevel 1 exit /b 1
 cl /nologo /utf-8 /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS "$native\marshal_selftest.c" "$native\qtlive.c" /Fe:marshal_selftest.exe /link user32.lib kernel32.lib
 if errorlevel 1 exit /b 1
 cl /nologo /utf-8 /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS "$native\walk_selftest.c" /Fe:walk_selftest.exe /link user32.lib kernel32.lib
+if errorlevel 1 exit /b 1
+cl /nologo /utf-8 /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS "$native\session_lock_selftest.c" "$native\validate.c" "$native\sha256.c" /Fe:session_lock_selftest.exe /link psapi.lib user32.lib kernel32.lib
 "@
   $build2 | Out-File (Join-Path $workDir 'build-exe.cmd') -Encoding Ascii
   & cmd /c (Join-Path $workDir 'build-exe.cmd')
@@ -109,6 +111,8 @@ cl /nologo /utf-8 /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS "$native\walk_selftest.c
   # --- self-tests (no target process needed) ---
   & (Join-Path $workDir 'walk_selftest.exe')
   if ($LASTEXITCODE -ne 0) { throw 'Qt tree walk self-test failed' }
+  & (Join-Path $workDir 'session_lock_selftest.exe')
+  if ($LASTEXITCODE -ne 0) { throw 'Target session lock self-test failed' }
   $proto = & $exe --protocol-version
   if ($LASTEXITCODE -ne 0 -or $proto.Trim() -ne 'qt6-reflow/1') { throw 'protocol mismatch' }
   & $exe --test-gates | Out-Null
@@ -121,7 +125,7 @@ cl /nologo /utf-8 /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS "$native\walk_selftest.c
   # GUI marshal lifetime: timeout must never leave work running on a dead frame.
   & (Join-Path $workDir 'marshal_selftest.exe') | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "GUI marshal self-test failed (case $LASTEXITCODE)" }
-  Write-Host 'self-tests: Qt tree walk + protocol + fences + sha256 oracle + GUI marshal OK'
+  Write-Host 'self-tests: Qt tree walk + target session lock + protocol + fences + sha256 oracle + GUI marshal OK'
 
   Copy-Item $exe (Join-Path $outDir 'qt6-reflow.exe') -Force
   $final = Get-Item (Join-Path $outDir 'qt6-reflow.exe')
