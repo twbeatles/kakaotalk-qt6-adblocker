@@ -7,8 +7,12 @@ use qt6_core::{WindowNode, find_main_window};
 use super::api::Win32Backend;
 
 /// 스냅샷 한계 (I11 BoundedResources).
+///
+/// `MAX_TOP_WINDOWS`는 타깃 PID 보관 상한이다 (전역 열거 자름 상한이 아님).
+/// `MAX_CHILD_DEPTH`는 광고 토큰 서브트리 탐색 깊이로, 실측 3홉
+/// (배너 → Qt 자식 → `Chrome_WidgetWin_0` → `AdFit` 자식)에 여유를 둔다.
 pub const MAX_TOP_WINDOWS: usize = 512;
-pub const MAX_CHILD_DEPTH: usize = 4;
+pub const MAX_CHILD_DEPTH: usize = 6;
 pub const MAX_CHILD_LINKS: usize = 64;
 pub const ADFIT_TOKEN: &str = "AdFit NAS Advertisement";
 
@@ -28,9 +32,8 @@ pub fn collect_snapshot<B: Win32Backend>(
     target_pid: u32,
     stats: &mut SnapshotStats,
 ) -> Vec<WindowNode> {
-    let mut tops = backend.enum_top_windows();
+    let tops = backend.enum_top_windows();
     stats.top_seen = tops.len();
-    tops.truncate(MAX_TOP_WINDOWS);
 
     let mut out = Vec::new();
     for hwnd in tops {
@@ -39,6 +42,13 @@ pub fn collect_snapshot<B: Win32Backend>(
             continue;
         };
         if pid != target_pid {
+            continue;
+        }
+        // 타깃 보관 상한: 전역 열거를 먼저 자르면 다른 앱 창이 타깃 광고창을
+        // 밀어내 탐지 누락(미차단)이 발생한다. 필터 뒤에 적용하고 초과분은
+        // `incomplete`으로 보고해 게이트가 fail-closed로 동작한다 (I06/I11).
+        if out.len() >= MAX_TOP_WINDOWS {
+            stats.incomplete += 1;
             continue;
         }
         let Some(mut node) = backend.window_detail(hwnd) else {

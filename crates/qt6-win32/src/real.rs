@@ -22,10 +22,13 @@ fn i64_to_hwnd(hwnd: i64) -> HWND {
     HWND(hwnd as isize as *mut core::ffi::c_void)
 }
 
-fn window_text(hwnd: HWND) -> String {
+/// 타임아웃 제목 읽기: 성공이면 `Some(제목)`(빈 제목도 `Some("")`),
+/// 행걸림·파괴 등 실패·타임아웃이면 `None`이다. 호출자는 `None`을 불완전
+/// 관찰로 보고해야 한다: 빈 문자열로 취급해 `없음`으로 단정하면 광고 토큰을
+/// 놓치고도 `불완전`이 아닌 `없음`이 되어 탐지 누락(미차단)이 된다 (I06).
+fn window_text_opt(hwnd: HWND) -> Option<String> {
     // 타 프로세스 창에는 크로스 프로세스 WM_GETTEXT가 전송되므로, 행걸림 창에
-    // 블로킹되지 않게 타임아웃 읽기를 쓴다. 실패·타임아웃이면 빈 문자열로
-    // 해당 서브트리를 건너뛴다 (불완전 보고는 호출자 budget이 담당).
+    // 블로킹되지 않게 타임아웃 읽기를 쓴다.
     let mut buf = [0u16; 512];
     let mut copied = 0usize;
     let sent = unsafe {
@@ -40,10 +43,17 @@ fn window_text(hwnd: HWND) -> String {
         )
     };
     if sent.0 == 0 {
-        return String::new();
+        return None;
     }
     let len = copied.min(buf.len().saturating_sub(1));
-    String::from_utf16_lossy(&buf[..len])
+    Some(String::from_utf16_lossy(&buf[..len]))
+}
+
+fn window_text(hwnd: HWND) -> String {
+    // 노드 제목: 읽기 실패면 빈 문자열로 둔다 (판정은 소유자·클래스·기하학 등
+    // 구조 신호와 함께 fail-closed로 걸러진다). 토큰 탐색은 `window_text_opt`로
+    // 실패와 빈 제목을 구분한다.
+    window_text_opt(hwnd).unwrap_or_default()
 }
 
 fn class_name(hwnd: HWND) -> String {
@@ -152,15 +162,20 @@ fn child_list(hwnd: HWND) -> Option<Vec<i64>> {
 pub const MAX_SUBTREE_VISITS: usize = 8192;
 
 fn subtree_title_match(hwnd: HWND, token: &str, depth: usize, budget: &mut usize) -> Option<bool> {
-    if depth == 0 {
-        return Some(false);
-    }
     if *budget == 0 {
         return None;
     }
     *budget -= 1;
-    if window_text(hwnd).contains(token) {
+    // 읽기 실패·타임아웃은 불완전이다 (`?`로 `None` 전파). 빈 문자열로 취급해
+    // 다음 자식으로 넘어가면 토큰을 놓친다.
+    let text = window_text_opt(hwnd)?;
+    if text.contains(token) {
         return Some(true);
+    }
+    if depth == 0 {
+        // 최대 깊이 노드의 제목도 검사한다: 이전에는 검사 없이 `Some(false)`를
+        // 돌려줘, 한 겹만 깊어져도 광고 토큰을 `없음`으로 오보고했다 (미차단).
+        return Some(false);
     }
     let kids = child_list(hwnd)?;
     for kid in kids.iter().take(256) {
@@ -292,5 +307,96 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn deepest_level_title_is_checked() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_CHILD, WS_POPUP,
+        };
+        use windows::core::w;
+
+        const TOKEN: &str = "AdFit NAS Advertisement";
+        // 숨김 창 체인 5홉: top → mid ×4 → 토큰 리프. 화면에 보이지 않는다.
+        let mut created = Vec::new();
+        let result = (|| {
+            let top = unsafe {
+                CreateWindowExW(
+                    Default::default(),
+                    w!("STATIC"),
+                    w!("chain-root"),
+                    WS_POPUP,
+                    0,
+                    0,
+                    10,
+                    10,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .map_err(|e| e.to_string())?;
+            created.push(top);
+            let mut parent = top;
+            for _ in 0..4 {
+                parent = unsafe {
+                    CreateWindowExW(
+                        Default::default(),
+                        w!("STATIC"),
+                        w!("chain-mid"),
+                        WS_CHILD,
+                        0,
+                        0,
+                        10,
+                        10,
+                        Some(parent),
+                        None,
+                        None,
+                        None,
+                    )
+                }
+                .map_err(|e| e.to_string())?;
+                created.push(parent);
+            }
+            let leaf = unsafe {
+                CreateWindowExW(
+                    Default::default(),
+                    w!("STATIC"),
+                    w!("AdFit NAS Advertisement"),
+                    WS_CHILD,
+                    0,
+                    0,
+                    10,
+                    10,
+                    Some(parent),
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .map_err(|e| e.to_string())?;
+            created.push(leaf);
+            Ok::<_, String>(hwnd_to_i64(leaf))
+        })();
+        let root = created.first().map(|h| hwnd_to_i64(*h)).unwrap_or(0);
+        let outcome = result.map(|_| {
+            let backend = RealWin32::new();
+            (
+                backend.subtree_has_token_with_budget(root, TOKEN, 5, MAX_SUBTREE_VISITS),
+                backend.subtree_has_token_with_budget(root, TOKEN, 4, MAX_SUBTREE_VISITS),
+            )
+        });
+        for hwnd in created.into_iter().rev() {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+        let (deep, shallow) = outcome.expect("test windows must be creatable");
+        // 리프가 최대 깊이에 있어도 제목을 검사하므로 토큰을 찾는다.
+        // 구방식은 깊이 0 노드를 검사 없이 `Some(false)`로 오보고했다.
+        assert_eq!(deep, Some(true));
+        // 깊이가 모자라면 찾지 못한다 (잘못된 완성이 아님을 확인).
+        assert_eq!(shallow, Some(false));
     }
 }

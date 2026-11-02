@@ -26,6 +26,14 @@
 | G5 | 저널 저장 `fsync` |
 | 문서 6건 | 기본 모드·CLI 표·뮤텍스명·LICENSE·게이트 경로·예제 테스트 정합화 |
 
+### 2026-11-02 로그 분석 후속 (아래 커밋에 반영)
+
+- 검토한 로그: `evidence/private`·`evidence/public`의 2026-10-28 실기 기록 전건. HWND 숨김·복원·재적용 PASS, 리플로우 목록 904→1030px 확장 확인, 에러 로그 없음. 단, 단일 버전(26.9.2.447)·100% DPI·단일 세션 범위이며 장시간 유지·DPI 변경·버전업 이후는 미검증.
+- FIX-LOG-001 스냅샷 수집 순서 (`snapshot.rs`): 전역 512 truncate 후 PID 필터 → 타깃 광고창이 잘려 미차단. PID 필터 뒤에 타깃 보관 상한 적용, 초과분은 `incomplete` 보고(I06/I11). 탐색 깊이 4→6.
+- FIX-LOG-002 서브트리 탐색 (`real.rs`): 깊이 0 노드 제목 미검사(한 겹만 깊어져도 토큰을 `없음`으로 오보고), 타임아웃을 빈 문자열로 취급. `window_text_opt`로 실패·빈 제목 구분, 깊이 0도 검사.
+- 회귀 테스트 3건(구 코드에서 실패 확인 후 수정 적용): 타깃 외 600개 선열거 시 타깃 보관, 타깃 상한 초과 시 `incomplete`, 숨김 창 5홉 체인 깊이 검사.
+- 게이트: `fmt`·`clippy -D warnings`·`cargo test --workspace`·`sign_update` 예제 전부 통과. 네이티브 헬퍼 재빌드+셀프테스트 통과, 릴리스 재빌드 후 새 바이너리 `--self-check` 정상(프로파일 ok, `bundled_runtime: true`).
+
 ## 1. Executive Summary
 
 ### 프로젝트 전체 상태
