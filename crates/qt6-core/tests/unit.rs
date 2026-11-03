@@ -229,6 +229,113 @@ fn profile_pattern_matcher_honors_anchors_and_wildcards() {
 }
 
 #[test]
+fn exact_class_patterns_do_not_match_repeated_names_and_trailing_wildcards_work() {
+    assert!(!pattern_matches(
+        "^Qt6QWindowIcon$",
+        "Qt6QWindowIconExtraQt6QWindowIcon"
+    ));
+    assert!(pattern_matches("^Qt6.*$", "Qt6103QWindowIcon"));
+    assert!(pattern_matches("^.*Icon$", "Qt6IconOtherIcon"));
+    assert!(!pattern_matches("^ab.*ab$", "ab"));
+    assert!(pattern_matches("^ab.*ab$", "abab"));
+}
+
+#[test]
+fn pattern_matcher_agrees_with_small_backtracking_oracle() {
+    fn match_at(pattern: &[u8], text: &[u8], end: bool) -> bool {
+        if pattern.is_empty() {
+            return !end || text.is_empty();
+        }
+        if pattern.starts_with(b".*") {
+            return (0..=text.len()).any(|count| match_at(&pattern[2..], &text[count..], end));
+        }
+        !text.is_empty() && pattern[0] == text[0] && match_at(&pattern[1..], &text[1..], end)
+    }
+    let mut patterns = vec![String::new()];
+    let mut level = vec![String::new()];
+    for _ in 0..3 {
+        level = level
+            .iter()
+            .flat_map(|head| ["a", "b", ".*"].map(|tail| format!("{head}{tail}")))
+            .collect();
+        patterns.extend(level.clone());
+    }
+    let mut texts = vec![String::new()];
+    let mut level = vec![String::new()];
+    for _ in 0..4 {
+        level = level
+            .iter()
+            .flat_map(|head| ["a", "b"].map(|tail| format!("{head}{tail}")))
+            .collect();
+        texts.extend(level.clone());
+    }
+    for pattern in patterns {
+        for text in &texts {
+            for start in [false, true] {
+                for end in [false, true] {
+                    let expected = (0..=text.len())
+                        .filter(|offset| !start || *offset == 0)
+                        .any(|offset| {
+                            match_at(pattern.as_bytes(), &text.as_bytes()[offset..], end)
+                        });
+                    let decorated = format!(
+                        "{}{}{}",
+                        if start { "^" } else { "" },
+                        pattern,
+                        if end { "$" } else { "" }
+                    );
+                    assert_eq!(
+                        pattern_matches(&decorated, text),
+                        expected,
+                        "pattern={decorated:?} text={text:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn unsupported_profile_actions_are_rejected_before_execution() {
+    let profile: serde_json::Value =
+        serde_json::from_str(&minimal_profile_json(1, &"ab".repeat(32))).unwrap();
+    for (field, value) in [
+        ("action", "None"),
+        ("strategy", "observe_only"),
+        ("child_ad_token", ""),
+    ] {
+        let mut invalid = profile.clone();
+        invalid["rules"]["bottom_banner"][field] = value.into();
+        assert!(
+            LayoutProfile::parse_json(&invalid.to_string()).is_err(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn geometry_at_signed_coordinate_limits_stays_observe_only() {
+    let mut main = main_window();
+    let mut ad = banner(99);
+    main.rect.top = i32::MAX - 1000;
+    main.rect.bottom = i32::MAX;
+    ad.rect.top = i32::MIN + 75;
+    ad.rect.bottom = i32::MIN + 200;
+    assert_ne!(evaluate_window(&ad, Some(&main)), Decision::ConfirmedAd(99));
+    let profile =
+        LayoutProfile::parse_json(include_str!("../../../profiles/beta-26.9.2.447.json")).unwrap();
+    assert_ne!(
+        qt6_core::evaluate_with_profile(
+            &ad,
+            Some(&main),
+            Some(&main),
+            &profile.rules.bottom_banner
+        ),
+        Decision::ConfirmedAd(99)
+    );
+}
+
+#[test]
 fn profile_validation_rejects_bad_schema_and_hash() {
     let valid = minimal_profile_json(1, &"ab".repeat(32));
     let profile = LayoutProfile::parse_json(&valid).expect("minimal valid parses");

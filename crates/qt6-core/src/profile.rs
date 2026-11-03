@@ -11,6 +11,8 @@ pub enum ProfileError {
     SchemaVersion(i64),
     #[error("invalid sha256: must be 64 hex chars")]
     Sha256,
+    #[error("invalid bottom_banner rule: {0}")]
+    Rule(&'static str),
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -57,6 +59,26 @@ pub struct BottomBannerRule {
     pub action: String,
 }
 
+impl BottomBannerRule {
+    pub fn validate(&self) -> Result<(), ProfileError> {
+        if self.strategy != "hide_owned_popup" || self.action != "ShowWindowHide" {
+            return Err(ProfileError::Rule(
+                "supported strategy/action: hide_owned_popup/ShowWindowHide",
+            ));
+        }
+        if self.child_ad_token.trim().is_empty() {
+            return Err(ProfileError::Rule("child_ad_token must not be empty"));
+        }
+        let (minimum, maximum) = self.expected_height_range;
+        if minimum <= 0 || maximum < minimum {
+            return Err(ProfileError::Rule(
+                "expected_height_range must be positive and ordered",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RichPopupRule {
     #[serde(default = "default_observe_strategy")]
@@ -86,28 +108,29 @@ pub fn pattern_matches(pattern: &str, text: &str) -> bool {
         pat = &pat[..pat.len() - 1];
     }
     let parts: Vec<&str> = pat.split(".*").collect();
-    if parts.iter().all(|p| p.is_empty()) {
-        return true;
+    if parts.len() == 1 {
+        return match (anchored_start, anchored_end) {
+            (true, true) => text == pat,
+            (true, false) => text.starts_with(pat),
+            (false, true) => text.ends_with(pat),
+            (false, false) => text.contains(pat),
+        };
     }
     let mut rest = text;
-    for (i, part) in parts.iter().enumerate() {
-        if part.is_empty() {
-            continue;
-        }
-        match rest.find(part) {
-            Some(pos) => {
-                if i == 0 && anchored_start && pos != 0 {
-                    return false;
-                }
-                rest = &rest[pos + part.len()..];
-            }
-            None => return false,
-        }
-    }
-    if anchored_end {
-        // 마지막 비어있지 않은 조각이 텍스트 끝에 닿아야 한다.
-        if let Some(last) = parts.iter().rev().find(|p| !p.is_empty()) {
-            return text.ends_with(last);
+    for (index, part) in parts.iter().enumerate() {
+        if index == 0 && anchored_start {
+            let Some(tail) = rest.strip_prefix(part) else {
+                return false;
+            };
+            rest = tail;
+        } else if index == parts.len() - 1 && anchored_end {
+            // A wildcard precedes the last part: match the final occurrence.
+            // An empty last part is a trailing wildcard and accepts any tail.
+            return rest.ends_with(part);
+        } else if let Some(position) = rest.find(part) {
+            rest = &rest[position + part.len()..];
+        } else {
+            return false;
         }
     }
     true
@@ -128,7 +151,7 @@ impl LayoutProfile {
         if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(ProfileError::Sha256);
         }
-        Ok(())
+        self.rules.bottom_banner.validate()
     }
 
     /// 실행 파일명이 프로파일 대상과 일치하는지 (대소문자 무시).

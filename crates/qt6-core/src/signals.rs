@@ -21,9 +21,9 @@ pub fn matches_bottom_geometry(node: &WindowNode, main: Option<&WindowNode>) -> 
     if node.rect.is_empty() || main.rect.is_empty() {
         return false;
     }
-    let bottom_dist = (main.rect.bottom - node.rect.bottom).abs();
-    let height = node.rect.bottom - node.rect.top;
-    bottom_dist <= BANNER_BOTTOM_TOLERANCE
+    let bottom_dist = (i64::from(main.rect.bottom) - i64::from(node.rect.bottom)).abs();
+    let height = node.rect.height();
+    bottom_dist <= i64::from(BANNER_BOTTOM_TOLERANCE)
         && (BANNER_HEIGHT_MIN..=BANNER_HEIGHT_MAX).contains(&height)
 }
 

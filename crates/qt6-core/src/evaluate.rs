@@ -73,6 +73,9 @@ pub fn evaluate_with_profile(
     owner_node: Option<&WindowNode>,
     rule: &crate::BottomBannerRule,
 ) -> Decision {
+    if rule.validate().is_err() {
+        return Decision::Unsupported;
+    }
     // I04 NormalViewNoTouch (프로파일과 무관하게 항상 적용).
     if node.owner == 0 || node.title == "카카오톡" {
         return Decision::Ignore;
@@ -91,11 +94,13 @@ pub fn evaluate_with_profile(
     let title_ok = node.title == rule.window_title;
     let ex_ok = (node.ex_style & rule.required_ex_style_mask) == rule.required_ex_style_mask;
     let (hmin, hmax) = rule.expected_height_range;
-    let height = node.rect.bottom - node.rect.top;
+    let height = node.rect.height();
     let geometry_ok = match main {
         Some(main) => {
             !node.rect.is_empty()
-                && (main.rect.bottom - node.rect.bottom).abs() <= BANNER_BOTTOM_TOLERANCE
+                && !main.rect.is_empty()
+                && (i64::from(main.rect.bottom) - i64::from(node.rect.bottom)).abs()
+                    <= i64::from(BANNER_BOTTOM_TOLERANCE)
                 && (hmin..=hmax).contains(&height)
         }
         None => false,

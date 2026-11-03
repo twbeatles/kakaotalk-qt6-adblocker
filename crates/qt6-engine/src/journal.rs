@@ -227,6 +227,9 @@ impl RestoreJournal {
         current_pid: u32,
         current_process_start: u64,
     ) -> Vec<RestoreRecord> {
+        if current_pid == 0 || current_process_start == 0 {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         for entry in self.entries.iter_mut().filter(|e| !e.restored) {
             if entry.pid == current_pid && entry.process_start == current_process_start {

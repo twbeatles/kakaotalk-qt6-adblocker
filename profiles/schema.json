@@ -2,28 +2,128 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "KakaoTalkQt6Profile",
   "type": "object",
-  "required": ["schema_version", "profile_id", "channel", "binary", "rules"],
+  "required": [
+    "schema_version",
+    "profile_id",
+    "channel",
+    "binary",
+    "rules"
+  ],
   "properties": {
-    "schema_version": { "type": "integer", "const": 1 },
-    "profile_id": { "type": "string" },
-    "channel": { "type": "string", "enum": ["release", "beta", "experimental"] },
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "profile_id": {
+      "type": "string"
+    },
+    "channel": {
+      "type": "string",
+      "enum": [
+        "release",
+        "beta",
+        "experimental"
+      ]
+    },
     "binary": {
       "type": "object",
-      "required": ["executable_name", "product_version", "sha256", "signer_thumbprint"],
+      "required": [
+        "executable_name",
+        "product_version",
+        "sha256",
+        "signer_thumbprint"
+      ],
       "properties": {
-        "executable_name": { "type": "string" },
-        "product_version": { "type": "string" },
-        "sha256": { "type": "string", "pattern": "^[0-9A-Fa-f]{64}$" },
-        "signer_thumbprint": { "type": "string" }
+        "executable_name": {
+          "type": "string"
+        },
+        "product_version": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9A-Fa-f]{64}$"
+        },
+        "signer_thumbprint": {
+          "type": "string"
+        }
       }
     },
     "rules": {
       "type": "object",
       "properties": {
-        "bottom_banner": { "type": "object" },
-        "rich_popup": { "type": "object" }
-      }
+        "bottom_banner": {
+          "type": "object",
+          "required": [
+            "strategy",
+            "target_class_pattern",
+            "owner_class_pattern",
+            "owner_title",
+            "window_title",
+            "required_ex_style_mask",
+            "expected_height_range",
+            "child_ad_token",
+            "action"
+          ],
+          "properties": {
+            "strategy": {
+              "type": "string",
+              "const": "hide_owned_popup"
+            },
+            "action": {
+              "type": "string",
+              "const": "ShowWindowHide"
+            },
+            "target_class_pattern": {
+              "type": "string"
+            },
+            "owner_class_pattern": {
+              "type": "string"
+            },
+            "owner_title": {
+              "type": "string"
+            },
+            "window_title": {
+              "type": "string"
+            },
+            "required_ex_style_mask": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "expected_height_range": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "prefixItems": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              ]
+            },
+            "child_ad_token": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          }
+        },
+        "rich_popup": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "bottom_banner"
+      ]
     },
-    "allow_mutation": { "type": "boolean", "default": false }
+    "allow_mutation": {
+      "type": "boolean",
+      "default": false
+    }
   }
 }

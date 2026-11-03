@@ -8,6 +8,8 @@
 
 추가 범위: [릴리스·업데이트 입력 감사 및 수정](docs/PROJECT_AUDIT_RELEASE.md) — 2026-11-03, Medium 2건·Low 1건 조치.
 
+추가 범위: [프로파일·관찰 경계 최종 점검 및 수정](docs/PROJECT_AUDIT_OBSERVATION.md) — 2026-11-03.
+
 ## 0. Remediation Status — 2026-11-03
 
 아래 1~9절은 감사 당시 스냅샷의 근거 기록이다. 후속 수정은 `main`에서 진행했으며, 현재 상태·회귀 검증·미실행 환경은 [조치 및 검증 기록](docs/AUDIT_REMEDIATION.md)을 기준으로 확인한다.

@@ -41,7 +41,7 @@ pub use single_instance::{
 };
 pub use snapshot::{
     ADFIT_TOKEN, MAX_CHILD_DEPTH, MAX_CHILD_LINKS, MAX_TOP_WINDOWS, SnapshotBuilder, SnapshotStats,
-    collect_snapshot,
+    collect_snapshot, collect_snapshot_with_token,
 };
 #[cfg(windows)]
 pub use startup::{

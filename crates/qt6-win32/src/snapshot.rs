@@ -32,6 +32,15 @@ pub fn collect_snapshot<B: Win32Backend>(
     target_pid: u32,
     stats: &mut SnapshotStats,
 ) -> Vec<WindowNode> {
+    collect_snapshot_with_token(backend, target_pid, stats, ADFIT_TOKEN)
+}
+
+pub fn collect_snapshot_with_token<B: Win32Backend>(
+    backend: &B,
+    target_pid: u32,
+    stats: &mut SnapshotStats,
+    token: &str,
+) -> Vec<WindowNode> {
     let tops = backend.enum_top_windows();
     stats.top_seen = tops.len();
 
@@ -58,12 +67,21 @@ pub fn collect_snapshot<B: Win32Backend>(
             stats.incomplete += 1;
             continue;
         };
+        // HWND may be destroyed/reused between the PID query and detail read.
+        if node.pid != target_pid {
+            stats.incomplete += 1;
+            continue;
+        }
         // 그래프 링크용 자식 목록 (상한 적용). 실패해도 전체를 버리지 않는다.
         let mut kids = backend.child_windows(hwnd);
         kids.truncate(MAX_CHILD_LINKS);
         node.children = kids;
         stats.adfit_probes += 1;
-        node.has_adfit_child = backend.subtree_has_token(hwnd, ADFIT_TOKEN, MAX_CHILD_DEPTH);
+        node.has_adfit_child = if token.trim().is_empty() {
+            None
+        } else {
+            backend.subtree_has_token(hwnd, token, MAX_CHILD_DEPTH)
+        };
         if node.has_adfit_child.is_none() {
             stats.incomplete += 1;
         }
@@ -78,6 +96,7 @@ pub fn collect_snapshot<B: Win32Backend>(
 pub struct SnapshotBuilder<'a, B: Win32Backend> {
     backend: &'a B,
     target_pid: u32,
+    ad_token: &'a str,
 }
 
 impl<'a, B: Win32Backend> SnapshotBuilder<'a, B> {
@@ -85,13 +104,80 @@ impl<'a, B: Win32Backend> SnapshotBuilder<'a, B> {
         Self {
             backend,
             target_pid,
+            ad_token: ADFIT_TOKEN,
         }
+    }
+
+    pub fn with_ad_token(mut self, token: &'a str) -> Self {
+        self.ad_token = token;
+        self
     }
 
     pub fn build(&self) -> (Vec<WindowNode>, Option<WindowNode>, SnapshotStats) {
         let mut stats = SnapshotStats::default();
-        let nodes = collect_snapshot(self.backend, self.target_pid, &mut stats);
+        let nodes =
+            collect_snapshot_with_token(self.backend, self.target_pid, &mut stats, self.ad_token);
         let main = find_main_window(&nodes).cloned();
         (nodes, main, stats)
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+    use crate::Win32Error;
+
+    struct ReusedWindow;
+    impl Win32Backend for ReusedWindow {
+        fn enum_top_windows(&self) -> Vec<i64> {
+            vec![7]
+        }
+        fn window_pid(&self, _: i64) -> Option<u32> {
+            Some(42)
+        }
+        fn window_detail(&self, _: i64) -> Option<WindowNode> {
+            Some(WindowNode {
+                hwnd: 7,
+                pid: 43,
+                class_name: "ForeignWindow".into(),
+                title: "foreign private title".into(),
+                visible: true,
+                rect: qt6_core::Rect {
+                    left: 0,
+                    top: 0,
+                    right: 100,
+                    bottom: 100,
+                },
+                style: 0,
+                ex_style: 0,
+                owner: 0,
+                parent: 0,
+                children: vec![],
+                has_adfit_child: None,
+            })
+        }
+        fn child_windows(&self, _: i64) -> Vec<i64> {
+            panic!("must not probe a foreign window")
+        }
+        fn subtree_has_token(&self, _: i64, _: &str, _: usize) -> Option<bool> {
+            panic!("must not probe a foreign subtree")
+        }
+        fn hide_window(&mut self, hwnd: i64) -> Result<(), Win32Error> {
+            Err(Win32Error::Gone(hwnd))
+        }
+        fn show_window_noactivate(&mut self, hwnd: i64) -> Result<(), Win32Error> {
+            Err(Win32Error::Gone(hwnd))
+        }
+        fn is_window(&self, _: i64) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn changed_pid_between_filter_and_detail_is_excluded_before_subtree_scan() {
+        let mut stats = SnapshotStats::default();
+        assert!(collect_snapshot(&ReusedWindow, 42, &mut stats).is_empty());
+        assert_eq!(stats.incomplete, 1);
+        assert_eq!(stats.adfit_probes, 0);
     }
 }

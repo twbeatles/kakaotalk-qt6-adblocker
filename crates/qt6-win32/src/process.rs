@@ -142,15 +142,28 @@ pub fn try_process_ids(image_name: &str) -> Option<HashSet<i64>> {
         dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
-    let mut ok = unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok();
-    while ok {
+    let mut step = unsafe { Process32FirstW(snapshot, &mut entry) };
+    while step.is_ok() {
         if eq_wide_ascii_case(&entry.szExeFile, &target_utf16) {
             pids.insert(i64::from(entry.th32ProcessID));
         }
-        ok = unsafe { Process32NextW(snapshot, &mut entry) }.is_ok();
+        step = unsafe { Process32NextW(snapshot, &mut entry) };
     }
     let _ = unsafe { CloseHandle(snapshot) };
-    Some(pids)
+    finish_process_snapshot(pids, step)
+}
+
+fn finish_process_snapshot(
+    pids: HashSet<i64>,
+    terminal: windows::core::Result<()>,
+) -> Option<HashSet<i64>> {
+    use windows::Win32::Foundation::ERROR_NO_MORE_FILES;
+    match terminal {
+        Err(error) if error.code() == windows::core::HRESULT::from_win32(ERROR_NO_MORE_FILES.0) => {
+            Some(pids)
+        }
+        _ => None,
+    }
 }
 
 fn eq_wide_ascii_case(buf: &[u16], target: &[u16]) -> bool {
@@ -272,5 +285,28 @@ mod tests {
         for (pid, _) in find_conflicting_mutators(own_pid()) {
             assert_ne!(pid as u32, own_pid());
         }
+    }
+}
+
+#[cfg(test)]
+mod enumeration_tests {
+    use super::*;
+
+    #[test]
+    fn failed_or_partial_enumeration_is_not_a_successful_pid_set() {
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_NO_MORE_FILES};
+        let error = |code| windows::core::Error::from(windows::core::HRESULT::from_win32(code));
+        assert_eq!(
+            finish_process_snapshot(HashSet::from([42]), Err(error(ERROR_NO_MORE_FILES.0))),
+            Some(HashSet::from([42]))
+        );
+        assert_eq!(
+            finish_process_snapshot(HashSet::new(), Err(error(ERROR_ACCESS_DENIED.0))),
+            None
+        );
+        assert_eq!(
+            finish_process_snapshot(HashSet::from([42]), Err(error(ERROR_ACCESS_DENIED.0))),
+            None
+        );
     }
 }

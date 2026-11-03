@@ -113,3 +113,23 @@ fn failed_initialization_never_acknowledges_update_readiness() {
     );
     std::fs::remove_dir(appdata).unwrap();
 }
+
+#[test]
+fn unsupported_action_is_rejected_by_the_real_cli_before_target_discovery() {
+    let (mut cmd, appdata) = cli_with_appdata();
+    std::fs::create_dir_all(&appdata).unwrap();
+    let path = appdata.join("unsupported-profile.json");
+    let mut profile: serde_json::Value =
+        serde_json::from_str(include_str!("../../../profiles/beta-26.9.2.447.json")).unwrap();
+    profile["rules"]["bottom_banner"]["action"] = "None".into();
+    std::fs::write(&path, profile.to_string()).unwrap();
+    let output = cmd
+        .args(["--inspect", "--profile"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("supported strategy/action"));
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(appdata).unwrap();
+}

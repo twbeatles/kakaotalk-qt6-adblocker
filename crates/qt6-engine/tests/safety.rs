@@ -301,6 +301,40 @@ fn profile_rule_rejects_title_mismatch() {
 }
 
 #[test]
+fn custom_profile_token_is_used_by_observation_and_apply() {
+    for (token, expected) in [
+        ("Fixture Sponsored Surface", true),
+        ("AdFit NAS Advertisement", false),
+    ] {
+        let mut fake = FakeWin32::new();
+        fake.add_window(main_win(), vec![]);
+        fake.add_window(banner(), vec![(1, token.into())]);
+        let mut engine = Engine::new();
+        let mut rule = beta_rule();
+        rule.child_ad_token = "Fixture Sponsored Surface".into();
+        engine.profile_rule = Some(rule);
+        let rows = engine.shadow(&fake, 5708, true);
+        assert_eq!(
+            rows.iter().any(|row| row.decision == "CONFIRMED_AD"),
+            expected
+        );
+        let result = engine.apply(&mut fake, 5708, 12345, true);
+        assert_eq!(result.mutations, u32::from(expected));
+    }
+}
+
+#[test]
+fn unsupported_raw_rule_cannot_bypass_profile_validation() {
+    let mut fake = backend_with_banner();
+    let mut engine = Engine::new();
+    let mut rule = beta_rule();
+    rule.action = "None".into();
+    engine.profile_rule = Some(rule);
+    assert_eq!(engine.apply(&mut fake, 5708, 12345, true).mutations, 0);
+    assert_eq!(fake.hide_calls, 0);
+}
+
+#[test]
 fn unverified_build_blocks_apply() {
     let mut engine = Engine::new();
     let mut fake = backend_with_banner();
@@ -391,6 +425,16 @@ fn legacy_journal_without_instance_stamp_fails_closed() {
         RestoreStatus::NotOwned
     );
     assert_eq!(fake.show_calls, 0);
+}
+
+#[test]
+fn unknown_process_generation_does_not_retire_recovery_records() {
+    let mut journal = qt6_engine::RestoreJournal::new();
+    journal.record_hide(77, 42, 123, "Qt6QWindowIcon", true, 1);
+    assert!(journal.retire_stale_generations(0, 0).is_empty());
+    assert!(journal.retire_stale_generations(42, 0).is_empty());
+    assert_eq!(journal.pending().len(), 1);
+    assert_eq!(journal.retire_stale_generations(43, 124).len(), 1);
 }
 
 #[test]

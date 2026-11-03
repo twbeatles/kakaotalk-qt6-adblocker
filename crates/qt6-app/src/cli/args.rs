@@ -48,7 +48,7 @@ pub struct Cli {
     pub update: bool,
 
     /// 상주 모드: 이벤트 기반 관찰/적용 루프 (Ctrl+C로 종료 시 복원).
-    /// `--apply`와 함께 주면 검증된 광고만 지속적으로 은닉한다.
+    /// 기본은 차단 의도 ON이며 `--shadow`와 함께 주면 관찰만 한다.
     #[arg(long)]
     pub watch: bool,
 
@@ -66,7 +66,7 @@ pub struct Cli {
     #[arg(long)]
     pub stop: bool,
 
-    /// 로그인 시 상주 관찰(`--watch` 섀도우) 자동 시작 등록.
+    /// 로그인 시 트레이 자동 시작 등록. 차단 여부는 저장된 설정을 따른다.
     #[arg(long)]
     pub register_startup: bool,
 
@@ -78,7 +78,7 @@ pub struct Cli {
     #[arg(long)]
     pub startup_status: bool,
 
-    /// 덤프·섀도우에서 제목 마스킹 비활성화 (로컬 진단용).
+    /// 덤프에서 제목 마스킹 비활성화 (로컬 진단용).
     #[arg(long)]
     pub no_redact: bool,
 

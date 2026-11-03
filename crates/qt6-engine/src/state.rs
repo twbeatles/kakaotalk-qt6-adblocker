@@ -10,7 +10,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use qt6_core::{Decision, WindowNode, evaluate_window, find_main_window};
-use qt6_win32::{Win32Backend, collect_snapshot};
+use qt6_win32::{Win32Backend, collect_snapshot_with_token};
 use serde::{Deserialize, Serialize};
 
 use super::gate::{GateContext, GateVerdict, decide};
@@ -232,7 +232,12 @@ impl Engine {
         build_verified: bool,
     ) -> Vec<ShadowRow> {
         let mut stats = qt6_win32::SnapshotStats::default();
-        let nodes = collect_snapshot(backend, target_pid, &mut stats);
+        let token = self
+            .profile_rule
+            .as_ref()
+            .map(|rule| rule.child_ad_token.as_str())
+            .unwrap_or(qt6_win32::ADFIT_TOKEN);
+        let nodes = collect_snapshot_with_token(backend, target_pid, &mut stats, token);
         let main = find_main_window(&nodes);
         self.last_snapshot_main_missing = main.is_none();
         // I06: 스냅샷 전체 불완전이면 게이트에 전달한다.
@@ -278,7 +283,12 @@ impl Engine {
         build_verified: bool,
     ) -> ApplyOutcome {
         let mut stats = qt6_win32::SnapshotStats::default();
-        let nodes = collect_snapshot(backend, target_pid, &mut stats);
+        let token = self
+            .profile_rule
+            .as_ref()
+            .map(|rule| rule.child_ad_token.as_str())
+            .unwrap_or(qt6_win32::ADFIT_TOKEN);
+        let nodes = collect_snapshot_with_token(backend, target_pid, &mut stats, token);
         let main = find_main_window(&nodes);
         self.last_snapshot_main_missing = main.is_none();
         let mut outcome = ApplyOutcome {

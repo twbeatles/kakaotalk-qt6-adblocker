@@ -11,24 +11,48 @@ pub fn load_profile(path: Option<&std::path::Path>) -> Result<LayoutProfile, Str
     // 기본 프로파일은 빌드에 고정하고, 명시된 파일 오류는 대체 없이 보고한다.
     let text = match path {
         Some(path) => {
-            let len = std::fs::metadata(path)
-                .map(|m| m.len())
+            let file =
+                std::fs::File::open(path).map_err(|e| format!("profile read failed: {e}"))?;
+            let metadata = file
+                .metadata()
                 .map_err(|e| format!("profile read failed: {e}"))?;
-            if len > MAX_PROFILE_BYTES {
-                return Err(format!(
-                    "profile too large: {len} bytes (limit {MAX_PROFILE_BYTES})"
-                ));
+            if !metadata.is_file() {
+                return Err("profile read failed: expected a regular file".into());
             }
-            std::fs::read_to_string(path).map_err(|e| format!("profile read failed: {e}"))?
+            if metadata.len() > MAX_PROFILE_BYTES {
+                return Err(format!("profile too large (limit {MAX_PROFILE_BYTES})"));
+            }
+            read_profile_text(file)?
         }
         None => include_str!("../../../../profiles/beta-26.9.2.447.json").to_string(),
     };
     LayoutProfile::parse_json(&text).map_err(|e| format!("profile invalid: {e}"))
 }
 
+fn read_profile_text(reader: impl std::io::Read) -> Result<String, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_PROFILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("profile read failed: {e}"))?;
+    if bytes.len() as u64 > MAX_PROFILE_BYTES {
+        return Err(format!("profile too large (limit {MAX_PROFILE_BYTES})"));
+    }
+    String::from_utf8(bytes).map_err(|e| format!("profile read failed: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_growth_is_bounded_after_metadata_was_checked() {
+        let mut reader = std::io::repeat(b'x');
+        let error = read_profile_text(&mut reader).unwrap_err();
+        assert!(error.contains("too large"));
+        assert!(read_profile_text(std::io::Cursor::new([0xff])).is_err());
+    }
 
     #[test]
     fn oversized_profile_is_rejected_before_read() {

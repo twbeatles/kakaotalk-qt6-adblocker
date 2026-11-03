@@ -20,7 +20,8 @@ pub fn run_dump_tree(profile: &LayoutProfile, cli: &Cli) {
             exit_code_for(6);
         };
         let backend = RealWin32::new();
-        let builder = SnapshotBuilder::new(&backend, pid);
+        let builder = SnapshotBuilder::new(&backend, pid)
+            .with_ad_token(&profile.rules.bottom_banner.child_ad_token);
         let (nodes, main, stats) = builder.build();
         let tree: Vec<_> = nodes
             .iter()
