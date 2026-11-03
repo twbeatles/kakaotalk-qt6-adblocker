@@ -6,7 +6,7 @@
   다른 PC에서도 동일한 릴리스를 갱신하는 진입점. 기본은 드라이런(게시 안 함).
 .EXAMPLE
   .\scripts\new_release.ps1 -Version 0.1.4
-  .\scripts\new_release.ps1 -Version 0.1.4 -Publish
+  .\scripts\new_release.ps1 -Version 0.1.4 -SkipBuild -Publish
 #>
 [CmdletBinding()]
 param(
@@ -20,9 +20,18 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'release_validation.ps1')
 Push-Location $repoRoot
 try {
-    if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Version must be x.y.z (got '$Version')" }
+    Assert-ReleaseVersion $Version
+    if ($Publish) {
+        if (-not $SkipBuild) { throw '-Publish requires -SkipBuild: publish only previously prepared, reviewed artifacts.' }
+        Assert-ReleasePublishSource $repoRoot $Version $Branch
+        if ([string]::IsNullOrWhiteSpace($ExpiresAt)) {
+            $prepared = Get-Content (Join-Path $repoRoot 'update.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            $ExpiresAt = $prepared.payload.expires_at
+        }
+    }
     $tag = "v$Version"
     if ([string]::IsNullOrWhiteSpace($ExpiresAt)) {
         $ExpiresAt = (Get-Date).ToUniversalTime().AddYears(1).ToString('yyyy-MM-ddTHH:mm:ssZ')
@@ -97,6 +106,7 @@ try {
     $helper = Join-Path $repoRoot 'target/release/qt6-updater.exe'
     if (-not (Test-Path $exe)) { throw "missing: $exe" }
     if (-not (Test-Path $helper)) { throw "missing: $helper" }
+    Assert-ReleaseArtifacts $Version $exe $helper
 
     # --- 4) 서명 (update.json) ---
     $newJson = Join-Path $repoRoot 'update.json.new'
@@ -163,6 +173,8 @@ try {
     Write-Host "  gh release upload $tag target/release/kakaotalk-qt6-adblocker.exe target/release/qt6-updater.exe update.json kakaotalk-qt6-adblocker-windows-x64.zip --clobber"
 
     if ($Publish) {
+        # Recheck after signing/preparation: no tag may point to stale source.
+        Assert-ReleasePublishSource $repoRoot $Version $Branch
         Write-Host "==> publish $tag"
         & git tag $tag
         if ($LASTEXITCODE -ne 0) { throw "git tag failed (이미 존재하면 수동 확인)" }

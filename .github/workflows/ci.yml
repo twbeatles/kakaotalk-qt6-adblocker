@@ -55,6 +55,10 @@ jobs:
       - name: Release signer example tests
         run: cargo test -p qt6-app --example sign_update
 
+      - name: Release preflight fixtures (no publishing or private keys)
+        shell: pwsh
+        run: ./scripts/test_release_validation.ps1
+
       - name: Verify release packaging build
         run: cargo build --release --locked -p qt6-app -p qt6-updater
 

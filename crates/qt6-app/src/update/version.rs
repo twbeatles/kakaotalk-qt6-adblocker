@@ -13,7 +13,14 @@ pub fn version_tuple(value: &str) -> Result<Vec<u32>, UpdateError> {
             "Invalid update version: {value}"
         )));
     }
-    Ok(parts.iter().map(|part| part.parse().unwrap_or(0)).collect())
+    parts
+        .iter()
+        .map(|part| {
+            part.parse::<u32>().map_err(|_| {
+                UpdateError::Message(format!("Invalid update version component: {part}"))
+            })
+        })
+        .collect()
 }
 
 pub fn is_newer(candidate: &str, current: &str) -> Result<bool, UpdateError> {
@@ -35,6 +42,18 @@ mod tests {
         assert!(is_newer("0.2.0", "0.1.0").unwrap());
         assert!(!is_newer("0.1.0", "0.1.0").unwrap());
         assert!(!is_newer("0.0.9", "0.1.0").unwrap());
+    }
+
+    #[test]
+    fn overflowing_components_are_errors_instead_of_zero() {
+        assert_eq!(
+            version_tuple("4294967295.2.3").unwrap(),
+            vec![u32::MAX, 2, 3]
+        );
+        for value in ["4294967296.2.3", "1.999999999999999999999.0"] {
+            assert!(version_tuple(value).is_err());
+            assert!(is_newer(value, "1.0.0").is_err());
+        }
     }
 
     #[test]

@@ -90,8 +90,12 @@ cargo test --workspace
 
 ```powershell
 # 드라이런 산출물 확인 후
-.\scripts\new_release.ps1 -Version 0.1.4 -Publish
+.\scripts\new_release.ps1 -Version 0.1.4 -SkipBuild -Publish
 ```
+
+`-Publish`는 준비된 릴리스만 게시한다. 먼저 `-Publish` 없이 빌드·서명을 완료하고 변경된 Cargo.toml/Cargo.lock/update.json 등을 검토해 현재 브랜치에 커밋한다. 그 뒤 `-SkipBuild -Publish`로 실행한다. 게시 단계에서 새로 빌드하면 검토한 EXE의 해시가 달라질 수 있어 허용하지 않는다.
+
+게시 전 현재 브랜치가 `-Branch`(기본 main)와 일치하고, 추적/미추적 소스 변경이 없으며, 커밋된 workspace·manifest 버전이 요청한 버전과 같은지 확인한다. 만료 시각을 생략하면 준비된 manifest의 값을 재사용한다. 서명·패키지 준비 뒤에도 작업 트리를 다시 검사한 후 태그를 만든다. 두 EXE의 ProductVersion은 요청 버전과 같아야 하며 `-SkipBuild`도 이 검사를 생략하지 않는다.
 
 `-Publish` 동작:
 
@@ -126,3 +130,9 @@ cargo test --workspace
 
 관련 문서: [packaging/README.md](../packaging/README.md),
 [privacy 게이트](../.github/workflows/ci.yml), [프로파일](../profiles/beta-26.9.2.447.json).
+
+## 릴리스 입력 회귀 검사
+
+`scripts/test_release_validation.ps1`은 임시 Git 저장소와 fixture EXE로 오래된 바이너리, 다른 브랜치, 미커밋 변경, 버전 불일치의 거부를 검사한다. 실제 키·태그·원격 릴리스를 사용하지 않는다. 이 검사는 CI와 dev_check에 포함된다.
+
+Windows VERSIONINFO의 각 버전 성분은 0~65535 범위다. 업데이트 클라이언트의 숫자 파서도 u32 범위를 넘는 성분을 0으로 바꾸지 않고 오류로 거부한다. 이 검사는 버전 메타데이터와 준비한 manifest/소스의 일치를 확인하며, 같은 버전으로 만든 모든 EXE의 빌드 출처를 독립적으로 증명하는 재현 빌드 검사는 아니다.
