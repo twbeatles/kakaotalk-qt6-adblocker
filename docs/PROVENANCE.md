@@ -47,7 +47,7 @@
 
 | 새 경로 | 원본 경로 | 원본 역할 | 변경사항 |
 |---|---|---|---|
-| `crates/qt6-updater/src/lib.rs` | `rust/crates/kakao-updater/src/lib.rs` | 교체 엔진·환경 살균·handshake | 프로토콜 `qt6-adblocker-updater-protocol-1`, env `QT6ADB_UPDATE_READY_FILE`, `tracing`→표준출력 |
+| `crates/qt6-updater/src/lib.rs` (퍼사드) + `error.rs`·`options.rs`·`hash.rs`·`process.rs`·`backup.rs`·`env.rs`·`install.rs`·`readiness.rs` | `rust/crates/kakao-updater/src/lib.rs` | 교체 엔진·환경 살균·handshake | 프로토콜 `qt6-adblocker-updater-protocol-1`, env `QT6ADB_UPDATE_READY_FILE`, `tracing`→표준출력. 2026-11-03 책임별 분할(로직 동일, 공개 경로 유지) |
 | `crates/qt6-updater/src/transaction.rs` | `rust/crates/kakao-updater/src/transaction.rs` | 원자적 교체·롤백 | 임시파일 접두사만 독립명, 로직 동일 |
 | `crates/qt6-updater/src/main.rs` | `rust/crates/kakao-updater/src/main.rs` | 헬퍼 CLI | 기본 exe명 `kakaotalk-qt6-adblocker.exe`, 토큰·문구 독립화 |
 | `crates/qt6-updater/build.rs` | `rust/crates/kakao-updater/build.rs` | asInvoker 매니페스트 | 제품명·파일명 독립명 |
@@ -58,7 +58,7 @@
 | `crates/qt6-app/src/update/canonical.rs` | `rust/crates/kakao-app/src/updater/canonical.rs` | Python 호환 canonical JSON | 변경 없음 |
 | `crates/qt6-app/src/update/manifest.rs` | `rust/crates/kakao-app/src/updater/manifest.rs` | 서명 매니페스트 검증 | 독립 채널 URL 고정, 미발급 키 fail-closed, 키 주입형 검증 함수 분리 |
 | `crates/qt6-app/src/update/http.rs` | `rust/crates/kakao-app/src/updater/http.rs` | 다운로드·재시도 | 상수만 독립값, 로직 동일 |
-| `crates/qt6-app/src/update/staging.rs` | `rust/crates/kakao-app/src/updater/staging.rs` | 스테이징·헬퍼 실행 | 헬퍼명·접두사 독립명, **재실행 인자 전달 없음**(`--apply` 자동 계승 금지) |
+| `crates/qt6-app/src/update/staging.rs` (퍼사드) + `staging/lock.rs`·`sweep.rs`·`helper.rs`·`launch.rs` | `rust/crates/kakao-app/src/updater/staging.rs` | 스테이징·헬퍼 실행 | 헬퍼명·접두사 독립명, **재실행 인자 전달 없음**(`--apply` 자동 계승 금지). 2026-11-03 책임별 분할(로직 동일, 공개 경로 유지) |
 | `crates/qt6-app/src/config.rs` | `rust/crates/kakao-app/src/config/paths.rs` | 버전·경로·공개키 | 버전=Cargo 패키지, 설정 dir `KakaoTalkQt6AdBlocker`, 공개키 미발급(빈 값) |
 | `crates/qt6-win32/src/process.rs` | `rust/crates/kakao-win32/src/process.rs` | PID 열거·생존·핸들 감시 | 대상 `KakaoTalkUI.exe`, 생성시각·이미지경로 조회 추가 |
 | `crates/qt6-win32/src/single_instance.rs` | `rust/crates/kakao-win32/src/single_instance.rs` | 단일·설정 뮤텍스 | 뮤텍스명 독립화 (`KakaoTalkQt6AdBlockerSingleInstance` 등) |

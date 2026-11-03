@@ -1,0 +1,458 @@
+//! 라운드 단계 회귀 테스트 (SRP: 동작 계약만 검증).
+//!
+//! `idle_session` 헬퍼로 격리된 세션을 만들고, 메뉴 라우팅·적용 계획·
+//! 재시도·업데이트 결과의 계약을 확인한다. 셸·프로세스 부작용은 주입된
+//! 스텁(`record_open`, `spawn_ok`/`spawn_fail`)으로 차단한다.
+
+use super::super::session::WatchSession;
+use super::*;
+
+fn idle_session() -> WatchSession {
+    let (stop_tx, _) = crossbeam_channel::bounded::<()>(1);
+    let profile = qt6_core::LayoutProfile::parse_json(include_str!(
+        "../../../../../../profiles/beta-26.9.2.447.json"
+    ))
+    .expect("bundled profile parses");
+    // 세션마다 고유 경로: 영속 의도(설정 파일)를 병렬 테스트가 공유하지 않게 한다.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let appdata = std::env::temp_dir().join(format!(
+        "qt6adb-round-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    WatchSession {
+        pid: 0,
+        start: 0,
+        apply_mode: false,
+        tray_mode: false,
+        suspended: false,
+        suspend_streak: 0,
+        rounds: 0,
+        tick_ms: 3_600_000,
+        no_reflow: false,
+        last_full: std::time::Instant::now(),
+        last_drift_check: std::time::Instant::now(),
+        last_status: String::new(),
+        last_tooltip: String::new(),
+        layout_error: None,
+        persistence_error: None,
+        engine: qt6_engine::Engine::new(),
+        retired: Vec::new(),
+        confirmed_last: 0,
+        hidden_total: 0,
+        restore_failures: 0,
+        update_check: None,
+        update_available: None,
+        reflow: qt6_app::reflow::ReflowRuntime::default(),
+        reflow_retry: qt6_app::reflow::ReflowRetry::default(),
+        paths: qt6_app::config::RuntimePaths {
+            appdata_dir: appdata.clone(),
+            settings_file: appdata.join("s.json"),
+            profiles_file: appdata.join("p.json"),
+            log_file: appdata.join("l.log"),
+            journal_file: appdata.join("j.json"),
+        },
+        profile,
+        hook_events: None,
+        next_tray_retry: None,
+        stop_tx,
+        tray: None,
+        last_dropped: 0,
+        max_round_ms: 0,
+    }
+}
+
+#[test]
+fn wait_without_hook_yields_cpu() {
+    let session = idle_session();
+    let start = std::time::Instant::now();
+    assert!(!wait_for_event(&session));
+    // 바쁜 루프 방지: 최소 대기 하한을 채운다.
+    assert!(
+        start.elapsed() >= std::time::Duration::from_millis(FALLBACK_IDLE_MS),
+        "hook-less wait must sleep"
+    );
+}
+
+#[test]
+fn tray_snapshot_mirrors_session_counters() {
+    // 메뉴 헤더·상태 풍선의 재료가 세션 값을 그대로 반영한다.
+    let mut session = idle_session();
+    session.apply_mode = true;
+    session.rounds = 12;
+    session.confirmed_last = 1;
+    session.hidden_total = 3;
+    session.restore_failures = 2;
+    session.last_status = "차단 중".to_string();
+    let snapshot = tray_snapshot(&session);
+    assert!(snapshot.enabled);
+    assert_eq!(snapshot.rounds, 12);
+    assert_eq!(snapshot.confirmed_ads, 1);
+    assert_eq!(snapshot.hidden_total, 3);
+    assert_eq!(snapshot.restore_failures, 2);
+    assert_eq!(snapshot.last_status, "차단 중");
+    assert!(snapshot.hook_degraded, "테스트 세션에는 후크가 없다");
+}
+
+#[test]
+fn menu_reset_failures_clears_counter_and_reports() {
+    let mut session = idle_session();
+    session.restore_failures = 3;
+    handle_menu_reset_failures(&mut session);
+    assert_eq!(session.restore_failures, 0);
+    assert_eq!(session.last_status, "복원 실패 카운터 초기화");
+}
+
+#[test]
+fn menu_toggle_off_stops_blocking_but_keeps_observing() {
+    let mut session = idle_session();
+    session.pid = 42;
+    session.apply_mode = true;
+    handle_menu_toggle_enabled(&mut session);
+    assert!(!session.apply_mode);
+    assert_eq!(session.last_status, "차단 중지 · 관찰 유지");
+}
+
+#[test]
+fn drift_check_suspends_unverified_build() {
+    // I10: 검증 실패 1회로 즉시 중단한다. pid 0은 절대 검증되지 않는다.
+    let mut session = idle_session();
+    session.pid = 0;
+    session.start = 0;
+    // 30초 검사 주기를 확실히 넘기되 갓 부팅한 기기에서도 패닉이 없다.
+    // (빌드 후 테스트가 돌 때는 업타임이 항상 이를 넘는다.)
+    session.last_drift_check = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(31))
+        .unwrap_or_else(std::time::Instant::now);
+    session.check_drift();
+    assert!(session.suspended);
+    assert_eq!(session.suspend_streak, 0);
+}
+
+#[test]
+fn drift_check_is_throttled_within_window() {
+    // 30초 검사 주기 안에서는 판정을 건드리지 않는다.
+    let mut session = idle_session();
+    session.pid = 0;
+    session.suspended = false;
+    session.suspend_streak = 7;
+    session.check_drift();
+    assert!(!session.suspended);
+    assert_eq!(session.suspend_streak, 7);
+}
+
+static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn record_open(target: &str) -> bool {
+    OPENED.lock().unwrap().push(target.to_string());
+    // 실패로 돌려 셸 팝업 없이 라우팅·상태까지 검증한다.
+    false
+}
+
+#[test]
+fn idle_tick_clicks_carry_into_next_round() {
+    // 대기 틱에서 모은 클릭은 버리지 않고 다음 유효 라운드로 이월한다.
+    let mut pending = MenuFlags::default();
+    assert!(pending.is_empty());
+    pending.absorb(MenuFlags {
+        apply: true,
+        ..Default::default()
+    });
+    pending.absorb(MenuFlags {
+        restore: true,
+        check_update: true,
+        ..Default::default()
+    });
+    assert!(!pending.is_empty());
+    assert!(pending.apply);
+    assert!(pending.restore);
+    assert!(pending.check_update);
+    assert!(!pending.open_logs);
+}
+
+#[test]
+fn dispatch_menu_routes_open_and_reset_flags() {
+    let mut session = idle_session();
+    session.apply_mode = true;
+    session.restore_failures = 3;
+    OPENED.lock().unwrap().clear();
+
+    let menu = MenuFlags {
+        toggle_enabled: true,
+        reset_failures: true,
+        open_logs: true,
+        ..MenuFlags::default()
+    };
+    dispatch_menu(&mut session, &menu, record_open);
+
+    assert!(!session.apply_mode);
+    assert_eq!(session.restore_failures, 0);
+    {
+        let opened = OPENED.lock().unwrap();
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0], session.paths.appdata_dir.to_string_lossy());
+    }
+    assert_eq!(session.last_status, "로그 폴더 열기 실패");
+
+    OPENED.lock().unwrap().clear();
+    let menu = MenuFlags {
+        open_releases: true,
+        ..MenuFlags::default()
+    };
+    dispatch_menu(&mut session, &menu, record_open);
+    {
+        let opened = OPENED.lock().unwrap();
+        assert_eq!(opened.as_slice(), [RELEASES_URL]);
+    }
+    assert_eq!(session.last_status, "릴리스 페이지 열기 실패");
+}
+
+fn persisted_intent(session: &WatchSession) -> bool {
+    qt6_app::settings::AppSettings::load(&session.paths.settings_file).blocking_enabled
+}
+
+#[test]
+fn reflow_failure_keeps_user_intent() {
+    let mut session = idle_session();
+    set_blocking_intent(&mut session, true);
+    let now = std::time::Instant::now();
+    record_reflow_failure(&mut session, "레이아웃 실행기가 종료됨: 0", now);
+    // 실패는 의도를 끄지 않는다: 재부팅도 계속 차단 모드로 시작한다.
+    assert!(session.apply_mode);
+    assert!(persisted_intent(&session));
+    assert!(session.layout_error.is_some());
+    // 백오프 동안은 재시도하지 않고, 간격이 지나면 다시 시도한다.
+    assert!(!session.reflow_retry.due(now));
+    assert!(
+        session
+            .reflow_retry
+            .due(now + qt6_app::reflow::RETRY_DELAYS[0])
+    );
+}
+
+#[test]
+fn toggling_blocking_persists_the_intent_for_next_launch() {
+    // ISSUE-001: 등록 뒤의 [차단 끄기/켜기]가 재부팅·재실행에 반영된다.
+    let mut session = idle_session();
+    set_blocking_intent(&mut session, true);
+    handle_menu_toggle_enabled(&mut session);
+    assert!(!session.apply_mode);
+    assert!(!persisted_intent(&session), "끈 의도가 저장돼야 한다");
+    enable_blocking_verified(&mut session);
+    assert!(session.apply_mode);
+    assert!(persisted_intent(&session), "켠 의도가 저장돼야 한다");
+}
+
+#[test]
+fn menu_restore_persists_blocking_off() {
+    let mut session = idle_session();
+    set_blocking_intent(&mut session, true);
+    handle_menu_restore(&mut session);
+    assert!(!session.apply_mode);
+    assert!(!persisted_intent(&session));
+}
+
+#[test]
+fn enabling_after_verification_clears_stale_suspension() {
+    // G5: 검증을 통과해 켰으면 이전 드리프트 보류로 적용이 멈추지 않는다.
+    let mut session = idle_session();
+    session.pid = 42;
+    session.suspended = true;
+    session.suspend_streak = 2;
+    enable_blocking_verified(&mut session);
+    assert!(!session.suspended);
+    assert_eq!(session.suspend_streak, 0);
+    assert!(plan_round(&mut session, false).do_apply);
+}
+
+#[test]
+fn verification_failure_cancels_the_current_round() {
+    let mut session = idle_session();
+    session.pid = 42;
+    session.apply_mode = true;
+    let plan = plan_round_with(&mut session, true, |_, _| false);
+    assert!(session.suspended);
+    assert!(!plan.do_apply);
+    assert!(!plan.menu_round);
+    assert!(run_legacy_apply_step(&mut session, false));
+    assert!(session.engine.journal.is_empty());
+}
+
+#[test]
+fn absent_target_never_has_an_apply_plan() {
+    let mut session = idle_session();
+    session.apply_mode = true;
+    assert!(!plan_round_with(&mut session, false, |_, _| true).do_apply);
+}
+
+#[test]
+fn blocking_intent_can_be_changed_while_waiting() {
+    let mut session = idle_session();
+    handle_menu_toggle_enabled(&mut session);
+    assert!(session.apply_mode);
+    assert!(persisted_intent(&session));
+    assert!(!plan_round(&mut session, false).do_apply);
+    handle_menu_toggle_enabled(&mut session);
+    assert!(!session.apply_mode);
+    assert!(!persisted_intent(&session));
+}
+
+#[test]
+fn repeated_toggles_and_restore_apply_order_are_preserved() {
+    use qt6_win32::TrayCommand::*;
+    let mut session = idle_session();
+    process_menu(
+        &mut session,
+        MenuFlags {
+            ordered: vec![ToggleEnabled, ToggleEnabled],
+            ..Default::default()
+        },
+        |_| true,
+    );
+    assert!(!session.apply_mode);
+    process_menu(
+        &mut session,
+        MenuFlags {
+            ordered: vec![ApplyOnce, RestoreNow],
+            ..Default::default()
+        },
+        |_| true,
+    );
+    assert!(!session.apply_mode);
+    process_menu(
+        &mut session,
+        MenuFlags {
+            ordered: vec![RestoreNow, ApplyOnce],
+            ..Default::default()
+        },
+        |_| true,
+    );
+    assert!(session.apply_mode);
+    assert!(persisted_intent(&session));
+    assert!(session.engine.journal.is_empty());
+}
+
+#[test]
+fn failed_intent_save_is_visible_without_losing_the_session_choice() {
+    let mut session = idle_session();
+    std::fs::create_dir_all(&session.paths.settings_file).unwrap();
+    set_blocking_intent(&mut session, false);
+    assert!(!session.apply_mode);
+    assert!(
+        tray_snapshot(&session)
+            .last_status
+            .contains("설정 저장 실패")
+    );
+}
+
+#[test]
+fn layout_mode_snapshot_reports_layout_state() {
+    // ISSUE-003: 기본 경로는 창 카운터가 아니라 레이아웃 정리 상태를 보인다.
+    let mut session = idle_session();
+    session.apply_mode = true;
+    let snapshot = tray_snapshot(&session);
+    assert!(snapshot.layout_mode);
+    assert!(!snapshot.layout_active, "헬퍼가 없으면 정리 대기");
+    assert!(qt6_win32::tray_tooltip(&snapshot).contains("레이아웃 정리 대기"));
+    session.no_reflow = true;
+    assert!(!tray_snapshot(&session).layout_mode);
+}
+
+fn spawn_ok() -> std::io::Result<()> {
+    Ok(())
+}
+
+fn spawn_fail() -> std::io::Result<()> {
+    Err(std::io::Error::other("denied"))
+}
+
+#[test]
+fn install_update_requires_a_found_version() {
+    let mut session = idle_session();
+    handle_menu_install_update_with(&mut session, spawn_ok);
+    assert!(
+        session.last_status.contains("업데이트 확인"),
+        "{}",
+        session.last_status
+    );
+    session.update_available = Some("9.9.9".into());
+    handle_menu_install_update_with(&mut session, spawn_ok);
+    assert!(
+        session.last_status.contains("v9.9.9 설치를 시작"),
+        "{}",
+        session.last_status
+    );
+    handle_menu_install_update_with(&mut session, spawn_fail);
+    assert!(
+        session.last_status.contains("시작 실패"),
+        "{}",
+        session.last_status
+    );
+}
+
+#[test]
+fn update_result_keeps_found_version_on_transient_failure() {
+    let mut session = idle_session();
+    let send = |session: &mut WatchSession, result: UpdateCheckResult| {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        tx.send(result).unwrap();
+        session.update_check = Some(rx);
+        poll_update_result(session);
+    };
+    send(
+        &mut session,
+        UpdateCheckResult {
+            message: "new".into(),
+            available: Some("1.0.0".into()),
+            up_to_date: false,
+        },
+    );
+    assert_eq!(session.update_available.as_deref(), Some("1.0.0"));
+    // 일시 네트워크 오류는 찾아 둔 새 버전을 지우지 않는다.
+    send(
+        &mut session,
+        UpdateCheckResult {
+            message: "fail".into(),
+            available: None,
+            up_to_date: false,
+        },
+    );
+    assert_eq!(session.update_available.as_deref(), Some("1.0.0"));
+    // 최신 확인은 지운다.
+    send(
+        &mut session,
+        UpdateCheckResult {
+            message: "latest".into(),
+            available: None,
+            up_to_date: true,
+        },
+    );
+    assert!(session.update_available.is_none());
+}
+
+#[test]
+fn retry_limit_halts_until_explicit_reapply() {
+    let mut session = idle_session();
+    session.apply_mode = true;
+    let now = std::time::Instant::now();
+    for _ in 0..=qt6_app::reflow::RETRY_DELAYS.len() {
+        record_reflow_failure(&mut session, "x", now);
+    }
+    assert!(session.reflow_retry.halted());
+    assert!(session.apply_mode, "halting never flips the user's intent");
+    assert!(
+        session
+            .layout_error
+            .as_deref()
+            .is_some_and(|e| e.contains("재시도 한도"))
+    );
+}
+
+#[test]
+fn dropped_delta_is_monotonic() {
+    let mut session = idle_session();
+    let first = dropped_delta(&mut session);
+    let second = dropped_delta(&mut session);
+    assert_eq!(second, 0, "no hook traffic in test");
+    assert_eq!(first, second);
+}

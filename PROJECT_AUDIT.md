@@ -25,6 +25,23 @@
 
 코드 변경과 자동 검증은 완료했다. 실제 카카오톡 E2E, DPI/다중 모니터, OS 종료, 장시간 부하 및 실제 GitHub 설치는 **NOT_RUN**이며, 이를 통과한 것으로 간주하지 않는다. GitHub 원격 조회는 계정 정지 사유의 HTTP 403으로 거부되어 원격 CI 실행 여부를 확인하지 못했다.
 
+## 0.1 구조 리팩토링 기록 — 2026-11-03
+
+아래 1~9절의 스냅샷 근거(파일명·줄 번호)는 감사 당시 기준이므로 그대로 둔다.
+2026-11-03 SOLID 분할로 대형 모듈 6개를 책임별 폴더로 나눴다. 로직 변경은
+없고, 기존 공개 경로(`reflow::X`, `round::X`, `session::X`, `staging::X`,
+`qt6_updater::X`, `real::RealWin32` 등)는 퍼사드 재수출로 유지된다:
+
+- `crates/qt6-app/src/reflow.rs` → `reflow/` (`protocol`·`state`·`diagnosis`·`retry`·`runtime`)
+- `crates/qt6-app/src/commands/watch/round.rs` → `round/` (`intent`·`wait`·`menu`·`plan`·`reflow_step`·`legacy`·`shadow`·`tray_sync`·`update_round`·`tests`)
+- `crates/qt6-app/src/commands/watch/session.rs` → `session/` (`begin`·`lifecycle`·`policy`)
+- `crates/qt6-app/src/update/staging.rs` → `update/staging/` (`lock`·`sweep`·`helper`·`launch`)
+- `crates/qt6-updater/src/lib.rs` → `error`·`options`·`hash`·`process`·`backup`·`env`·`install`·`readiness`
+- `crates/qt6-win32/src/real.rs` → `real/` (`handles`·`text`·`tree`·`backend`)
+
+검증: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo test --workspace`(220 passed, 0 failed) 통과. CodeGraph 인덱스 동기화 완료.
+
 ## 1. Executive Summary
 
 프로파일 검증, 복원 저널, 단일 인스턴스, 재시도 예산, 서명된 업데이트 등 기본 안전 장치는 잘 갖춰져 있다. 기존 감사 후속으로 들어간 차단 의도 영속화, 마샬 단일 비행, Loader 교체 상태 분리, 트레이 업데이트 설치도 현재 구현과 테스트에 존재한다. 이전 문서의 조치 전 이슈를 그대로 재등록하지 않았다.
