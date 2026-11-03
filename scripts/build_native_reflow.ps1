@@ -11,6 +11,11 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $native = Join-Path $repoRoot 'native/reflow'
 $outDir = Join-Path $repoRoot 'target/reflow-helper'
 $workDir = Join-Path $repoRoot 'target/reflow-helper-build-native'
+$originalBuildPath = $env:PATH
+$vsInstaller = 'C:/Program Files (x86)/Microsoft Visual Studio/Installer'
+if (Test-Path (Join-Path $vsInstaller 'vswhere.exe')) {
+  $env:PATH = "$vsInstaller;$env:PATH"
+}
 Push-Location $repoRoot
 try {
   # --- locate MSVC ---
@@ -103,6 +108,10 @@ if errorlevel 1 exit /b 1
 cl /nologo /utf-8 /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS "$native\walk_selftest.c" /Fe:walk_selftest.exe /link user32.lib kernel32.lib
 if errorlevel 1 exit /b 1
 cl /nologo /utf-8 /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS "$native\session_lock_selftest.c" "$native\validate.c" "$native\sha256.c" /Fe:session_lock_selftest.exe /link psapi.lib user32.lib kernel32.lib
+if errorlevel 1 exit /b 1
+cl /nologo /utf-8 /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS "$native\remote_load_selftest.c" "$native\validate.c" "$native\sha256.c" /Fe:remote_load_selftest.exe /link psapi.lib user32.lib kernel32.lib
+if errorlevel 1 exit /b 1
+cl /nologo /utf-8 /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS "$native\payload_selftest.c" /Fe:payload_selftest.exe /link user32.lib kernel32.lib
 "@
   $build2 | Out-File (Join-Path $workDir 'build-exe.cmd') -Encoding Ascii
   & cmd /c (Join-Path $workDir 'build-exe.cmd')
@@ -113,6 +122,10 @@ cl /nologo /utf-8 /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS "$native\session_lock_se
   if ($LASTEXITCODE -ne 0) { throw 'Qt tree walk self-test failed' }
   & (Join-Path $workDir 'session_lock_selftest.exe')
   if ($LASTEXITCODE -ne 0) { throw 'Target session lock self-test failed' }
+  & (Join-Path $workDir 'remote_load_selftest.exe')
+  if ($LASTEXITCODE -ne 0) { throw 'Remote load lifetime self-test failed' }
+  & (Join-Path $workDir 'payload_selftest.exe')
+  if ($LASTEXITCODE -ne 0) { throw 'Payload transaction self-test failed' }
   $proto = & $exe --protocol-version
   if ($LASTEXITCODE -ne 0 -or $proto.Trim() -ne 'qt6-reflow/2') { throw 'protocol mismatch' }
   & $exe --test-gates | Out-Null
@@ -125,12 +138,15 @@ cl /nologo /utf-8 /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS "$native\session_lock_se
   # GUI marshal lifetime: timeout must never leave work running on a dead frame.
   & (Join-Path $workDir 'marshal_selftest.exe') | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "GUI marshal self-test failed (case $LASTEXITCODE)" }
-  Write-Host 'self-tests: Qt tree walk + target session lock + protocol + fences + sha256 oracle + GUI marshal OK'
+  Write-Host 'self-tests: Qt tree walk + target session lock + remote load lifetime + payload transaction + protocol + fences + sha256 oracle + GUI marshal OK'
 
   Copy-Item $exe (Join-Path $outDir 'qt6-reflow.exe') -Force
   $final = Get-Item (Join-Path $outDir 'qt6-reflow.exe')
   Write-Host ("Helper ready: {0} ({1} bytes)" -f $final.FullName, $final.Length)
   $env:QT6_REFLOW_HELPER_PATH = $final.FullName
   Write-Host 'QT6_REFLOW_HELPER_PATH set for subsequent cargo builds in this shell.'
-} finally { Pop-Location }
+} finally {
+  $env:PATH = $originalBuildPath
+  Pop-Location
+}
 

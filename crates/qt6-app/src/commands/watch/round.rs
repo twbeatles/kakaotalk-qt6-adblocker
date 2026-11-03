@@ -10,6 +10,7 @@ use super::session::WatchSession;
 /// 트레이 메뉴 펌프 결과.
 #[derive(Default)]
 pub struct MenuFlags {
+    pub ordered: Vec<qt6_win32::TrayCommand>,
     pub apply: bool,
     pub restore: bool,
     pub toggle_startup: bool,
@@ -25,6 +26,7 @@ impl MenuFlags {
     /// 대기 틱에서 버려지던 클릭을 다음 유효 라운드로 이월한다.
     /// `ShowStatus`·`Quit`은 펌프 즉시 처리되므로 여기서 다루지 않는다.
     pub fn absorb(&mut self, other: MenuFlags) {
+        self.ordered.extend(other.ordered);
         self.apply |= other.apply;
         self.restore |= other.restore;
         self.toggle_startup |= other.toggle_startup;
@@ -37,15 +39,33 @@ impl MenuFlags {
     }
 
     pub fn is_empty(&self) -> bool {
-        !(self.apply
-            || self.restore
-            || self.toggle_startup
-            || self.toggle_enabled
-            || self.reset_failures
-            || self.open_logs
-            || self.open_releases
-            || self.check_update
-            || self.install_update)
+        self.ordered.is_empty()
+            && !(self.apply
+                || self.restore
+                || self.toggle_startup
+                || self.toggle_enabled
+                || self.reset_failures
+                || self.open_logs
+                || self.open_releases
+                || self.check_update
+                || self.install_update)
+    }
+
+    fn for_command(command: qt6_win32::TrayCommand) -> Self {
+        let mut flags = Self::default();
+        match command {
+            qt6_win32::TrayCommand::ApplyOnce => flags.apply = true,
+            qt6_win32::TrayCommand::RestoreNow => flags.restore = true,
+            qt6_win32::TrayCommand::ToggleStartup => flags.toggle_startup = true,
+            qt6_win32::TrayCommand::ToggleEnabled => flags.toggle_enabled = true,
+            qt6_win32::TrayCommand::ResetRestoreFailures => flags.reset_failures = true,
+            qt6_win32::TrayCommand::OpenLogs => flags.open_logs = true,
+            qt6_win32::TrayCommand::OpenReleases => flags.open_releases = true,
+            qt6_win32::TrayCommand::CheckUpdate => flags.check_update = true,
+            qt6_win32::TrayCommand::InstallUpdate => flags.install_update = true,
+            _ => {}
+        }
+        flags
     }
 }
 
@@ -60,6 +80,12 @@ pub fn pump_tray(session: &WatchSession) -> MenuFlags {
     if let Some((t, rx)) = &session.tray {
         t.pump();
         while let Ok(cmd) = rx.try_recv() {
+            if !matches!(
+                cmd,
+                qt6_win32::TrayCommand::ShowStatus | qt6_win32::TrayCommand::Quit
+            ) {
+                flags.ordered.push(cmd);
+            }
             match cmd {
                 qt6_win32::TrayCommand::ApplyOnce => flags.apply = true,
                 qt6_win32::TrayCommand::RestoreNow => flags.restore = true,
@@ -111,7 +137,12 @@ pub fn wait_for_event(session: &WatchSession) -> bool {
             rx.recv_timeout(std::time::Duration::from_millis(200))
                 .is_ok()
         });
-    let due_full = session.last_full.elapsed().as_millis() as u64 >= session.tick_ms;
+    let interval = if session.pid == 0 {
+        session.tick_ms.min(1000)
+    } else {
+        session.tick_ms
+    };
+    let due_full = session.last_full.elapsed().as_millis() as u64 >= interval;
     if !got_event && !due_full {
         // 후크 없음 + 미도래: 블로킹 없이 즉시 복귀하면 바쁜 루프가 되므로
         // 최소 대기로 CPU를 양보한다.
@@ -147,7 +178,7 @@ pub fn handle_menu_restore(session: &mut WatchSession) {
     let recs = session
         .engine
         .restore(&mut backend, session.pid, session.start);
-    let _ = session.engine.save_journal(&session.paths.journal_file);
+    persist_journal(session);
     let okc = recs
         .iter()
         .filter(|r| r.status == qt6_engine::RestoreStatus::Restored)
@@ -173,11 +204,59 @@ pub struct RoundPlan {
     pub menu_round: bool,
 }
 
+/// Preserve click order and repeated toggles; coalesce only the final UI apply.
+#[cfg(windows)]
+pub fn process_menu(
+    session: &mut WatchSession,
+    menu: MenuFlags,
+    open: fn(&str) -> bool,
+) -> RoundPlan {
+    let menus = if menu.ordered.is_empty() {
+        vec![menu]
+    } else {
+        menu.ordered
+            .into_iter()
+            .map(MenuFlags::for_command)
+            .collect()
+    };
+    let mut explicit = false;
+    for menu in menus {
+        dispatch_menu(session, &menu, open);
+        if session.pid == 0 {
+            if menu.restore {
+                set_blocking_intent(session, false);
+            }
+            if menu.apply {
+                set_blocking_intent(session, true);
+            }
+        } else if menu.restore {
+            handle_menu_restore(session);
+        }
+        if menu.restore || menu.toggle_enabled {
+            explicit = false;
+        }
+        if menu.apply && session.pid != 0 {
+            explicit = plan_round(session, true).menu_round;
+        }
+    }
+    let mut plan = plan_round(session, false);
+    plan.menu_round = explicit && plan.do_apply;
+    plan
+}
+
 /// 트레이 메뉴 1회 적용(명시적 승인 — 검증·게이트는 그대로)을 반영해
 /// 이번 라운드의 적용 여부를 결정한다.
 #[cfg(windows)]
 pub fn plan_round(session: &mut WatchSession, menu_apply: bool) -> RoundPlan {
-    let mut do_apply = session.apply_mode && !session.suspended;
+    plan_round_with(session, menu_apply, crate::runtime::verify_current_build)
+}
+
+#[cfg(windows)]
+fn plan_round_with(
+    session: &mut WatchSession,
+    menu_apply: bool,
+    verify: impl FnOnce(&qt6_core::LayoutProfile, u32) -> bool,
+) -> RoundPlan {
     let mut menu_round = false;
     if menu_apply {
         if session.suspended {
@@ -185,7 +264,7 @@ pub fn plan_round(session: &mut WatchSession, menu_apply: bool) -> RoundPlan {
             if let Some((t, _)) = &session.tray {
                 t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
             }
-        } else if !crate::runtime::verify_current_build(&session.profile, session.pid) {
+        } else if !verify(&session.profile, session.pid) {
             session.last_status = "빌드 검증 실패: 적용 보류".to_string();
             if let Some((t, _)) = &session.tray {
                 t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
@@ -198,12 +277,11 @@ pub fn plan_round(session: &mut WatchSession, menu_apply: bool) -> RoundPlan {
             set_blocking_intent(session, true);
             session.layout_error = None;
             session.reflow_retry.reset();
-            do_apply = true;
             menu_round = true;
         }
     }
     RoundPlan {
-        do_apply,
+        do_apply: session.apply_mode && !session.suspended && session.pid != 0,
         menu_round,
     }
 }
@@ -279,7 +357,30 @@ pub fn record_reflow_failure(session: &mut WatchSession, error: &str, now: std::
 #[cfg(windows)]
 pub fn set_blocking_intent(session: &mut WatchSession, enabled: bool) {
     session.apply_mode = enabled;
-    crate::commands::startup::persist_blocking_intent_to(&session.paths, enabled);
+    session.persistence_error =
+        crate::commands::startup::persist_blocking_intent_to(&session.paths, enabled)
+            .err()
+            .map(|error| format!("설정 저장 실패: {error}"));
+    if let Some(error) = &session.persistence_error {
+        qt6_app::log::log_event(&session.paths.log_file, error);
+        if let Some((tray, _)) = &session.tray {
+            tray.notify("설정 저장 실패", "이번 실행에는 반영됐지만 다음 실행에는 유지되지 않을 수 있습니다. 로그를 확인하세요.");
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn persist_journal(session: &mut WatchSession) -> bool {
+    if let Err(error) = session.engine.save_journal(&session.paths.journal_file) {
+        let message = format!("복원 기록 저장 실패: {error}");
+        qt6_app::log::log_event(&session.paths.log_file, &message);
+        if let Some((tray, _)) = &session.tray {
+            tray.notify("복원 기록 저장 실패", &message);
+        }
+        session.persistence_error = Some(message);
+        return false;
+    }
+    true
 }
 
 /// 레거시 외부 은닉 경로 (`--no-reflow`).
@@ -289,6 +390,10 @@ pub fn set_blocking_intent(session: &mut WatchSession, enabled: bool) {
 #[cfg(windows)]
 pub fn run_legacy_apply_step(session: &mut WatchSession, menu_round: bool) -> bool {
     use qt6_win32::RealWin32;
+
+    if session.suspended || !session.apply_mode || session.pid == 0 {
+        return true;
+    }
 
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -301,7 +406,7 @@ pub fn run_legacy_apply_step(session: &mut WatchSession, menu_round: bool) -> bo
     if session.engine.respawn_circuit_open {
         println!("watch: respawn circuit open — mutations suspended");
         session.suspended = true;
-        let _ = session.engine.save_journal(&session.paths.journal_file);
+        persist_journal(session);
         return true;
     }
     let conflicts = qt6_win32::find_conflicting_mutators(std::process::id());
@@ -314,7 +419,13 @@ pub fn run_legacy_apply_step(session: &mut WatchSession, menu_round: bool) -> bo
         .hidden_total
         .saturating_add(outcome.hidden.len() as u32);
     if outcome.mutations > 0 {
-        let _ = session.engine.save_journal(&session.paths.journal_file);
+        if !persist_journal(session) {
+            let _ = session
+                .engine
+                .restore(&mut backend, session.pid, session.start);
+            session.suspended = true;
+            return true;
+        }
         println!(
             "watch round {}: hidden={:?} denied={:?}",
             session.rounds, outcome.hidden, outcome.denied
@@ -370,7 +481,10 @@ pub fn tray_snapshot(session: &WatchSession) -> qt6_win32::TraySnapshot {
         hidden_total: session.hidden_total,
         restore_failures: session.restore_failures,
         main_missing: session.engine.main_missing(),
-        last_status: session.last_status.clone(),
+        last_status: match &session.persistence_error {
+            Some(error) => format!("{} · {error}", session.last_status),
+            None => session.last_status.clone(),
+        },
         layout_mode: !session.no_reflow,
         layout_active: session.reflow.is_holding() && session.layout_error.is_none(),
         update_available: session.update_available.clone(),
@@ -397,6 +511,11 @@ pub fn sync_tooltip(session: &mut WatchSession) {
 /// 멈추고 관찰만 유지한다.
 #[cfg(windows)]
 pub fn handle_menu_toggle_enabled(session: &mut WatchSession) {
+    if session.pid == 0 {
+        set_blocking_intent(session, !session.apply_mode);
+        session.last_status = super::session::WAITING_STATUS.to_string();
+        return;
+    }
     if session.apply_mode {
         set_blocking_intent(session, false);
         session.layout_error = session.stop_reflow().err();
@@ -693,6 +812,7 @@ mod tests {
             last_status: String::new(),
             last_tooltip: String::new(),
             layout_error: None,
+            persistence_error: None,
             engine: qt6_engine::Engine::new(),
             retired: Vec::new(),
             confirmed_last: 0,
@@ -763,6 +883,7 @@ mod tests {
     #[test]
     fn menu_toggle_off_stops_blocking_but_keeps_observing() {
         let mut session = idle_session();
+        session.pid = 42;
         session.apply_mode = true;
         handle_menu_toggle_enabled(&mut session);
         assert!(!session.apply_mode);
@@ -912,12 +1033,93 @@ mod tests {
     fn enabling_after_verification_clears_stale_suspension() {
         // G5: 검증을 통과해 켰으면 이전 드리프트 보류로 적용이 멈추지 않는다.
         let mut session = idle_session();
+        session.pid = 42;
         session.suspended = true;
         session.suspend_streak = 2;
         enable_blocking_verified(&mut session);
         assert!(!session.suspended);
         assert_eq!(session.suspend_streak, 0);
         assert!(plan_round(&mut session, false).do_apply);
+    }
+
+    #[test]
+    fn verification_failure_cancels_the_current_round() {
+        let mut session = idle_session();
+        session.pid = 42;
+        session.apply_mode = true;
+        let plan = plan_round_with(&mut session, true, |_, _| false);
+        assert!(session.suspended);
+        assert!(!plan.do_apply);
+        assert!(!plan.menu_round);
+        assert!(run_legacy_apply_step(&mut session, false));
+        assert!(session.engine.journal.is_empty());
+    }
+
+    #[test]
+    fn absent_target_never_has_an_apply_plan() {
+        let mut session = idle_session();
+        session.apply_mode = true;
+        assert!(!plan_round_with(&mut session, false, |_, _| true).do_apply);
+    }
+
+    #[test]
+    fn blocking_intent_can_be_changed_while_waiting() {
+        let mut session = idle_session();
+        handle_menu_toggle_enabled(&mut session);
+        assert!(session.apply_mode);
+        assert!(persisted_intent(&session));
+        assert!(!plan_round(&mut session, false).do_apply);
+        handle_menu_toggle_enabled(&mut session);
+        assert!(!session.apply_mode);
+        assert!(!persisted_intent(&session));
+    }
+
+    #[test]
+    fn repeated_toggles_and_restore_apply_order_are_preserved() {
+        use qt6_win32::TrayCommand::*;
+        let mut session = idle_session();
+        process_menu(
+            &mut session,
+            MenuFlags {
+                ordered: vec![ToggleEnabled, ToggleEnabled],
+                ..Default::default()
+            },
+            |_| true,
+        );
+        assert!(!session.apply_mode);
+        process_menu(
+            &mut session,
+            MenuFlags {
+                ordered: vec![ApplyOnce, RestoreNow],
+                ..Default::default()
+            },
+            |_| true,
+        );
+        assert!(!session.apply_mode);
+        process_menu(
+            &mut session,
+            MenuFlags {
+                ordered: vec![RestoreNow, ApplyOnce],
+                ..Default::default()
+            },
+            |_| true,
+        );
+        assert!(session.apply_mode);
+        assert!(persisted_intent(&session));
+        assert!(session.engine.journal.is_empty());
+    }
+
+    #[test]
+    fn failed_intent_save_is_visible_without_losing_the_session_choice() {
+        let mut session = idle_session();
+        std::fs::create_dir_all(&session.paths.settings_file).unwrap();
+        set_blocking_intent(&mut session, false);
+        assert!(!session.apply_mode);
+        assert!(
+            tray_snapshot(&session)
+                .last_status
+                .contains("설정 저장 실패")
+        );
     }
 
     #[test]

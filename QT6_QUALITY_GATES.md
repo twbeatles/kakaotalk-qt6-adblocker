@@ -1,6 +1,6 @@
 # Qt6 KakaoTalk 광고 UI 관리 도구 — 독립 오라클 및 품질 게이트
 
-> **버전:** 1.0 / 2026-10-28 KST
+> **버전:** 1.1 / 2026-11-03 KST
 >
 > **목표:** 광고를 *탐지할 수 있는지*와 *광고만 안전하게 숨길 수 있는지*를 분리해 입증한다. 테스트 PASS는 실제 수행 근거가 있을 때만 기재한다.
 >
@@ -25,11 +25,11 @@
 ## 2. 구현이 무조건 보장해야 하는 안전 불변조건
 
 ```text
-I01 DefaultReadOnly:      no --apply => zero mutating Win32/UIA calls
+I01 ObserveOnlyNoTouch:   explicit shadow/diagnostic mode => no new target UI mutation
 I02 UnknownBuildNoTouch:  unverified exe/hash/signature => zero mutation
 I03 ProcessBoundary:     unapproved PID/creation-time => zero mutation
 I04 NormalViewNoTouch:    main/login/chat/settings/profile/media => never hide
-I05 UiaOnlyNoTouch:      UIA-only element without independent HWND => zero mutation
+I05 UiaOnlyNoTouch:       UIA evidence alone never authorizes mutation; see native policy below
 I06 IncompleteNoTouch:    unknown/partial/timeout observation of a candidate => zero mutation on it
                           (windows missing from the snapshot cannot be hidden, and the strong
                           signal set needs main window + owner + AdFit evidence, so omissions
@@ -47,6 +47,15 @@ I16 RespawnCircuitOpen: runaway reappearance => disable that surface
 ```
 
 각 불변조건마다 **positive test와 이를 깨뜨리는 mutation test** 최소 1개를 마련한다. 불변조건 테스트가 하나라도 실패하면 배포 후보에서 제외한다.
+
+### 기본 리플로우와 레거시 경로의 적용 범위
+
+- 기본 실행·`--watch`·`--tray`는 CLI 정규화 뒤 적용 의도를 갖는다. 트레이는 영속 차단 의도도 따른다. 명시적 `--shadow`와 진단은 새 UI 변경을 하지 않는다.
+- 독립 HWND 카탈로그와 8절의 독립 HWND 실기 절차는 `--apply`/`--no-reflow` 레거시 경로에 적용한다. 현재 기본 경로의 QML 지원을 이 카탈로그만으로 입증하지 않는다.
+- 기본 리플로우는 EXE 및 Qt DLL 해시 핀, 경로·대상별 잠금, QML ID/클래스/부모 관계/기하학 검증을 거친다. UIA 텍스트만으로 적용하지 않으며 메인 창·정상 창을 직접 숨기지 않는다.
+- native payload 변경은 GUI 스레드로 직렬화한다. 원격 스레드 시간 초과는 종료가 아니므로 사용 중일 수 있는 버퍼/DLL을 해제하지 않는다. timeout 뒤 남긴 원격 할당은 대상 종료로 회수될 수 있다.
+- 복원은 당사 변경의 소유권을 확인해야 한다. 레거시 저널은 PID/start·클래스/owner·창 인스턴스 표식을 확인한다. 표식 없는 구버전 기록은 복원하지 않고 재시작을 안내한다. QML은 소유한 Loader만 복원하고 이미 숨겨져 있던 비소유 Loader는 인수하지 않는다.
+- native fixture는 소유권·부분 변경 후 실패·재사용·마샬 수명을 검증한다. 실제 QML 렌더링·DPI·정상 채팅 무영향의 실기 결과를 대체하지 않는다.
 
 ## 3. 독립 Oracle 설계
 

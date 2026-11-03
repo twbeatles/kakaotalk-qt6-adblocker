@@ -22,23 +22,19 @@ pub fn is_legacy_mode_command(command: &str) -> bool {
 }
 
 /// 트레이 상주의 차단 의도를 영속 저장한다.
-pub fn persist_blocking_intent(enabled: bool) {
-    persist_blocking_intent_to(&qt6_app::config::runtime_paths(), enabled);
+pub fn persist_blocking_intent(enabled: bool) -> std::io::Result<()> {
+    persist_blocking_intent_to(&qt6_app::config::runtime_paths(), enabled)
 }
 
 /// [`persist_blocking_intent`]의 경로 주입판 (상주 세션·테스트용).
-pub fn persist_blocking_intent_to(paths: &qt6_app::config::RuntimePaths, enabled: bool) {
+pub fn persist_blocking_intent_to(
+    paths: &qt6_app::config::RuntimePaths,
+    enabled: bool,
+) -> std::io::Result<()> {
     use qt6_app::settings::AppSettings;
-    let mut settings = AppSettings::load(&paths.settings_file);
-    if settings.blocking_enabled != enabled {
-        settings.blocking_enabled = enabled;
-        if let Err(error) = settings.save(&paths.settings_file) {
-            qt6_app::log::log_event(
-                &paths.log_file,
-                &format!("blocking intent save failed: {error}"),
-            );
-        }
-    }
+    AppSettings::update(&paths.settings_file, |settings| {
+        settings.blocking_enabled = enabled
+    })
 }
 
 /// 구버전 등록(`--tray --shadow`) 이전: 명령줄에 고정된 관찰 모드를 영속
@@ -58,7 +54,9 @@ pub fn migrate_legacy_startup_mode() -> bool {
     {
         return false;
     }
-    persist_blocking_intent(false);
+    if persist_blocking_intent(false).is_err() {
+        return false;
+    }
     let migrated = qt6_win32::set_run_command(&startup_command_line());
     qt6_app::log::log_event(
         &qt6_app::config::runtime_paths().log_file,
@@ -84,9 +82,8 @@ pub fn register_login_startup() -> Result<String, String> {
         let paths = qt6_app::config::runtime_paths();
         let command = startup_command_line();
         if qt6_win32::set_run_command(&command) && qt6_win32::ensure_startup_approved_enabled() {
-            let mut s = AppSettings::load(&paths.settings_file);
-            s.watch_on_startup = true;
-            let _ = s.save(&paths.settings_file);
+            AppSettings::update(&paths.settings_file, |s| s.watch_on_startup = true)
+                .map_err(|e| format!("시작프로그램은 등록됐지만 설정 저장 실패: {e}"))?;
             qt6_app::log::log_event(&paths.log_file, "startup registered (tray)");
             Ok(command)
         } else {
@@ -106,9 +103,8 @@ pub fn unregister_login_startup() -> Result<(), String> {
         use qt6_app::settings::AppSettings;
         let paths = qt6_app::config::runtime_paths();
         if qt6_win32::delete_run_command() {
-            let mut s = AppSettings::load(&paths.settings_file);
-            s.watch_on_startup = false;
-            let _ = s.save(&paths.settings_file);
+            AppSettings::update(&paths.settings_file, |s| s.watch_on_startup = false)
+                .map_err(|e| format!("시작프로그램은 해제됐지만 설정 저장 실패: {e}"))?;
             Ok(())
         } else {
             Err("failed to remove startup entry".to_string())
@@ -192,7 +188,10 @@ pub fn run_startup(cli: &Cli) {
         }
         if cli.register_startup {
             // `--shadow`는 이제 명령줄이 아니라 영속 의도(꺼짐)로 기록한다.
-            persist_blocking_intent(!cli.shadow);
+            if let Err(error) = persist_blocking_intent(!cli.shadow) {
+                eprintln!("error: 차단 의도 저장 실패: {error}");
+                exit_code_for(5);
+            }
             match register_login_startup() {
                 Ok(command) => println!("startup: registered: {command}"),
                 Err(error) => {
@@ -207,15 +206,17 @@ pub fn run_startup(cli: &Cli) {
         // 살리기 위해 손대지 않는다 (상주 시작 시 자가 복구가 고친다).
         let state = qt6_win32::startup_state_for_current_exe();
         let paths = qt6_app::config::runtime_paths();
-        let mut settings = qt6_app::settings::AppSettings::load(&paths.settings_file);
-        let want = match state {
-            qt6_win32::StartupState::Current => true,
-            qt6_win32::StartupState::Missing | qt6_win32::StartupState::Disabled => false,
-            qt6_win32::StartupState::Stale => settings.watch_on_startup,
-        };
-        if settings.watch_on_startup != want {
-            settings.watch_on_startup = want;
-            let _ = settings.save(&paths.settings_file);
+        if let Err(error) =
+            qt6_app::settings::AppSettings::update(&paths.settings_file, |settings| {
+                settings.watch_on_startup = match state {
+                    qt6_win32::StartupState::Current => true,
+                    qt6_win32::StartupState::Missing | qt6_win32::StartupState::Disabled => false,
+                    qt6_win32::StartupState::Stale => settings.watch_on_startup,
+                };
+            })
+        {
+            eprintln!("error: 설정 저장 실패: {error}");
+            exit_code_for(5);
         }
     }
 }

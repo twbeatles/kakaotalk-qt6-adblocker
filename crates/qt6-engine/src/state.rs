@@ -310,6 +310,12 @@ impl Engine {
                         self.log_action(hwnd, "SKIP", "AlreadyHidden");
                         continue;
                     }
+                    let Some(stamp) = backend.stamp_window(hwnd) else {
+                        outcome
+                            .denied
+                            .push((hwnd, "WindowIdentityUnavailable".into()));
+                        continue;
+                    };
                     if backend.hide_window(hwnd).is_ok() {
                         let at = now_ms();
                         self.journal.record_hide(
@@ -320,6 +326,7 @@ impl Engine {
                             node.visible,
                             at,
                         );
+                        self.journal.bind_identity(hwnd, stamp, node.owner);
                         outcome.hidden.push(hwnd);
                         outcome.mutations += 1;
                         self.candidates

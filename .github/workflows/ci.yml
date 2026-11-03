@@ -19,7 +19,7 @@ jobs:
       - name: Format check
         run: cargo fmt --all -- --check
 
-      - name: Build native layout runtime (MSVC, preinstalled)
+      - name: Build native runtime and Windows lifetime/transaction fixtures
         shell: pwsh
         run: ./scripts/build_native_reflow.ps1
 
@@ -54,6 +54,9 @@ jobs:
 
       - name: Release signer example tests
         run: cargo test -p qt6-app --example sign_update
+
+      - name: Verify release packaging build
+        run: cargo build --release --locked -p qt6-app -p qt6-updater
 
       - name: Privacy scan (no PII dumps, installers, logs, or local paths tracked)
         shell: pwsh

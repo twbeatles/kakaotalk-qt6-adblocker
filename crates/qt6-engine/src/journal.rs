@@ -25,6 +25,10 @@ pub struct JournalEntry {
     pub pid: u32,
     pub process_start: u64,
     pub class_name: String,
+    #[serde(default)]
+    pub window_stamp: Option<u64>,
+    #[serde(default)]
+    pub owner: Option<i64>,
     /// 은닉 직전 가시 상태. 이미 숨겨져 있었으면 복원 시 SHOWNA 금지
     /// (앱 상태를 바꾸지 않는다).
     pub was_visible: bool,
@@ -261,11 +265,24 @@ impl RestoreJournal {
             pid,
             process_start,
             class_name: class_name.to_string(),
+            window_stamp: None,
+            owner: None,
             was_visible,
             hidden_at_ms: now_ms,
             restored: false,
         });
         true
+    }
+
+    pub fn bind_identity(&mut self, hwnd: i64, stamp: u64, owner: i64) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.hwnd == hwnd && !e.restored)
+        {
+            entry.window_stamp = Some(stamp);
+            entry.owner = Some(owner);
+        }
     }
 
     /// 죽은 소유자의 항목을 정리한다.
@@ -344,6 +361,20 @@ impl RestoreJournal {
                     });
                     continue;
                 }
+            }
+            let identity_ok = entry.window_stamp.is_some()
+                && backend.window_stamp(entry.hwnd) == entry.window_stamp
+                && backend.window_detail(entry.hwnd).is_some_and(|node| {
+                    node.class_name == entry.class_name && Some(node.owner) == entry.owner
+                });
+            if !identity_ok {
+                entry.restored = true;
+                out.push(RestoreRecord {
+                    hwnd: entry.hwnd,
+                    status: RestoreStatus::NotOwned,
+                    detail: "window instance identity missing or changed; restart KakaoTalk to reset legacy layout".into(),
+                });
+                continue;
             }
             match backend.show_window_noactivate(entry.hwnd) {
                 Ok(()) => {

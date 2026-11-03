@@ -85,10 +85,13 @@ pub struct ConfigMutex(HANDLE);
 
 impl ConfigMutex {
     pub fn acquire() -> std::io::Result<Self> {
+        Self::acquire_named(CONFIG_MUTEX_NAME)
+    }
+
+    pub fn acquire_named(name: windows::core::PCWSTR) -> std::io::Result<Self> {
         use windows::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
         use windows::Win32::System::Threading::WaitForSingleObject;
-        let handle = unsafe { CreateMutexW(None, false, CONFIG_MUTEX_NAME) }
-            .map_err(std::io::Error::other)?;
+        let handle = unsafe { CreateMutexW(None, false, name) }.map_err(std::io::Error::other)?;
         let result = unsafe { WaitForSingleObject(handle, 5000) };
         if result == WAIT_OBJECT_0 || result == WAIT_ABANDONED {
             Ok(Self(handle))

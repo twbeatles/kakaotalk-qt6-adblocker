@@ -93,7 +93,10 @@ fn read_state_status(control_dir: &Path) -> Option<(String, String)> {
 /// 반환값: 잔재 세션 id.
 pub fn detect_unclean_shutdown(appdata: &Path) -> Option<String> {
     let (session, status) = read_state_status(&control_dir_for(appdata))?;
-    if status == "APPLIED_EXPERIMENT" {
+    if matches!(
+        status.as_str(),
+        "APPLIED_EXPERIMENT" | "RESTORE_FAILED" | "REIDENTIFY_REQUIRED"
+    ) {
         Some(session)
     } else {
         None
@@ -436,6 +439,28 @@ impl Drop for ReflowRuntime {
 mod tests {
     use super::*;
 
+    #[test]
+    fn embedded_runtime_matches_the_current_build_artifact() {
+        let helper = std::env::var_os("QT6_REFLOW_HELPER_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../target/reflow-helper/qt6-reflow.exe")
+            });
+        if let Ok(bytes) = fs::read(helper) {
+            assert_eq!(
+                Sha256::digest(HELPER_BYTES),
+                Sha256::digest(&bytes),
+                "rebuild Rust after rebuilding the native helper"
+            );
+        } else {
+            assert!(
+                HELPER_BYTES.is_empty(),
+                "embedded helper lacks its build artifact"
+            );
+        }
+    }
+
     fn appdata_with_state(status: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "qt6adb-reflow-{}-{}",
@@ -456,9 +481,15 @@ mod tests {
 
     #[test]
     fn unclean_shutdown_detected_only_for_applied_experiment() {
-        let dir = appdata_with_state("APPLIED_EXPERIMENT");
-        assert_eq!(detect_unclean_shutdown(&dir), Some("s-1".to_string()));
-        let _ = std::fs::remove_dir_all(&dir);
+        for state in [
+            "APPLIED_EXPERIMENT",
+            "RESTORE_FAILED",
+            "REIDENTIFY_REQUIRED",
+        ] {
+            let dir = appdata_with_state(state);
+            assert_eq!(detect_unclean_shutdown(&dir), Some("s-1".to_string()));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
 
         for status in CLEAN_FINAL_STATES {
             let dir = appdata_with_state(status);

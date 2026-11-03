@@ -23,10 +23,6 @@ use cli::{Cli, normalize_default_mode, should_enter_tray};
 use runtime::{ensure_console, exit_code_for, guard_single_instance, load_profile};
 
 fn main() {
-    // 셀프 업데이트 교체 직후 헬퍼의 준비 handshake에 응답한다.
-    // 평소 실행에는 환경변수가 없으므로 즉시 false로 복귀한다.
-    // 응답에는 3초 체류가 포함된다 (헬퍼의 250ms 생존 확인용).
-    let _ = qt6_updater::signal_update_readiness_if_requested();
     let mut cli = Cli::parse();
     normalize_default_mode(&mut cli);
 

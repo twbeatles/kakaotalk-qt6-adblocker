@@ -6,7 +6,7 @@
 ## 1. 준비물 (최초 1회)
 
 - Windows 10/11 64-bit, PowerShell 5.1+
-- Rust stable (rustup): `rust-toolchain.toml`이 고정하므로 별도 버전 지정 불필요
+- Rust stable (rustup): `rust-toolchain.toml`이 stable 채널을 선택한다. compiler 버전 고정은 아니므로 릴리스 로그에 `rustc --version`을 남긴다
   - 확인: `rustc --version`, `cargo --version`
 - MSVC C++ 빌드 도구 (`scripts/build_native_reflow.ps1`이 `vcvarsall.bat`을 찾는다)
   - Visual Studio Build Tools "C++ 빌드 도구" 워크로드

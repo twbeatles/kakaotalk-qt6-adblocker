@@ -211,6 +211,44 @@ impl RealWin32 {
 }
 
 impl Win32Backend for RealWin32 {
+    fn stamp_window(&mut self, hwnd: i64) -> Option<u64> {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::UI::WindowsAndMessaging::SetPropW;
+        use windows::core::w;
+        if let Some(stamp) = self.window_stamp(hwnd) {
+            return Some(stamp);
+        }
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let stamp = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos() as u64
+            ^ (u64::from(std::process::id()) << 32)
+            ^ SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            | 1;
+        unsafe {
+            SetPropW(
+                i64_to_hwnd(hwnd),
+                w!("KakaoTalkQt6AdBlocker.WindowIdentity.v1"),
+                Some(HANDLE(stamp as usize as *mut _)),
+            )
+            .ok()?;
+        }
+        (self.window_stamp(hwnd) == Some(stamp)).then_some(stamp)
+    }
+
+    fn window_stamp(&self, hwnd: i64) -> Option<u64> {
+        use windows::Win32::UI::WindowsAndMessaging::GetPropW;
+        use windows::core::w;
+        let stamp = unsafe {
+            GetPropW(
+                i64_to_hwnd(hwnd),
+                w!("KakaoTalkQt6AdBlocker.WindowIdentity.v1"),
+            )
+        }
+        .0 as usize as u64;
+        (stamp != 0).then_some(stamp)
+    }
     fn enum_top_windows(&self) -> Vec<i64> {
         let mut v: Vec<i64> = Vec::new();
         unsafe {
@@ -288,6 +326,38 @@ pub fn find_pids_by_name(exe_name: &str) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instance_stamp_lives_on_the_window_and_ends_with_it() {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+        use windows::core::w;
+        let window = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let hwnd = hwnd_to_i64(window);
+        let mut backend = RealWin32::new();
+        let stamp = backend.stamp_window(hwnd).unwrap();
+        assert_eq!(backend.stamp_window(hwnd), Some(stamp));
+        assert_eq!(backend.window_stamp(hwnd), Some(stamp));
+        unsafe {
+            DestroyWindow(window).unwrap();
+        }
+        assert_eq!(backend.window_stamp(hwnd), None);
+    }
 
     #[test]
     fn exhausted_budget_reports_incomplete() {

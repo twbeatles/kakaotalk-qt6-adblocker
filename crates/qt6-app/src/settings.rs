@@ -75,6 +75,26 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// Serialize the complete read-modify-write, including across processes.
+    pub fn update(path: &Path, edit: impl FnOnce(&mut Self)) -> std::io::Result<()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _local = LOCK
+            .lock()
+            .map_err(|_| std::io::Error::other("settings lock poisoned"))?;
+        #[cfg(windows)]
+        let _process = qt6_win32::ConfigMutex::acquire_named(windows::core::w!(
+            "Local\\KakaoTalkQt6AdBlocker_Settings"
+        ))?;
+        // Never overwrite unreadable existing settings with defaults.
+        match std::fs::read(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let mut settings = Self::load(path);
+        edit(&mut settings);
+        settings.save(path)
+    }
+
     /// 불러오기. 없거나 손상됐으면 기본값 (+ 손상본 백업).
     pub fn load(path: &Path) -> Self {
         let text = match std::fs::read_to_string(path) {
@@ -106,15 +126,102 @@ impl AppSettings {
         let text =
             serde_json::to_string_pretty(self).map_err(|e| std::io::Error::other(e.to_string()))?;
         let tmp = unique_tmp(path);
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        let result = (|| {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, path)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_field_updates_preserve_both_choices() {
+        let dir =
+            std::env::temp_dir().join(format!("qt6adb-settings-update-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        AppSettings::default().save(&path).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| AppSettings::update(&path, |s| s.blocking_enabled = false).unwrap());
+            scope.spawn(|| AppSettings::update(&path, |s| s.watch_on_startup = true).unwrap());
+        });
+        let settings = AppSettings::load(&path);
+        assert!(!settings.blocking_enabled);
+        assert!(settings.watch_on_startup);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn settings_update_child() {
+        let Some(path) = std::env::var_os("QT6ADB_SETTINGS_FIXTURE_PATH") else {
+            return;
+        };
+        let field = std::env::var("QT6ADB_SETTINGS_FIXTURE_FIELD").unwrap();
+        for _ in 0..20 {
+            AppSettings::update(Path::new(&path), |s| {
+                if field == "blocking" {
+                    s.blocking_enabled = false;
+                } else {
+                    s.watch_on_startup = true;
+                }
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn separate_process_field_updates_are_serialized() {
+        let dir =
+            std::env::temp_dir().join(format!("qt6adb-settings-process-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        AppSettings::default().save(&path).unwrap();
+        let spawn = |field| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "settings::tests::settings_update_child"])
+                .env("QT6ADB_SETTINGS_FIXTURE_PATH", &path)
+                .env("QT6ADB_SETTINGS_FIXTURE_FIELD", field)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let mut blocking = spawn("blocking");
+        let mut startup = spawn("startup");
+        assert!(blocking.wait().unwrap().success());
+        assert!(startup.wait().unwrap().success());
+        let settings = AppSettings::load(&path);
+        assert!(!settings.blocking_enabled);
+        assert!(settings.watch_on_startup);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_rename_removes_temporary_file() {
+        let dir =
+            std::env::temp_dir().join(format!("qt6adb-settings-failure-{}", std::process::id()));
+        let path = dir.join("destination-directory");
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(AppSettings::default().save(&path).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(AppSettings::update(&path, |s| s.blocking_enabled = false).is_err());
+        std::fs::remove_dir(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn corrupt_backups_are_capped() {

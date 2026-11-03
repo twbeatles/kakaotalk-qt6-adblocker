@@ -31,6 +31,7 @@ pub struct WatchSession {
     pub last_status: String,
     pub last_tooltip: String,
     pub layout_error: Option<String>,
+    pub persistence_error: Option<String>,
     /// 마지막으로 보고한 후크 드롭 누적값 (증가분 계산용).
     pub last_dropped: usize,
     /// 관측된 라운드 최대 소요(ms). 시간 예산 진단용으로만 쓴다.
@@ -142,15 +143,7 @@ impl WatchSession {
         // 시작은 카카오톡보다 먼저 뜰 수 있다. 콘솔 실행은 기존대로 종료한다.
         let pid = match crate::runtime::discover_target_pid() {
             Some(p) => p,
-            None if tray_mode => match wait_for_target(tray.as_ref(), &paths) {
-                Some(p) => p,
-                None => {
-                    println!("watch: stopped while waiting for KakaoTalkUI.exe");
-                    // `exit`는 Drop을 건너뛰므로 트레이 아이콘을 먼저 지운다.
-                    drop(tray);
-                    std::process::exit(0);
-                }
-            },
+            None if tray_mode => 0,
             None => {
                 eprintln!("error: KakaoTalkUI.exe not running");
                 crate::runtime::exit_code_for(6);
@@ -165,8 +158,8 @@ impl WatchSession {
         }
         // 미검증 빌드: 콘솔은 변경 없이 종료(3), 상주는 관찰만 하며 남는다
         // (카카오톡 자체 업데이트 뒤 로그인마다 조용히 사라지지 않게).
-        let mut suspended = false;
-        if apply_mode && !crate::runtime::verify_current_build(profile, pid) {
+        let mut suspended = pid == 0;
+        if apply_mode && pid != 0 && !crate::runtime::verify_current_build(profile, pid) {
             if !tray_mode {
                 eprintln!("error: unverified build (hash/signature/path mismatch) — no touch");
                 crate::runtime::exit_code_for(3);
@@ -177,7 +170,8 @@ impl WatchSession {
         // 후크 전용 스레드 기동(내부 최대 5초 대기)과 아래 초기화·검증을 겹쳐
         // 시작 지연을 줄인다. 결과는 실제 필요 지점에서 합류한다.
         let (stop_tx, stop_rx) = bounded::<()>(1);
-        let hook_join = std::thread::spawn(move || qt6_win32::spawn_hook_thread(pid, 256, stop_rx));
+        let hook_join = (pid != 0)
+            .then(|| std::thread::spawn(move || qt6_win32::spawn_hook_thread(pid, 256, stop_rx)));
         unsafe {
             let _ = windows::Win32::System::Console::SetConsoleCtrlHandler(
                 Some(crate::runtime::watch_ctrl_handler),
@@ -208,7 +202,7 @@ impl WatchSession {
 
         // 위에서 미리 기동한 후크 설치에 합류한다 (COM MTA + 메시지 펌프).
         // 설치 실패 시 주기 재평가 폴백으로 동작한다.
-        let hook_events = hook_join.join().unwrap_or(None);
+        let hook_events = hook_join.and_then(|thread| thread.join().unwrap_or(None));
         if hook_events.is_none() {
             eprintln!("warning: WinEventHook unavailable; falling back to periodic polling");
         }
@@ -222,7 +216,9 @@ impl WatchSession {
         if let Some((t, _)) = &tray {
             t.notify(
                 "카카오톡 Qt6 광고 차단기",
-                if suspended {
+                if pid == 0 {
+                    WAITING_STATUS
+                } else if suspended {
                     "지원 확인되지 않은 카카오톡 빌드: 관찰만 합니다 (변경 없음)"
                 } else if paused_by_user {
                     "차단이 꺼진 상태로 시작했습니다. 트레이 [차단 켜기]로 다시 켭니다"
@@ -261,9 +257,14 @@ impl WatchSession {
             no_reflow: cli.no_reflow,
             last_full,
             last_drift_check,
-            last_status: String::from("감시 시작"),
+            last_status: String::from(if pid == 0 {
+                WAITING_STATUS
+            } else {
+                "감시 시작"
+            }),
             last_tooltip: String::new(),
             layout_error: None,
+            persistence_error: None,
             last_dropped: 0,
             max_round_ms: 0,
             engine,
@@ -301,37 +302,29 @@ impl WatchSession {
     /// 없음" 상태를 없앤다. 성공·불필요 시 재시도를 멈춘다.
     #[cfg(windows)]
     pub fn retry_tray_install_if_due(&mut self) {
-        if !tray_retry_due(self.next_tray_retry, Instant::now()) {
+        if !self.tray_mode {
             return;
         }
-        self.next_tray_retry = Some(Instant::now() + Duration::from_secs(60));
-        if !self.tray_mode || self.tray.is_some() {
-            self.next_tray_retry = None;
-            return;
-        }
-        if !qt6_win32::tray::shell::shell_tray_present() {
-            return;
-        }
-        match qt6_win32::TrayHandle::install("카카오톡 Qt6 광고 차단기") {
-            Ok((handle, rx)) => {
+        let result = retry_tray_with(
+            &mut self.tray,
+            &mut self.next_tray_retry,
+            Instant::now(),
+            qt6_win32::tray::shell::shell_tray_present,
+            || qt6_win32::TrayHandle::install("카카오톡 Qt6 광고 차단기"),
+        );
+        match result {
+            Ok(true) => {
                 qt6_win32::set_end_session_handler(on_end_session);
-                handle.notify(
-                    "카카오톡 Qt6 광고 차단기",
-                    "백그라운드에서 광고를 감시·차단합니다",
-                );
-                self.tray = Some((handle, rx));
-                self.next_tray_retry = None;
-                qt6_app::log::log_event(
-                    &self.paths.log_file,
-                    "tray installed late (shell became ready)",
-                );
+                if let Some((tray, _)) = &self.tray {
+                    tray.notify("카카오톡 Qt6 광고 차단기", &self.last_status);
+                }
+                qt6_app::log::log_event(&self.paths.log_file, "tray installed late");
             }
-            Err(error) => {
-                qt6_app::log::log_event(
-                    &self.paths.log_file,
-                    &format!("tray late install failed: {error}"),
-                );
-            }
+            Err(error) => qt6_app::log::log_event(
+                &self.paths.log_file,
+                &format!("tray install failed: {error}"),
+            ),
+            Ok(false) => {}
         }
     }
 
@@ -373,16 +366,19 @@ impl WatchSession {
         if cur_start != 0 && (self.start == 0 || cur_start == self.start) {
             return false;
         }
-        let found = match crate::runtime::discover_target_pid() {
-            Some(p) => Some(p),
-            // 상주 모드: 종료가 아니라 복원 후 다음 카카오톡을 기다린다.
-            None if self.tray_mode => {
-                println!("watch: target exited; restoring and waiting for KakaoTalkUI.exe");
+        let found = crate::runtime::discover_target_pid();
+        if found.is_none() && self.tray_mode {
+            if self.pid != 0 {
                 self.release_target();
-                wait_for_target(self.tray.as_ref(), &self.paths)
+                let _ = self.stop_tx.try_send(());
+                self.hook_events = None;
             }
-            None => None,
-        };
+            self.pid = 0;
+            self.start = 0;
+            self.suspended = true;
+            self.last_status = WAITING_STATUS.to_string();
+            return false;
+        }
         match found {
             Some(p) => {
                 if p != self.pid {
@@ -443,7 +439,7 @@ impl WatchSession {
             let pruned = self.engine.journal.prune_dead_entries(0, &live);
             if !pruned.is_empty() {
                 self.retired.extend(pruned);
-                let _ = self.engine.save_journal(&self.paths.journal_file);
+                super::round::persist_journal(self);
             }
         }
         self.confirmed_last = 0;
@@ -473,80 +469,33 @@ pub fn resolve_apply_mode(cli_apply: bool, tray_mode: bool, persisted: bool) -> 
 /// 대기 중 상태 문구 (툴팁·풍선).
 pub const WAITING_STATUS: &str = "카카오톡 실행 대기 중";
 
-/// 대기 중 타깃 재탐색 간격.
-pub const TARGET_PROBE_INTERVAL: Duration = Duration::from_secs(1);
-
-/// 타깃 대기의 순수 핵심: `discover`가 PID를 내놓거나 `stop`이 참이 될
-/// 때까지 `idle`로 쉬며 반복한다. 중지면 `None`.
-/// 트레이 재시도 시점이 됐는가 (단위 테스트용 순수 판정).
+/// 트레이 재시도 시점이 됐는가 (시각 주입으로 검사한다).
 pub fn tray_retry_due(next: Option<Instant>, now: Instant) -> bool {
     next.is_some_and(|at| now >= at)
 }
 
-pub fn wait_for_target_with(
-    mut discover: impl FnMut() -> Option<u32>,
-    mut stop: impl FnMut() -> bool,
-    mut idle: impl FnMut(),
-) -> Option<u32> {
-    loop {
-        if stop() {
-            return None;
-        }
-        if let Some(pid) = discover() {
-            return Some(pid);
-        }
-        idle();
+/// Shared by active and target-absent rounds. No target lookup is required.
+pub fn retry_tray_with<T>(
+    tray: &mut Option<T>,
+    next: &mut Option<Instant>,
+    now: Instant,
+    shell_ready: impl FnOnce() -> bool,
+    install: impl FnOnce() -> Result<T, String>,
+) -> Result<bool, String> {
+    if tray.is_some() {
+        *next = None;
+        return Ok(false);
     }
-}
-
-/// 카카오톡이 실행될 때까지 트레이를 살려 둔 채 기다린다.
-/// 트레이 종료·`--stop`·Ctrl+C면 `None`.
-#[cfg(windows)]
-pub fn wait_for_target(
-    tray: Option<&(qt6_win32::TrayHandle, Receiver<qt6_win32::TrayCommand>)>,
-    paths: &qt6_app::config::RuntimePaths,
-) -> Option<u32> {
-    use std::sync::atomic::Ordering;
-
-    println!("watch: waiting for KakaoTalkUI.exe");
-    qt6_app::log::log_event(&paths.log_file, "watch waiting for target");
-    if let Some((t, _)) = tray {
-        t.set_tooltip(&format!("카카오톡 Qt6 광고 차단기\n{WAITING_STATUS}"));
+    if !tray_retry_due(*next, now) {
+        return Ok(false);
     }
-    let mut last_probe: Option<Instant> = None;
-    wait_for_target_with(
-        || {
-            if last_probe.is_some_and(|at| at.elapsed() < TARGET_PROBE_INTERVAL) {
-                return None;
-            }
-            last_probe = Some(Instant::now());
-            crate::runtime::discover_target_pid()
-        },
-        || {
-            crate::runtime::WATCH_STOP.load(Ordering::SeqCst)
-                || qt6_win32::quit_requested()
-                || std::fs::remove_file(paths.watch_stop_request()).is_ok()
-        },
-        || {
-            if let Some((t, rx)) = tray {
-                t.pump();
-                while let Ok(cmd) = rx.try_recv() {
-                    match cmd {
-                        // 종료는 `quit_requested`가 처리한다.
-                        qt6_win32::TrayCommand::Quit => {}
-                        qt6_win32::TrayCommand::ShowStatus => {
-                            t.notify("카카오톡 Qt6 광고 차단기", WAITING_STATUS)
-                        }
-                        _ => t.notify(
-                            "카카오톡 Qt6 광고 차단기",
-                            "카카오톡이 실행되면 사용할 수 있습니다",
-                        ),
-                    }
-                }
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        },
-    )
+    *next = Some(now + Duration::from_secs(60));
+    if !shell_ready() {
+        return Ok(false);
+    }
+    *tray = Some(install()?);
+    *next = None;
+    Ok(true)
 }
 
 /// 로그오프·시스템 종료: 이 처리에서 돌아가면 OS가 프로세스를 끝내므로,
@@ -564,7 +513,19 @@ fn on_end_session() {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_apply_mode, tray_retry_due, wait_for_target_with};
+    use super::{resolve_apply_mode, tray_retry_due};
+
+    #[test]
+    fn tray_recovers_without_waiting_for_a_target() {
+        let now = std::time::Instant::now();
+        let mut tray = None;
+        let mut next = Some(now);
+        assert!(!super::retry_tray_with(&mut tray, &mut next, now, || false, || Ok(1)).unwrap());
+        let due = next.unwrap();
+        assert!(super::retry_tray_with(&mut tray, &mut next, due, || true, || Ok(1)).unwrap());
+        assert_eq!(tray, Some(1));
+        assert_eq!(next, None);
+    }
 
     #[test]
     fn tray_sessions_follow_the_persisted_intent() {
@@ -589,35 +550,5 @@ mod tests {
             Some(now.checked_sub(Duration::from_secs(1)).unwrap_or(now)),
             now
         ));
-    }
-
-    #[test]
-    fn waits_until_target_appears() {
-        let mut probes = 0;
-        let mut idles = 0;
-        let pid = wait_for_target_with(
-            || {
-                probes += 1;
-                (probes == 4).then_some(5708)
-            },
-            || false,
-            || idles += 1,
-        );
-        assert_eq!(pid, Some(5708));
-        assert_eq!(idles, 3, "idles between the empty probes only");
-    }
-
-    #[test]
-    fn stop_request_ends_wait_without_target() {
-        let mut checks = 0;
-        let pid = wait_for_target_with(
-            || None,
-            || {
-                checks += 1;
-                checks > 2
-            },
-            || {},
-        );
-        assert_eq!(pid, None);
     }
 }

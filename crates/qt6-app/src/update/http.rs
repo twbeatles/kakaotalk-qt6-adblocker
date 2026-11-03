@@ -156,6 +156,86 @@ pub fn check_for_update() -> Result<UpdateManifest, UpdateError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture_server(
+        responses: Vec<(u16, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<usize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/fixture", listener.local_addr().unwrap());
+        let thread = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut served = 0;
+            for (status, body) in responses {
+                let mut socket = loop {
+                    if let Ok((socket, _)) = listener.accept() {
+                        break socket;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "fixture request timed out"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+                let mut request = [0; 4096];
+                let mut used = 0;
+                loop {
+                    let count = socket.read(&mut request[used..]).unwrap();
+                    assert!(count > 0, "request ended before headers");
+                    used += count;
+                    if request[..used].windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                        break;
+                    }
+                    assert!(used < request.len(), "fixture request too large");
+                }
+                write!(socket, "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                served += 1;
+            }
+            served
+        });
+        (url, thread)
+    }
+
+    #[test]
+    fn real_http_retries_503_and_rejects_404() {
+        let (url, server) = fixture_server(vec![(503, "busy"), (200, "payload")]);
+        assert_eq!(fetch(&url, 100).unwrap(), b"payload");
+        assert_eq!(server.join().unwrap(), 2);
+        let (url, server) = fixture_server(vec![(404, "missing")]);
+        assert!(fetch(&url, 100).is_err());
+        assert_eq!(server.join().unwrap(), 1);
+    }
+
+    #[test]
+    fn downloaded_artifact_rejects_hash_and_size_mismatches() {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        for declared_size in [3, 7] {
+            let (url, server) = fixture_server(vec![(200, "payload")]);
+            let path = std::env::temp_dir().join(format!(
+                "qt6adb-http-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            let manifest = UpdateManifest {
+                version: "1.0.0".into(),
+                tag: "v1.0.0".into(),
+                artifact_url: url,
+                sha256: "0".repeat(64),
+                size: declared_size,
+            };
+            assert!(download_and_verify(&manifest, &path).is_err());
+            assert!(
+                !path.exists(),
+                "unverified artifact must not remain installable"
+            );
+            assert_eq!(server.join().unwrap(), 1);
+        }
+    }
     #[test]
     fn retries_transient_failures_but_not_invalid_requests() {
         let mut attempts = 0;

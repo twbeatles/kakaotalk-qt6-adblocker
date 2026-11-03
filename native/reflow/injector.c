@@ -401,11 +401,28 @@ static HANDLE acquire_target_lock(DWORD pid) {
     return mutex;
 }
 
+/* Timeout is not termination. Only completed threads release their argument. */
+static int finish_remote_load(HANDLE target, void *path, HANDLE thread, DWORD timeout,
+                              DWORD *code) {
+    DWORD wait = WaitForSingleObject(thread, timeout);
+    *code = 0;
+    if (wait != WAIT_OBJECT_0) {
+        CloseHandle(thread);
+        fprintf(stderr, "remote LoadLibrary did not finish; path buffer retained\n");
+        return -1;
+    }
+    if (!GetExitCodeThread(thread, code))
+        *code = 0;
+    CloseHandle(thread);
+    VirtualFreeEx(target, path, 0, MEM_RELEASE);
+    return *code != 0 ? 0 : -1;
+}
+
 static int inject_payload(HANDLE target, const wchar_t *dll_path, Session *s) {
     SIZE_T path_bytes = (wcslen(dll_path) + 1) * sizeof(wchar_t);
     void *remote_path;
     HANDLE thread;
-    DWORD wait, code = 0;
+    DWORD code = 0;
     HMODULE mods[1024];
     DWORD needed = 0;
     s->target = target;
@@ -430,11 +447,7 @@ static int inject_payload(HANDLE target, const wchar_t *dll_path, Session *s) {
         VirtualFreeEx(target, remote_path, 0, MEM_RELEASE);
         return -1;
     }
-    wait = WaitForSingleObject(thread, 30000);
-    GetExitCodeThread(thread, &code);
-    CloseHandle(thread);
-    VirtualFreeEx(target, remote_path, 0, MEM_RELEASE);
-    if (wait != WAIT_OBJECT_0 || code == 0) {
+    if (finish_remote_load(target, remote_path, thread, 30000, &code) != 0) {
         fprintf(stderr, "remote LoadLibrary failed\n");
         return -1;
     }
@@ -810,24 +823,20 @@ int wmain(int argc, wchar_t **argv) {
     {
         double main_w0, main_h0, content_h0;
         int failed = 0;
-        int adopted = 0;
         memset(&app, 0, sizeof(app));
-        if (!insp.loader_visible && fabs(insp.content_h - insp.main_h) <= 1.0) {
-            /* Already in end-state (e.g. sticky patch from an earlier
-             * session still live in the target): adopt it instead of
-             * refusing. No property write happens in this run, so the
-             * growth check below does not apply. */
-            fprintf(stderr, "loader already hidden with expanded content; adopting applied layout\n");
-            memcpy(&app, &insp, sizeof(app));
-            adopted = 1;
-        } else {
-            app.op = OP_APPLY;
-            app.hwnd = (uint64_t)(uintptr_t)hwnd;
-            if (run_remote_op(&sess, &app) != RES_OK || app.status != RES_OK) {
-                fprintf(stderr, "apply refused (status %d)\n", app.status);
-                unload_payload(&sess);
-                return 1;
-            }
+        if (!insp.loader_visible) {
+            fprintf(stderr, "Loader already hidden without ownership; restart KakaoTalk before applying\n");
+            unload_payload(&sess);
+            return 1;
+        }
+        app.op = OP_APPLY;
+        app.hwnd = (uint64_t)(uintptr_t)hwnd;
+        if (run_remote_op(&sess, &app) != RES_OK || app.status != RES_OK) {
+            fprintf(stderr, "apply refused (status %d)\n", app.status);
+            if (app.loader_ptr != 0 || sess.unload_unsafe)
+                goto restore_and_fail;
+            unload_payload(&sess);
+            return 1;
         }
         main_w0 = app.main_w;
         main_h0 = app.main_h;
@@ -840,19 +849,7 @@ int wmain(int argc, wchar_t **argv) {
             fprintf(stderr, "post-apply inspect refused\n");
             goto restore_and_fail;
         }
-        if (adopted) {
-            /* End-state must still hold after settling. Growth is not
-             * required (nothing was hidden by this run); anything else
-             * fails closed WITHOUT restoring, so a slot we did not hide
-             * is never un-hidden by us. */
-            if (after.main_w != main_w0 || after.main_h != main_h0
-                || after.loader_visible
-                || fabs(after.content_h - after.main_h) > 1.0) {
-                fprintf(stderr, "adopted layout drifted during settle; leaving untouched\n");
-                failed = 1;
-                goto cleanup_without_restore;
-            }
-        } else if (verify_reflow_geometry(main_w0, main_h0, content_h0, &after) != 0) {
+        if (verify_reflow_geometry(main_w0, main_h0, content_h0, &after) != 0) {
             fprintf(stderr, "Reflow geometry verification failed; restoring\n");
             goto restore_and_fail;
         }
@@ -968,26 +965,7 @@ int wmain(int argc, wchar_t **argv) {
         goto restore_tail;
 restore_and_fail:
         failed = 1;
-        goto restore_tail_body;
-cleanup_without_restore:
-        /* Nothing was written to the target in this run: skip OP_RESTORE
-         * (it would un-hide a slot we did not hide) and just detach. */
-        failed = 1;
-        unload_payload(&sess);
-        if (lock != NULL) {
-            UnlockFile(lock, 0, 0, 1, 0);
-            CloseHandle(lock);
-        }
-        {
-            wchar_t stop[32768];
-            join_path_a(stop, 32767, o.control_dir, REFLOW_STOP_FILE);
-            DeleteFileW(stop);
-        }
-        CloseHandle(target);
-        if (parent != NULL)
-            CloseHandle(parent);
-        return 1;
-restore_tail_body:
+        goto restore_tail;
 restore_tail: {
             ReflowBlock res, fin;
             char extra[160];
@@ -1027,13 +1005,18 @@ restore_tail: {
                 memset(&fin, 0, sizeof(fin));
                 fin.op = OP_INSPECT;
                 fin.hwnd = (uint64_t)(uintptr_t)hwnd;
-                if (run_remote_op(&sess, &fin) == RES_OK && fin.status == RES_OK) {
+                if (run_remote_op(&sess, &fin) != RES_OK || fin.status != RES_OK
+                    || fin.loader_ptr != app.loader_ptr || !fin.loader_visible) {
+                    fprintf(stderr, "Restore postcondition not confirmed\n");
+                    write_state(o.control_dir, o.session_id, ST_RESTORE_FAILED, NULL);
+                    failed = 1;
+                } else {
                     if (write_text_file(o.control_dir, REFLOW_RESTORED_FILE, fin.json) == 0)
                         print_block_json(&fin);
+                    snprintf(extra, sizeof(extra), ",\"target_pid\":%lu", (unsigned long)pid);
+                    if (write_state(o.control_dir, o.session_id, ST_RESTORED, extra) != 0)
+                        failed = 1;
                 }
-                snprintf(extra, sizeof(extra), ",\"target_pid\":%lu", (unsigned long)pid);
-                if (write_state(o.control_dir, o.session_id, ST_RESTORED, extra) != 0)
-                    failed = 1;
             }
 restore_cleanup:
             unload_payload(&sess);

@@ -29,6 +29,14 @@ pub trait Win32Backend {
     fn show_window_noactivate(&mut self, hwnd: i64) -> Result<(), Win32Error>;
     fn is_window(&self, hwnd: i64) -> bool;
     fn window_pid(&self, hwnd: i64) -> Option<u32>;
+    /// Stamp an OS window instance, not merely its reusable numeric HWND.
+    /// Backends without this capability must refuse journalled mutations.
+    fn stamp_window(&mut self, _hwnd: i64) -> Option<u64> {
+        None
+    }
+    fn window_stamp(&self, _hwnd: i64) -> Option<u64> {
+        None
+    }
 }
 
 #[cfg(test)]

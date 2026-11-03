@@ -401,20 +401,13 @@ pub fn update_executable_with(
     Ok(())
 }
 
-/// 새 버전 앱이 기동 직후 기록해야 하는 준비 체류 시간.
-/// 헬퍼는 준비 파일 확인 후 250ms 동안 생존을 요구하므로, 여유 있게 둔다.
-pub const READINESS_DWELL: Duration = Duration::from_secs(3);
+/// 세션 초기화가 끝났으면 대기 없이 이벤트 루프로 진행한다.
+pub const READINESS_DWELL: Duration = Duration::ZERO;
 
-/// 헬퍼가 건넨 준비 handshake에 응답한다.
-///
-/// `QT6ADB_UPDATE_READY_FILE` 환경변수가 있으면 자신의 pid를 파일에 기록하고
-/// `true`를 돌려준다. 헬퍼(`launch_verified`)는 파일 확인 후 250ms 생존을
-/// 요구하므로, 응답 후에는 잠시 체류한다 — 기본 1회성 shadow처럼 바로
-/// 종료하면 "app exited before readiness"로 롤백된다.
-/// 응답 후 환경변수는 지워서 자식 프로세스로 새지 않게 한다.
-///
-/// 앱 진입점(`main` 맨 앞)에서 호출해야 한다. 업데이트 교체 직후가 아니라면
-/// 환경변수가 없으므로 즉시 `false`로 복귀하며 평소 실행에는 영향이 없다.
+/// 업데이트 헬퍼에 세션 준비를 알린다. 프로파일·잠금·세션 초기화 후 호출한다.
+/// 타깃이 없거나 미검증이면 변경 없는 대기/관찰 상태로도 준비 완료다.
+/// 헬퍼는 신호 이후 250ms 생존을 확인하므로 신호 뒤 이벤트 처리를 계속한다.
+/// 환경변수는 자식에게 전달되지 않도록 제거한다.
 pub fn signal_update_readiness_if_requested() -> bool {
     signal_update_readiness_with_dwell(READINESS_DWELL)
 }

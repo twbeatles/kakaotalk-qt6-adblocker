@@ -356,9 +356,41 @@ fn retire_stale_generations_bounds_journal_across_restarts() {
     assert!(j.retire_stale_generations(5708, 222).is_empty());
     // 현 세대 항목은 종료 시 정상 복원된다.
     let mut fake = backend_with_banner();
+    let stamp = fake.stamp_window(134160).unwrap();
+    j.bind_identity(134160, stamp, 0);
     let records = j.restore_all(&mut fake, 5708, 222);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].status, RestoreStatus::Restored);
+}
+
+#[test]
+fn reused_hwnd_in_same_process_is_never_restored_even_with_same_class() {
+    for same_class in [false, true] {
+        let mut engine = Engine::new();
+        let mut fake = backend_with_banner();
+        assert_eq!(engine.apply(&mut fake, 5708, 12345, true).mutations, 1);
+        let mut replacement = banner();
+        replacement.owner = 0;
+        if !same_class {
+            replacement.class_name = "NormalSettingsDialog".into();
+        }
+        fake.add_window(replacement, vec![]);
+        let records = engine.restore(&mut fake, 5708, 12345);
+        assert_eq!(records[0].status, RestoreStatus::NotOwned);
+        assert_eq!(fake.show_calls, 0);
+    }
+}
+
+#[test]
+fn legacy_journal_without_instance_stamp_fails_closed() {
+    let mut fake = backend_with_banner();
+    let mut journal = qt6_engine::RestoreJournal::new();
+    journal.record_hide(199652, 5708, 12345, "Qt6103QWindowIcon", true, 1);
+    assert_eq!(
+        journal.restore_all(&mut fake, 5708, 12345)[0].status,
+        RestoreStatus::NotOwned
+    );
+    assert_eq!(fake.show_calls, 0);
 }
 
 #[test]

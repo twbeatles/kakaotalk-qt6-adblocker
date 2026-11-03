@@ -75,6 +75,10 @@ pub fn run_apply(profile: &LayoutProfile, cli: &Cli) {
             .save_journal(&paths.journal_file)
             .err()
             .map(|e| e.to_string());
+        if save_err.is_some() {
+            let rollback = engine.restore(&mut backend, pid, start);
+            eprintln!("error: journal save failed; rollback attempted: {rollback:?}");
+        }
         qt6_app::log::log_event(
             &paths.log_file,
             &format!(
@@ -97,6 +101,9 @@ pub fn run_apply(profile: &LayoutProfile, cli: &Cli) {
                 "note": "run --off or --restore-and-exit (or restart KakaoTalk) to restore",
             })
         );
+        if save_err.is_some() {
+            exit_code_for(5);
+        }
         let _ = cli;
     }
 }

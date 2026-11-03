@@ -260,10 +260,11 @@ static int work_apply(void *ctx) {
     o->b->main_w = g_nodes[o->cand.main_idx].width;
     o->b->main_h = g_nodes[o->cand.main_idx].height;
     o->b->content_h = g_nodes[o->cand.content_idx].height;
+    /* Publish ownership before a write: a later read/report can fail. */
+    o->b->loader_ptr = loader->ptr;
     qt_set_visible(loader->ptr, 0);
     if (qt_geometry(loader->ptr, &o->b->loader_w, &o->b->loader_h, &o->b->loader_visible) != 0)
         return RES_FENCE;
-    o->b->loader_ptr = loader->ptr;
     if (emit_report_json(o->b, &o->report, &o->cand) != 0)
         return RES_FENCE;
     o->b->node_count = o->report.count;

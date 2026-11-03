@@ -94,3 +94,22 @@ fn explicit_invalid_profile_does_not_fall_back() {
     assert_eq!(output.status.code(), Some(4));
     assert!(String::from_utf8_lossy(&output.stderr).contains("profile invalid"));
 }
+
+#[test]
+fn failed_initialization_never_acknowledges_update_readiness() {
+    let (mut cmd, appdata) = cli_with_appdata();
+    std::fs::create_dir_all(&appdata).unwrap();
+    let ready = appdata.join("ready");
+    let output = cmd
+        .args(["--watch", "--shadow", "--profile"])
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+        .env(qt6_updater::READY_FILE_ENV, &ready)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(4));
+    assert!(
+        !ready.exists(),
+        "a failed session must not approve an update"
+    );
+    std::fs::remove_dir(appdata).unwrap();
+}

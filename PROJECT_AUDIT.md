@@ -1,10 +1,25 @@
-﻿# Project Audit
+# Project Audit
 
 - 감사 일자: 2026-11-03 (Asia/Seoul)
 - 대상: 현재 체크아웃 `fix/audit-2026-11-02` @ `596d268` / workspace v0.1.8의 작업 트리
 - 시작 시 기존 변경: `native/reflow/profile_pins.h`. 이 파일은 감사자가 수정하지 않았다. 따라서 HEAD만이 아니라 현재 디스크 내용을 기준으로 판단한다.
 - 결과: **High 1건(Likely), Medium 3건(Confirmed)**. Critical은 확인하지 못했다.
 - 감사 범위의 코드·설정·의존성은 수정하지 않았다. 기존 감사 문서는 이번 스냅샷 기준 보고서로 갱신했다. 테스트 빌드 산출물은 `target/`에만 생성했다. 브랜치 변경·커밋·푸시는 하지 않았다.
+
+## 0. Remediation Status — 2026-11-03
+
+아래 1~9절은 감사 당시 스냅샷의 근거 기록이다. 후속 수정은 `main`에서 진행했으며, 현재 상태·회귀 검증·미실행 환경은 [조치 및 검증 기록](docs/AUDIT_REMEDIATION.md)을 기준으로 확인한다.
+
+| 감사 항목 | 후속 조치 |
+| --- | --- |
+| ISSUE-001 | 원격 스레드 종료 확인 전에 DLL 경로 버퍼를 해제하지 않는다. 실제 Windows 스레드/메모리 fixture로 timeout 이후 인자 수명을 검증 |
+| ISSUE-002 | 상태 전이 후 최종 적용 계획을 계산하고 레거시 실행 직전 중단 상태를 재확인. 검증 실패 라운드 회귀 테스트 추가 |
+| ISSUE-003 | PID/start 외 클래스·owner와 OS 창 인스턴스 표식을 확인. 같은 클래스의 재사용 HWND도 거부. 구버전 표식 없는 기록은 fail-closed |
+| ISSUE-004 | blocking 타깃 대기를 공통 이벤트 루프로 통합. 대기 중 tray retry·설정·업데이트·종료 처리 유지 |
+| 기능 공백 | 설정 read-modify-write 직렬화·sync_all·실패 표시, 저널 저장 실패 후 복원/중단, 세션 초기화 후 update readiness, native 부분 적용/복원 검증 보완 |
+| 구조·문서 | 메뉴 순서·중복 토글 보존, 검증기/시각/설치/원격 대기 주입, native fixture·번들 정합·release build CI, 품질 정책/README/toolchain 설명 수정 |
+
+코드 변경과 자동 검증은 완료했다. 실제 카카오톡 E2E, DPI/다중 모니터, OS 종료, 장시간 부하 및 실제 GitHub 설치는 **NOT_RUN**이며, 이를 통과한 것으로 간주하지 않는다. GitHub 원격 조회는 계정 정지 사유의 HTTP 403으로 거부되어 원격 CI 실행 여부를 확인하지 못했다.
 
 ## 1. Executive Summary
 

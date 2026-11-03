@@ -21,6 +21,8 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
     #[cfg(windows)]
     {
         let mut session = session::WatchSession::begin(profile, cli);
+        // The event loop is ready even if KakaoTalk is not running yet.
+        let _ = qt6_updater::signal_update_readiness_if_requested();
         // 대기 틱에서 수집된 클릭을 모아 다음 유효 라운드에서 처리한다.
         // 과거에는 유효 라운드가 아닐 때 받은 메뉴가 버려져 클릭이 씹혔다.
         let mut pending = round::MenuFlags::default();
@@ -45,7 +47,7 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
                 break;
             }
             // 이벤트 대기 (디바운스) — 타임아웃이면 주기 재평가로 폴백.
-            if !round::wait_for_event(&session) {
+            if pending.is_empty() && !round::wait_for_event(&session) {
                 // 메뉴 헤더(툴팁·카운터·시작프로그램 체크)는 쉬는 틱에도
                 // 최신으로 둔다. 클릭 이월분은 버리지 않는다.
                 round::sync_tooltip(&mut session);
@@ -57,15 +59,17 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
             }
             // I10: 주기적 드리프트 검사. 불일치 시 observe-only로 고정.
             session.check_drift();
-            // 트레이 메뉴: 여섯 보조 명령 배분 (복원·적용 제외).
-            round::dispatch_menu(&mut session, &pending, qt6_win32::shell_open);
-            // 트레이 메뉴: 수동 복원.
-            if pending.restore {
-                round::handle_menu_restore(&mut session);
+            let plan = round::process_menu(
+                &mut session,
+                std::mem::take(&mut pending),
+                qt6_win32::shell_open,
+            );
+            if session.pid == 0 {
+                session.last_status = session::WAITING_STATUS.to_string();
+                session.last_full = std::time::Instant::now();
+                round::sync_tooltip(&mut session);
+                continue;
             }
-            // 트레이 메뉴: 1회 적용 (명시적 승인 — 검증·게이트는 그대로).
-            let plan = round::plan_round(&mut session, pending.apply);
-            pending = round::MenuFlags::default();
             session.rounds += 1;
             session.last_full = std::time::Instant::now();
             if plan.do_apply && !session.no_reflow {
@@ -120,8 +124,8 @@ fn teardown(mut session: session::WatchSession) {
             .restore(&mut backend, session.pid, session.start),
     );
     // 재시작 시 정리된 구세대 보고를 합친다 (정보 유실 방지).
-    records.extend(session.retired);
-    let _ = session.engine.save_journal(&session.paths.journal_file);
+    records.append(&mut session.retired);
+    let journal_saved = round::persist_journal(&mut session);
     let failed = records
         .iter()
         .filter(|r| r.status == qt6_engine::RestoreStatus::Failed)
@@ -144,7 +148,7 @@ fn teardown(mut session: session::WatchSession) {
     );
     // `exit`는 Drop을 건너뛰므로 트레이 아이콘을 먼저 지운다 (유령 아이콘 방지).
     drop(session.tray.take());
-    std::process::exit(if failed > 0 || layout_restore_failed {
+    std::process::exit(if failed > 0 || layout_restore_failed || !journal_saved {
         5
     } else {
         0

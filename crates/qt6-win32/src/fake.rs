@@ -12,6 +12,7 @@ struct FakeWindow {
     /// 자식 HWND → 제목 (AdFit 토큰 탐지용 얕은 트리).
     child_titles: Vec<(i64, String)>,
     gone: bool,
+    stamp: Option<u64>,
 }
 
 impl FakeWindow {
@@ -44,6 +45,7 @@ impl FakeWin32 {
                 node,
                 child_titles,
                 gone: false,
+                stamp: None,
             },
         );
     }
@@ -60,6 +62,22 @@ impl FakeWin32 {
 }
 
 impl Win32Backend for FakeWin32 {
+    fn stamp_window(&mut self, hwnd: i64) -> Option<u64> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let window = self.windows.get_mut(&hwnd)?;
+        if window.gone {
+            return None;
+        }
+        Some(
+            *window
+                .stamp
+                .get_or_insert_with(|| NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+        )
+    }
+
+    fn window_stamp(&self, hwnd: i64) -> Option<u64> {
+        self.windows.get(&hwnd).filter(|w| !w.gone)?.stamp
+    }
     fn enum_top_windows(&self) -> Vec<i64> {
         self.windows
             .iter()
