@@ -6,10 +6,10 @@ import argparse
 import ctypes
 import hashlib
 import json
-from pathlib import Path
 import sys
-import time
 import threading
+import time
+from pathlib import Path
 
 FROZEN = bool(getattr(sys,'frozen',False))
 ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parents[2]
@@ -148,13 +148,14 @@ def main():
         lock_path.parent.mkdir(parents=True,exist_ok=True)
         lock=lock_path.open('a+b')
         if lock.tell()==0:
-            lock.write(b'0'); lock.flush()
+            lock.write(b'0')
+            lock.flush()
         lock.seek(0)
         try:
             msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
-        except OSError:
+        except OSError as exc:
             lock.close()
-            raise RuntimeError('A runtime reflow experiment is already active')
+            raise RuntimeError('A runtime reflow experiment is already active') from exc
         stop_file().unlink(missing_ok=True)
     agent_path = ASSET_DIR / 'qt_reflow_agent.js'
     source = agent_path.read_text(encoding='utf-8').replace('__CONFIG__', json.dumps({'hwnd':str(args.hwnd),'imageDirectory':str(image.parent)}),1)
@@ -186,7 +187,8 @@ def main():
             time.sleep(1)
             after = script.exports_sync.inspect()
             result = {'before':report['relevant'], 'after':after['relevant'], 'status':'APPLIED_EXPERIMENT'}
-            by_id=lambda observation: {node['qml_id']:node for node in observation['relevant']}
+            def by_id(observation):
+                return {node['qml_id']:node for node in observation['relevant']}
             previous,current=by_id(report),by_id(after)
             main_before,main_after=previous['mainWindowContent'],current['mainWindowContent']
             if ((main_before['width'],main_before['height']) != (main_after['width'],main_after['height'])
