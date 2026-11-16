@@ -148,11 +148,22 @@ fn notify_without_console(message: &str) {
 fn acquire_instance_for_update() -> bool {
     #[cfg(windows)]
     {
-        use crate::runtime::instance::{StopOutcome, stop_running_watcher};
+        use crate::runtime::instance::{StopOutcome, last_exit_restored, stop_running_watcher};
         match stop_running_watcher(super::stop::STOP_WAIT, true) {
             Ok(StopOutcome::NotRunning) => false,
             Ok(StopOutcome::Stopped) => {
-                println!("update: 상주 감시기를 복원·종료했습니다 (업데이트 후 다시 시작됩니다)");
+                if last_exit_restored() == Some(false) {
+                    // 교체는 계속한다: 새 버전 상주가 시작 시 잔재를 감지·정리한다.
+                    eprintln!("update: 상주 감시기가 종료했지만 복원을 확인하지 못했습니다");
+                    qt6_app::log::log_event(
+                        &config::runtime_paths().log_file,
+                        "update: watcher stopped without confirmed restore",
+                    );
+                } else {
+                    println!(
+                        "update: 상주 감시기를 복원·종료했습니다 (업데이트 후 다시 시작됩니다)"
+                    );
+                }
                 true
             }
             Ok(StopOutcome::TimedOut) => {

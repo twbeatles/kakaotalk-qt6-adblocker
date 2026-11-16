@@ -102,14 +102,16 @@ fn teardown(mut session: session::WatchSession) {
     let _ = session.stop_tx.try_send(());
     // 복원 응답을 기다리는 동안에도 트레이가 응답하게 한다.
     let tray = &session.tray;
-    let layout_restore_failed = session
+    let layout_active = session.reflow.is_holding();
+    let layout_error = session
         .reflow
         .stop_with(|| {
             if let Some((t, _)) = tray {
                 t.pump();
             }
         })
-        .is_err();
+        .err();
+    let layout_restore_failed = layout_error.is_some();
     let mut backend = RealWin32::new();
     let mut records = match qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE) {
         Some(live) => session
@@ -130,15 +132,36 @@ fn teardown(mut session: session::WatchSession) {
         .iter()
         .filter(|r| r.status == qt6_engine::RestoreStatus::Failed)
         .count();
+    let restored = records
+        .iter()
+        .filter(|r| r.status == qt6_engine::RestoreStatus::Restored)
+        .count();
+    // 트레이 상주는 종료 코드를 아무도 보지 못한다: 복원 결과를 알림·로그·
+    // 결과 파일(`--stop`·`--update`가 읽는다)에 같은 판정으로 남긴다.
+    let summary = qt6_app::exit_report::summarize_exit(
+        layout_active,
+        layout_error.as_deref(),
+        restored,
+        failed,
+        journal_saved,
+    );
+    qt6_app::log::log_event(
+        &session.paths.log_file,
+        &format!(
+            "watch exit: restored_ok={} layout_active={layout_active} windows_restored={restored} windows_failed={failed} journal_saved={journal_saved}{}",
+            summary.restored_ok,
+            layout_error
+                .as_deref()
+                .map(|e| format!(" layout_error={e}"))
+                .unwrap_or_default()
+        ),
+    );
+    let _ = qt6_app::exit_report::write_exit_result(&session.paths.watch_exit_result(), &summary);
     if let Some((t, _)) = &session.tray {
-        let okc = records
-            .iter()
-            .filter(|r| r.status == qt6_engine::RestoreStatus::Restored)
-            .count();
-        t.notify(
-            "카카오톡 Qt6 광고 차단기",
-            &format!("종료합니다: {okc}개 창 복원"),
-        );
+        t.notify("카카오톡 Qt6 광고 차단기", &summary.message);
+    }
+    if !summary.restored_ok {
+        eprintln!("watch: {}", summary.message);
     }
     println!(
         "watch: stopped after {} rounds; restored {} window(s); max round {}ms",

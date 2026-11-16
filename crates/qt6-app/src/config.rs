@@ -17,6 +17,8 @@ pub const LOG_FILE: &str = "qt6_adblock.log";
 pub const JOURNAL_FILE: &str = "restore_journal.json";
 /// 상주 감시기에 복원 후 종료를 요청하는 파일 (`--stop`·`--update`가 쓴다).
 pub const WATCH_STOP_FILE: &str = "watch-stop.request";
+/// 상주 감시기가 종료 직전 남기는 복원 결과 (`--stop`·`--update`가 읽는다).
+pub const WATCH_EXIT_FILE: &str = "watch-exit.result";
 
 /// 업데이트 매니페스트 서명 검증용 ed25519 공개키 (base64).
 ///
@@ -39,6 +41,11 @@ impl RuntimePaths {
     /// 상주 감시기 중지 요청 파일 경로.
     pub fn watch_stop_request(&self) -> PathBuf {
         self.appdata_dir.join(WATCH_STOP_FILE)
+    }
+
+    /// 상주 감시기 종료 결과 파일 경로.
+    pub fn watch_exit_result(&self) -> PathBuf {
+        self.appdata_dir.join(WATCH_EXIT_FILE)
     }
 }
 
@@ -121,6 +128,7 @@ mod tests {
             dir.join(WATCH_STOP_FILE),
             "`--stop` 요청 파일은 앱 데이터 디렉터리 안에 있어야 한다"
         );
+        assert_eq!(paths.watch_exit_result(), dir.join(WATCH_EXIT_FILE));
     }
 
     #[test]

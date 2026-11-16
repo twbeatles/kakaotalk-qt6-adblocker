@@ -92,7 +92,7 @@ fn reject_second_instance(has_console: bool) -> ! {
 pub enum StopOutcome {
     /// 실행 중인 인스턴스가 없었다 (요청 파일을 남기지 않는다).
     NotRunning,
-    /// 요청 후 인스턴스가 복원하고 종료했다.
+    /// 요청 후 인스턴스가 종료했다. 복원 결과는 [`last_exit_restored`]로 확인한다.
     Stopped,
     /// 요청은 남겼지만 대기 시간 안에 종료를 확인하지 못했다.
     TimedOut,
@@ -114,6 +114,8 @@ pub fn stop_running_watcher(wait: std::time::Duration, hold: bool) -> std::io::R
     }
     let paths = qt6_app::config::runtime_paths();
     std::fs::create_dir_all(&paths.appdata_dir)?;
+    // 이전 종료가 남긴 결과를 이번 종료의 결과로 오인하지 않게 지운다.
+    qt6_app::exit_report::clear_exit_result(&paths.watch_exit_result());
     std::fs::write(paths.watch_stop_request(), b"stop-and-restore")?;
     let deadline = std::time::Instant::now() + wait;
     loop {
@@ -126,6 +128,12 @@ pub fn stop_running_watcher(wait: std::time::Duration, hold: bool) -> std::io::R
             return Ok(StopOutcome::TimedOut);
         }
     }
+}
+
+/// 방금 종료한 상주 감시기가 남긴 복원 결과.
+/// `None`: 결과 기록 없음 (구버전 상주이거나 비정상 종료).
+pub fn last_exit_restored() -> Option<bool> {
+    qt6_app::exit_report::read_exit_result(&qt6_app::config::runtime_paths().watch_exit_result())
 }
 
 #[cfg(all(test, windows))]

@@ -170,7 +170,17 @@ pub fn handle_menu_toggle_enabled(session: &mut WatchSession) {
         set_blocking_intent(session, false);
         session.layout_error = session.stop_reflow().err();
         session.reflow_retry.reset();
-        session.last_status = "차단 중지 · 관찰 유지".to_string();
+        session.last_status = match &session.layout_error {
+            // 복원 실패를 "차단 중지"로 덮지 않는다: 사용자가 원복됐다고 오해한다.
+            Some(error) => {
+                qt6_app::log::log_event(
+                    &session.paths.log_file,
+                    &format!("blocking off: restore unconfirmed ({error})"),
+                );
+                format!("차단 중지 · 복원 미확인: {error} (카카오톡 재시작 권장)")
+            }
+            None => "차단 중지 · 관찰 유지".to_string(),
+        };
     } else if crate::runtime::verify_current_build(&session.profile, session.pid) {
         enable_blocking_verified(session);
     } else {
