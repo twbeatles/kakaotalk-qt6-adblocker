@@ -5,9 +5,48 @@
 
 use super::super::session::WatchSession;
 
+/// 카카오톡 메인 창 제목 (헬퍼 `scan_main_window`와 같은 기준).
+pub const MAIN_WINDOW_TITLE: &str = "카카오톡";
+
+/// 메인 창이 아직 화면에 없을 때의 상태 문구 (실패가 아니다).
+pub const MAIN_WINDOW_WAIT_STATUS: &str = "카카오톡 창이 열리면 하단 광고 영역을 정리합니다";
+
+/// 화면에 보이는 카카오톡 메인 창 수.
+///
+/// 헬퍼의 판정(소유자 없는 최상위 · 제목 `카카오톡` · 클래스 `Qt6…QWindowIcon`)에
+/// 가시성을 더한다. 로그인 자동 시작(`-bystartup`) 직후 카카오톡은 창 없이
+/// 알림 영역에만 떠 있어, 이때 헬퍼를 띄우면 "Expected one verified main
+/// window"로 실패하고 재시도 백오프를 헛되이 소진했다.
+pub fn visible_main_window_count(backend: &impl qt6_win32::Win32Backend, pid: u32) -> usize {
+    backend
+        .enum_top_windows()
+        .into_iter()
+        .filter_map(|hwnd| backend.window_detail(hwnd))
+        .filter(|w| {
+            w.pid == pid
+                && w.owner == 0
+                && w.visible
+                && w.title == MAIN_WINDOW_TITLE
+                && w.class_name.starts_with("Qt6")
+                && w.class_name.ends_with("QWindowIcon")
+        })
+        .count()
+}
+
 /// 레이아웃 리플로우 경로 (기본 적용 경로).
 #[cfg(windows)]
 pub fn run_reflow_step(session: &mut WatchSession, menu_round: bool) {
+    // 정리를 유지 중이 아니고 메인 창도 아직 없으면 기다린다: 실패로 세지
+    // 않으므로 창이 열리는 즉시(후크 이벤트·주기 재평가) 바로 적용된다.
+    if !session.reflow.is_holding()
+        && visible_main_window_count(&qt6_win32::RealWin32::new(), session.pid) != 1
+    {
+        session.last_status = MAIN_WINDOW_WAIT_STATUS.to_string();
+        if menu_round && let Some((t, _)) = &session.tray {
+            t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
+        }
+        return;
+    }
     let conflicts = qt6_win32::find_conflicting_mutators(std::process::id());
     let result = if conflicts.is_empty() {
         // 헬퍼 초기화 대기(최대 30초) 중에도 트레이를 펌프하고,
@@ -16,6 +55,7 @@ pub fn run_reflow_step(session: &mut WatchSession, menu_round: bool) {
         session.reflow.ensure_running(
             session.pid,
             session.start,
+            || crate::runtime::reflow_image_pins(&session.profile, session.pid),
             &session.paths.appdata_dir,
             || {
                 if let Some((t, _)) = tray {
@@ -31,9 +71,24 @@ pub fn run_reflow_step(session: &mut WatchSession, menu_round: bool) {
     let now = std::time::Instant::now();
     match result {
         Ok(()) => {
+            let recovered = session.layout_error.is_some();
+            let announced = session.reflow_retry.failures() >= FAILURE_BALLOON_AT;
             session.reflow_retry.on_success(now);
             session.layout_error = None;
             session.last_status = "하단 광고 영역 제거 · 채팅 목록 확장 중".to_string();
+            if recovered {
+                qt6_app::log::log_event(&session.paths.log_file, "레이아웃 정리 재시도 성공");
+                // 실패 풍선을 띄웠다면 회복도 알린다 (실패만 보고 끝나지 않게).
+                if announced
+                    && !menu_round
+                    && let Some((t, _)) = &session.tray
+                {
+                    t.notify(
+                        "카카오톡 Qt6 광고 차단기",
+                        "레이아웃 정리 완료 (재시도 성공)",
+                    );
+                }
+            }
         }
         Err(error) => record_reflow_failure(session, &error, now),
     }
@@ -42,11 +97,19 @@ pub fn run_reflow_step(session: &mut WatchSession, menu_round: bool) {
     }
 }
 
+/// 이 횟수만큼 연속 실패해야 실패 풍선을 띄운다.
+///
+/// 첫 시도는 레이아웃이 자리 잡기 전이라 지오메트리 검증이 일시적으로
+/// 실패하고 5초 뒤 재시도에서 성공하는 일이 잦다. 첫 실패에 "레이아웃 정리
+/// 실패" 풍선을 띄우면 실제로는 정리됐는데 오류만 본 것처럼 된다.
+pub const FAILURE_BALLOON_AT: u32 = 2;
+
 /// 레이아웃 정리 실패 기록.
 ///
 /// 사용자 의도(`apply_mode`)는 바꾸지 않는다: 일시적 실패(GUI 지연, 메인
 /// 콘텐츠 재생성)는 백오프로 다시 시도하고, 한도에 이르면 명시적 재적용까지
-/// 멈춘다. 풍선은 첫 실패와 한도 도달 때만 띄운다 (재시도마다 알리지 않음).
+/// 멈춘다. 풍선은 연속 실패가 [`FAILURE_BALLOON_AT`]에 이를 때와 한도 도달
+/// 때만 띄운다 (일시적 첫 실패·재시도마다 알리지 않음). 로그는 매번 남긴다.
 #[cfg(windows)]
 pub fn record_reflow_failure(session: &mut WatchSession, error: &str, now: std::time::Instant) {
     let _ = session.stop_reflow();
@@ -62,9 +125,72 @@ pub fn record_reflow_failure(session: &mut WatchSession, error: &str, now: std::
     };
     session.layout_error = Some(session.last_status.clone());
     qt6_app::log::log_event(&session.paths.log_file, &session.last_status);
-    if (session.reflow_retry.failures() == 1 || retry.is_none())
+    if (session.reflow_retry.failures() == FAILURE_BALLOON_AT || retry.is_none())
         && let Some((t, _)) = &session.tray
     {
         t.notify("레이아웃 정리 실패", &session.last_status);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use qt6_core::{Rect, WindowNode};
+    use qt6_win32::FakeWin32;
+
+    fn window(
+        hwnd: i64,
+        pid: u32,
+        title: &str,
+        class: &str,
+        visible: bool,
+        owner: i64,
+    ) -> WindowNode {
+        WindowNode {
+            hwnd,
+            pid,
+            class_name: class.to_string(),
+            title: title.to_string(),
+            visible,
+            rect: Rect {
+                left: 0,
+                top: 0,
+                right: 800,
+                bottom: 600,
+            },
+            style: 0,
+            ex_style: 0,
+            owner,
+            parent: 0,
+            children: Vec::new(),
+            has_adfit_child: None,
+        }
+    }
+
+    const CLASS: &str = "Qt6110QWindowIcon";
+
+    #[test]
+    fn hidden_startup_window_is_not_counted() {
+        // 로그인 자동 시작 직후: 창은 있지만 숨겨져 있다.
+        let mut fake = FakeWin32::default();
+        fake.add_window(window(1, 42, MAIN_WINDOW_TITLE, CLASS, false, 0), vec![]);
+        use qt6_win32::Win32Backend as _;
+        fake.hide_window(1).unwrap();
+        assert_eq!(visible_main_window_count(&fake, 42), 0);
+    }
+
+    #[test]
+    fn only_the_targets_visible_unowned_main_window_counts() {
+        let mut fake = FakeWin32::default();
+        fake.add_window(window(1, 42, MAIN_WINDOW_TITLE, CLASS, true, 0), vec![]);
+        // 다른 프로세스·소유 팝업·다른 제목·다른 클래스는 제외한다.
+        fake.add_window(window(2, 7, MAIN_WINDOW_TITLE, CLASS, true, 0), vec![]);
+        fake.add_window(window(3, 42, MAIN_WINDOW_TITLE, CLASS, true, 1), vec![]);
+        fake.add_window(window(4, 42, "KakaoTalkUI", CLASS, true, 0), vec![]);
+        fake.add_window(
+            window(5, 42, MAIN_WINDOW_TITLE, "Chrome_WidgetWin_1", true, 0),
+            vec![],
+        );
+        assert_eq!(visible_main_window_count(&fake, 42), 1);
     }
 }

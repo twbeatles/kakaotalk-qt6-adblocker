@@ -47,18 +47,19 @@ impl TargetVerifier {
         &self.profile
     }
 
-    /// sha256(소문자 hex) + 실행파일명 + Authenticode 유효성 +
-    /// 프로세스 시작시각 일치 확인.
+    /// 실행파일명 + Authenticode 유효성 + (해시 핀 또는 신뢰 서명자) +
+    /// 프로세스 시작시각 확인.
     ///
-    /// `signature_valid`는 호출자가 OS 신뢰 체인으로 확인한 내장 서명
-    /// 유효성이다 (`qt6_win32::embedded_signature_is_valid`). 과거의
-    /// 지문 문자열 대조는 자기비교 함정이 있어 폐기했다: 신뢰 판단은
-    /// 해시 핀 + 서명 유효성의 조합으로 내린다.
+    /// `signer`는 호출자가 OS 신뢰 체인으로 검증한 내장 서명의 리프 서명자
+    /// 이름이다 (`qt6_win32::embedded_signature_signer`). `None`이면 서명
+    /// 없음·변조·신뢰 불가 체인이다. 해시 핀이 맞으면 유효 서명만으로,
+    /// 맞지 않으면(카카오톡 자체 업데이트) 서명자가 프로파일의
+    /// `trusted_signer`와 일치해야 신뢰한다.
     pub fn verify(
         &self,
         info: &ProcessInfo,
         sha256_hex: &str,
-        signature_valid: bool,
+        signer: Option<&str>,
         product_version: Option<&str>,
     ) -> Result<VerifiedTarget, VerifyError> {
         let file_name = info
@@ -72,14 +73,14 @@ impl TargetVerifier {
                 "executable name mismatch: {file_name}"
             )));
         }
-        if !self.profile.matches_hash(sha256_hex) {
-            return Err(VerifyError::Unverified(
-                "sha256 mismatch: unapproved binary".to_string(),
-            ));
-        }
-        if !signature_valid {
+        let Some(signer) = signer else {
             return Err(VerifyError::Unverified(
                 "embedded signature invalid or untrusted".to_string(),
+            ));
+        };
+        if !self.profile.matches_hash(sha256_hex) && !self.profile.trusts_signer(signer) {
+            return Err(VerifyError::Unverified(
+                "sha256 mismatch and signer not trusted: unapproved binary".to_string(),
             ));
         }
         if let Some(ver) = product_version

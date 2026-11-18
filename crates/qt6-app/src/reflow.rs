@@ -19,7 +19,7 @@ pub mod state;
 
 pub use protocol::{REFLOW_PROTOCOL, bundled_helper_available};
 pub use retry::{RETRY_DELAYS, RETRY_STABLE_RESET, ReflowRetry};
-pub use runtime::ReflowRuntime;
+pub use runtime::{ImagePins, ReflowRuntime};
 pub use state::{
     CLEAN_FINAL_STATES, STATE_LOADER_REPLACED, detect_unclean_shutdown,
     nudge_stale_helper_to_restore, stop_requested,

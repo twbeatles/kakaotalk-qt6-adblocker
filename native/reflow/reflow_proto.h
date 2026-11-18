@@ -14,8 +14,11 @@
 
 #include <stdint.h>
 
-/* /2: adds LOADER_REPLACED and refuses remote ops after a stuck op. */
-#define REFLOW_PROTOCOL "qt6-reflow/2"
+/* /2: adds LOADER_REPLACED and refuses remote ops after a stuck op.
+ * /3: image pins come from the host (--pin-exe/--pin-qt) so a KakaoTalk
+ *     self-update signed by the trusted publisher keeps working; the build
+ *     pins stay as the fallback when no pins are given. */
+#define REFLOW_PROTOCOL "qt6-reflow/3"
 
 /* State files inside the control dir (same names as the Python helper). */
 #define REFLOW_STATE_FILE "qt-reflow-state.json"

@@ -44,6 +44,14 @@ fn sha256_file_cached(exe_path: &str) -> Option<String> {
     Some(sha)
 }
 
+/// 마지막으로 전체 검증(서명자 포함)을 통과한 실행 파일 해시.
+///
+/// 해시 핀이 없는 자체 업데이트 빌드도 30초 드리프트 검사를 가볍게
+/// 통과시키기 위한 것이다. 같은 바이트면 같은 서명이므로 재사용해도
+/// 판정이 바뀌지 않는다 (바뀌면 해시가 달라져 전체 검증으로 간다).
+#[cfg(windows)]
+static LAST_VERIFIED_SHA: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// 가벼운 변경 감지: 해시+이름만 확인하고 서명 검증은 생략한다.
 ///
 /// 30초 드리프트 검사처럼 "바뀌었는가"만 물을 때 쓴다. 시작·재시작·명시적
@@ -59,7 +67,12 @@ pub fn quick_verify_build(profile: &LayoutProfile, pid: u32) -> bool {
         return false;
     };
     let file_name = exe_path.rsplit(['\\', '/']).next().unwrap_or("");
-    profile.matches_hash(&sha) && profile.matches_executable(file_name)
+    let known = profile.matches_hash(&sha)
+        || LAST_VERIFIED_SHA
+            .lock()
+            .ok()
+            .is_some_and(|g| g.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(&sha)));
+    known && profile.matches_executable(file_name)
 }
 
 #[cfg(windows)]
@@ -75,10 +88,10 @@ pub fn verify_current_build(profile: &LayoutProfile, pid: u32) -> bool {
     };
     // 해시는 캐시 적중 시 파일 재읽기 없이 재사용한다 (동일 바이트=동일 해시).
     let sha = sha256_file_cached(&exe_path).unwrap_or_default();
-    // Authenticode 내장 서명의 OS 신뢰 체인 검증 (지문 대조 아님).
-    let signature_valid = qt6_win32::embedded_signature_is_valid(&exe_path);
+    // Authenticode 내장 서명의 OS 신뢰 체인 검증 + 리프 서명자 이름.
+    let signer = qt6_win32::embedded_signature_signer(&exe_path);
     let verifier = TargetVerifier::new(profile.clone());
-    verifier
+    let ok = verifier
         .verify(
             &ProcessInfo {
                 pid,
@@ -86,15 +99,51 @@ pub fn verify_current_build(profile: &LayoutProfile, pid: u32) -> bool {
                 process_start: start,
             },
             &sha,
-            signature_valid,
-            None, // 버전 검사는 생략: 해시 핀이 동일 바이너리를 고정한다
+            signer.as_deref(),
+            None, // 버전 검사는 생략: 해시 핀 또는 신뢰 서명자가 판정한다
         )
-        .is_ok()
+        .is_ok();
+    if ok && let Ok(mut guard) = LAST_VERIFIED_SHA.lock() {
+        *guard = Some(sha);
+    }
+    ok
+}
+
+/// 레이아웃 헬퍼에 넘길 이미지 핀. 전체 검증을 먼저 통과해야 하며, 통과한
+/// 실행 파일과 같은 폴더의 Qt DLL 4개를 해시한다. DLL이 없으면 실패한다.
+#[cfg(windows)]
+pub fn reflow_image_pins(
+    profile: &LayoutProfile,
+    pid: u32,
+) -> Result<qt6_app::reflow::ImagePins, String> {
+    use qt6_engine::verifier::sha256_file_hex;
+    if !verify_current_build(profile, pid) {
+        return Err("카카오톡 빌드 검증 실패 (서명·해시)".to_string());
+    }
+    let exe_path =
+        qt6_win32::image_path_of_pid(pid).ok_or_else(|| "카카오톡 경로 확인 실패".to_string())?;
+    let exe = sha256_file_cached(&exe_path).ok_or_else(|| "카카오톡 해시 실패".to_string())?;
+    let dir = std::path::Path::new(&exe_path)
+        .parent()
+        .ok_or_else(|| "카카오톡 폴더 확인 실패".to_string())?;
+    let hash = |name: &str| {
+        let path = dir.join(name);
+        sha256_file_hex(&path.to_string_lossy()).map_err(|_| format!("{name} 해시 실패"))
+    };
+    Ok(qt6_app::reflow::ImagePins {
+        exe,
+        qt: [
+            hash("Qt6Core.dll")?,
+            hash("Qt6Gui.dll")?,
+            hash("Qt6Qml.dll")?,
+            hash("Qt6Quick.dll")?,
+        ],
+    })
 }
 
 /// 실행 중 타깃의 빌드 검증 상세 (서명·해시 상태).
 /// 전체 경로는 출력하지 않는다 (사용자명 등 PII 차단): 파일명과
-/// 불리언 판정만 보고한다.
+/// 불리언 판정만 보고한다. 서명자 이름은 공개 인증서 정보라 포함한다.
 #[cfg(windows)]
 pub fn inspect_build(profile: &LayoutProfile, pid: u32) -> serde_json::Value {
     use qt6_engine::verifier::sha256_file_hex;
@@ -109,14 +158,22 @@ pub fn inspect_build(profile: &LayoutProfile, pid: u32) -> serde_json::Value {
     } else {
         sha256_file_hex(&exe_path).unwrap_or_default()
     };
-    let signature_valid = !exe_path.is_empty() && qt6_win32::embedded_signature_is_valid(&exe_path);
+    let signer = if exe_path.is_empty() {
+        None
+    } else {
+        qt6_win32::embedded_signature_signer(&exe_path)
+    };
+    let hash_match = !sha.is_empty() && profile.matches_hash(&sha);
+    let signer_trusted = signer.as_deref().is_some_and(|s| profile.trusts_signer(s));
     serde_json::json!({
         "exe_file_name": file_name,
-        "hash_match": !sha.is_empty() && profile.matches_hash(&sha),
-        "signature_valid": signature_valid,
+        "hash_match": hash_match,
+        "signature_valid": signer.is_some(),
+        "signer": signer,
+        "signer_trusted": signer_trusted,
         "verified": !sha.is_empty()
-            && profile.matches_hash(&sha)
-            && signature_valid
+            && signer.is_some()
+            && (hash_match || signer_trusted)
             && profile.matches_executable(&file_name),
     })
 }

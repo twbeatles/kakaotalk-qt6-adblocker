@@ -46,6 +46,10 @@
         },
         "signer_thumbprint": {
           "type": "string"
+        },
+        "trusted_signer": {
+          "type": "string",
+          "description": "Authenticode leaf signer display name trusted across KakaoTalk self-updates"
         }
       }
     },

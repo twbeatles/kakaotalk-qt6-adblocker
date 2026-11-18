@@ -33,7 +33,7 @@ pub use process::{
 #[cfg(windows)]
 pub use real::{RealWin32, find_pids_by_name};
 #[cfg(windows)]
-pub use signature::embedded_signature_is_valid;
+pub use signature::{embedded_signature_is_valid, embedded_signature_signer};
 #[cfg(windows)]
 pub use single_instance::{
     ALREADY_RUNNING_BODY, ALREADY_RUNNING_TITLE, AlreadyRunning, ConfigMutex, InstanceMutex,

@@ -353,17 +353,41 @@ fn verifier_accepts_profile_binary_rejects_drift() {
         process_start: 999,
     };
     let sha = "3D9DC1F71D93920E872FBE4F4A0DB0028A9C8FF489C06F1F0EB837A83BB317C9";
-    let ok = v.verify(&info, sha, true, Some("26.9.2.447"));
+    let kakao = Some("Kakao Corp.");
+    let ok = v.verify(&info, sha, kakao, Some("26.9.2.447"));
     assert!(ok.is_ok());
-    // 해시 불일치 → Unverified.
+    // 핀이 맞으면 유효 서명이면 충분하다 (기존 동작 유지).
+    assert!(v.verify(&info, sha, Some("Other Vendor"), None).is_ok());
+    // 해시 불일치 + 신뢰 서명자 → 자체 업데이트된 빌드로 신뢰.
+    assert!(v.verify(&info, &"0".repeat(64), kakao, None).is_ok());
+    // 해시 불일치 + 다른 서명자 → Unverified.
     assert!(
-        v.verify(&info, &"0".repeat(64), true, Some("26.9.2.447"))
+        v.verify(&info, &"0".repeat(64), Some("Kakao Corp. Evil"), None)
             .is_err()
     );
-    // 서명 무효 → Unverified (자기비교 지문 대조 대신 실제 유효성 입력).
-    assert!(v.verify(&info, sha, false, Some("26.9.2.447")).is_err());
-    // 버전 드리프트 → Unverified.
-    assert!(v.verify(&info, sha, true, Some("99.0.0.0")).is_err());
+    assert!(v.verify(&info, &"0".repeat(64), Some(""), None).is_err());
+    // 서명 무효 → Unverified (핀이 맞아도).
+    assert!(v.verify(&info, sha, None, Some("26.9.2.447")).is_err());
+    assert!(v.verify(&info, &"0".repeat(64), None, None).is_err());
+    // 버전 드리프트(명시 시) → Unverified.
+    assert!(v.verify(&info, sha, kakao, Some("99.0.0.0")).is_err());
+}
+
+#[test]
+fn verifier_without_trusted_signer_stays_hash_pinned() {
+    let mut profile =
+        LayoutProfile::parse_json(include_str!("../../../profiles/beta-26.9.2.447.json")).unwrap();
+    profile.binary.trusted_signer = None;
+    let v = TargetVerifier::new(profile);
+    let info = ProcessInfo {
+        pid: 5708,
+        exe_path: "C:\\Apps\\Kakao\\KakaoTalkUI.exe".to_string(),
+        process_start: 999,
+    };
+    assert!(
+        v.verify(&info, &"0".repeat(64), Some("Kakao Corp."), None)
+            .is_err()
+    );
 }
 
 #[test]

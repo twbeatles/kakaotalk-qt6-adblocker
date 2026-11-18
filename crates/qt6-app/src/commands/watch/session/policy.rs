@@ -20,6 +20,14 @@ pub fn resolve_apply_mode(cli_apply: bool, tray_mode: bool, persisted: bool) -> 
 /// 대기 중 상태 문구 (툴팁·풍선).
 pub const WAITING_STATUS: &str = "카카오톡 실행 대기 중";
 
+/// 지원 확인되지 않은 카카오톡 빌드 (해시 핀 불일치) 상태 문구.
+///
+/// 카카오톡은 로그인 직후 스스로 업데이트하고 재시작하는 일이 잦다. 이때
+/// 상주 차단기는 관찰 모드로만 남으므로, 조용히 멈춘 것처럼 보이지 않게
+/// 로그·풍선·툴팁에 같은 문구로 알린다.
+pub const UNVERIFIED_BUILD_STATUS: &str =
+    "지원 확인되지 않은 카카오톡 빌드(업데이트됨?): 관찰만 합니다 · 차단기 업데이트 필요";
+
 /// 트레이 재시도 시점이 됐는가 (시각 주입으로 검사한다).
 pub fn tray_retry_due(next: Option<Instant>, now: Instant) -> bool {
     next.is_some_and(|at| now >= at)

@@ -18,6 +18,30 @@ use super::protocol::{
 };
 use super::state::{CLEAN_FINAL_STATES, STATE_LOADER_REPLACED, stop_requested};
 
+/// 헬퍼에 넘기는 타깃 이미지 핀 (소문자/대문자 64 hex).
+///
+/// 호스트가 서명자 검증(`verify_current_build`)을 통과한 직후 계산한다.
+/// 헬퍼는 주입 직전에 같은 파일을 다시 해시해 대조하므로, 검증과 주입
+/// 사이에 바이너리가 바뀌면 변경 없이 거부된다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImagePins {
+    pub exe: String,
+    /// Qt6Core, Qt6Gui, Qt6Qml, Qt6Quick 순서.
+    pub qt: [String; 4],
+}
+
+impl ImagePins {
+    /// 헬퍼 명령줄 인자 (`--pin-exe X --pin-qt a,b,c,d`).
+    pub fn helper_args(&self) -> [String; 4] {
+        [
+            "--pin-exe".to_string(),
+            self.exe.clone(),
+            "--pin-qt".to_string(),
+            self.qt.join(","),
+        ]
+    }
+}
+
 #[derive(Default)]
 pub struct ReflowRuntime {
     child: Option<Child>,
@@ -29,12 +53,14 @@ pub struct ReflowRuntime {
 impl ReflowRuntime {
     /// 헬퍼가 정리를 유지 중인지 확인하고, 아니면 새로 기동해 적용을 기다린다.
     ///
+    /// `pins`는 헬퍼를 새로 띄울 때만 호출된다 (유지 중이면 해시 계산 없음).
     /// `idle`은 대기 중 100ms마다 호출된다 (트레이 펌프 등). `true`를
     /// 돌려주면 중지 요청으로 보고 초기화를 중단한다.
     pub fn ensure_running(
         &mut self,
         pid: u32,
         start: u64,
+        pins: impl FnOnce() -> Result<ImagePins, String>,
         appdata: &Path,
         mut idle: impl FnMut() -> bool,
     ) -> Result<(), String> {
@@ -57,6 +83,7 @@ impl ReflowRuntime {
         if HELPER_BYTES.is_empty() {
             return Err(missing_helper_message());
         }
+        let pins = pins()?;
         self.control_dir = appdata.join("reflow-runtime");
         fs::create_dir_all(&self.control_dir).map_err(|e| e.to_string())?;
         let digest = hex::encode(Sha256::digest(HELPER_BYTES));
@@ -100,6 +127,7 @@ impl ReflowRuntime {
             .arg(&self.session_id)
             .arg("--parent-pid")
             .arg(std::process::id().to_string())
+            .args(pins.helper_args())
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(log)

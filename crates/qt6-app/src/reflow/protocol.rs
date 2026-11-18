@@ -14,7 +14,7 @@ pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 내장 레이아웃 실행기 프로토콜 버전. `native/reflow/reflow_proto.h`의
 /// `REFLOW_PROTOCOL`과 동기화한다 (한쪽을 바꾸면 다른 쪽도 바꾼다).
-pub const REFLOW_PROTOCOL: &str = "qt6-reflow/2";
+pub const REFLOW_PROTOCOL: &str = "qt6-reflow/3";
 
 /// 내장 실행기 부재 시 사용자에게 보여줄 복구 안내.
 /// 스크립트명은 실제 파일(`scripts/build_native_reflow.ps1`)과 일치해야 한다.

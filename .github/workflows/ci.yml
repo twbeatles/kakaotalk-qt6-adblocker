@@ -27,7 +27,7 @@ jobs:
         shell: pwsh
         run: |
           $protocol = & ./target/reflow-helper/qt6-reflow.exe --protocol-version
-          if ($LASTEXITCODE -ne 0 -or $protocol.Trim() -ne 'qt6-reflow/2') { throw 'Runtime protocol mismatch' }
+          if ($LASTEXITCODE -ne 0 -or $protocol.Trim() -ne 'qt6-reflow/3') { throw 'Runtime protocol mismatch' }
           & ./target/reflow-helper/qt6-reflow.exe --test-gates
           if ($LASTEXITCODE -ne 0) { throw 'Runtime fence self-test failed' }
 

@@ -4,7 +4,7 @@
 //! 타깃 재탐색·정리가 이 모듈의 전부다.
 
 use super::WatchSession;
-use super::policy::{WAITING_STATUS, on_end_session, retry_tray_with};
+use super::policy::{UNVERIFIED_BUILD_STATUS, WAITING_STATUS, on_end_session, retry_tray_with};
 
 impl WatchSession {
     /// 레이아웃 헬퍼에 복원을 요청하고 기다린다. 대기(최대 15초) 동안에도
@@ -70,6 +70,7 @@ impl WatchSession {
         if next_suspended && !self.suspended {
             let _ = self.stop_reflow();
             println!("watch: build drift detected — suspending mutations");
+            self.announce_unverified_build();
         }
         if !next_suspended && self.suspended {
             println!("watch: build re-verified (3 consecutive passes) — resuming");
@@ -143,12 +144,40 @@ impl WatchSession {
                 self.suspended = !crate::runtime::verify_current_build(&self.profile, self.pid);
                 self.suspend_streak = 0;
                 self.last_drift_check = std::time::Instant::now();
+                qt6_app::log::log_event(
+                    &self.paths.log_file,
+                    &format!(
+                        "target re-identified pid={} verified={}",
+                        self.pid, !self.suspended
+                    ),
+                );
+                if self.suspended {
+                    // 재시작 사유가 카카오톡 자체 업데이트면 해시 핀이 깨진다.
+                    // 과거에는 여기서 아무 기록 없이 관찰 모드로 빠져 "재부팅
+                    // 뒤 차단이 안 된다"로만 보였다.
+                    self.announce_unverified_build();
+                } else if self.last_status == WAITING_STATUS {
+                    self.last_status = "감시 시작".to_string();
+                }
                 false
             }
             None => {
                 println!("watch: target exited; restoring and stopping");
                 true
             }
+        }
+    }
+
+    /// 미검증 빌드로 관찰 모드에 들어갔음을 로그·툴팁·풍선에 알린다.
+    #[cfg(windows)]
+    pub(crate) fn announce_unverified_build(&mut self) {
+        self.last_status = UNVERIFIED_BUILD_STATUS.to_string();
+        qt6_app::log::log_event(
+            &self.paths.log_file,
+            &format!("unverified build pid={}: observe only", self.pid),
+        );
+        if let Some((t, _)) = &self.tray {
+            t.notify("카카오톡 Qt6 광고 차단기", UNVERIFIED_BUILD_STATUS);
         }
     }
 

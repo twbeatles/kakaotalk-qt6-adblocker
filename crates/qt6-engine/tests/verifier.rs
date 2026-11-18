@@ -25,7 +25,7 @@ const PINNED_SHA: &str = "3D9DC1F71D93920E872FBE4F4A0DB0028A9C8FF489C06F1F0EB837
 fn verify_rejects_zero_process_start() {
     // 생성시각을 모르면 핸들 재사용 펜스(I09)가 설 수 없으므로 관찰 실패다.
     let err = verifier()
-        .verify(&info_with_start(0), PINNED_SHA, true, None)
+        .verify(&info_with_start(0), PINNED_SHA, Some("Kakao Corp."), None)
         .unwrap_err();
     assert!(
         err.to_string().contains("start time"),
@@ -38,7 +38,7 @@ fn verify_rejects_empty_executable_name() {
     let mut info = info_with_start(999);
     info.exe_path = String::new();
     let err = verifier()
-        .verify(&info, PINNED_SHA, true, None)
+        .verify(&info, PINNED_SHA, Some("Kakao Corp."), None)
         .unwrap_err();
     assert!(
         err.to_string().contains("executable name"),

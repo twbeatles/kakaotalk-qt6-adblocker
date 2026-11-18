@@ -18,4 +18,4 @@ pub use suspend::next_suspend_state;
 pub use suspend::{WATCH_STOP, watch_ctrl_handler};
 pub use target::discover_target_pid;
 #[cfg(windows)]
-pub use target::{inspect_build, quick_verify_build, verify_current_build};
+pub use target::{inspect_build, quick_verify_build, reflow_image_pins, verify_current_build};

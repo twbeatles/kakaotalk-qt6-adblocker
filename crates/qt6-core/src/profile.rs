@@ -37,6 +37,14 @@ pub struct BinaryIdentity {
     /// OS 신뢰 체인 유효성(`embedded_signature_is_valid`)으로 확인한다.
     /// 스키마 호환을 위해 필드는 유지한다.
     pub signer_thumbprint: String,
+    /// 신뢰하는 Authenticode 서명자 표시 이름 (예: `Kakao Corp`).
+    ///
+    /// 설정되면 해시 핀이 맞지 않아도 OS 신뢰 체인이 유효하고 리프 인증서
+    /// 서명자 이름이 정확히 일치하는 빌드를 신뢰한다. 카카오톡 자체 업데이트
+    /// 뒤에도 차단이 이어지게 하기 위함이다. 레이아웃 변경의 안전성은 헬퍼의
+    /// QML 구조·지오메트리 검증이 별도로 지킨다 (불일치 시 변경 없이 거부).
+    #[serde(default)]
+    pub trusted_signer: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,6 +167,16 @@ impl LayoutProfile {
         self.binary
             .executable_name
             .eq_ignore_ascii_case(file_name.trim())
+    }
+
+    /// 서명자 이름이 프로파일의 신뢰 서명자와 정확히 일치하는지 (대소문자 무시).
+    /// `trusted_signer`가 없거나 비어 있으면 언제나 거짓이다.
+    pub fn trusts_signer(&self, signer: &str) -> bool {
+        self.binary
+            .trusted_signer
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|want| !want.is_empty() && want.eq_ignore_ascii_case(signer.trim()))
     }
 
     /// 디스크 해시가 프로파일과 일치하는지 (대소문자 무시).

@@ -67,12 +67,43 @@ typedef struct {
     int test_gates;
     int protocol_version;
     int parent_pid;
+    /* Host-supplied image pins (64 hex each; empty = use build pins). The
+     * host verified the publisher signature before computing them. */
+    char pin_exe[65];
+    char pin_qt[4][65];
     wchar_t control_dir[32768];
     char session_id[256];
 } Options;
 
 static int wstreq(const wchar_t *a, const wchar_t *b) {
     return wcscmp(a, b) == 0;
+}
+
+/* Copies one 64-hex-digit pin; rejects anything else. */
+static int parse_pin(const wchar_t *src, size_t len, char out[65]) {
+    if (len != 64)
+        return -1;
+    for (size_t i = 0; i < 64; i++) {
+        wchar_t c = src[i];
+        if (!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F')))
+            return -1;
+        out[i] = (char)c;
+    }
+    out[64] = 0;
+    return 0;
+}
+
+/* "core,gui,qml,quick" -> four pins. */
+static int parse_qt_pins(const wchar_t *src, char out[4][65]) {
+    const wchar_t *at = src;
+    for (int i = 0; i < 4; i++) {
+        const wchar_t *end = wcschr(at, L',');
+        size_t len = end ? (size_t)(end - at) : wcslen(at);
+        if ((i < 3) != (end != NULL) || parse_pin(at, len, out[i]) != 0)
+            return -1;
+        at = end ? end + 1 : at + len;
+    }
+    return 0;
 }
 
 static int parse_options(int argc, wchar_t **argv, Options *o) {
@@ -105,6 +136,17 @@ static int parse_options(int argc, wchar_t **argv, Options *o) {
             o->parent_pid = _wtoi(argv[++i]);
         } else if (wstreq(argv[i], L"--protocol-version")) {
             o->protocol_version = 1;
+        } else if (wstreq(argv[i], L"--pin-exe") && i + 1 < argc) {
+            ++i;
+            if (parse_pin(argv[i], wcslen(argv[i]), o->pin_exe) != 0) {
+                fwprintf(stderr, L"invalid --pin-exe\n");
+                return -1;
+            }
+        } else if (wstreq(argv[i], L"--pin-qt") && i + 1 < argc) {
+            if (parse_qt_pins(argv[++i], o->pin_qt) != 0) {
+                fwprintf(stderr, L"invalid --pin-qt\n");
+                return -1;
+            }
         } else {
             fwprintf(stderr, L"unknown argument: %s\n", argv[i]);
             return -1;
@@ -236,11 +278,22 @@ static int hash_matches_file(const wchar_t *path, const char *expected_hex) {
 }
 
 /* Verifies the target image: exact exe name + pinned exe hash + pinned
- * Qt DLL hashes (mirrors probe's verified_image). */
-static int verified_image(DWORD pid, wchar_t *dir_out, size_t dir_cap) {
+ * Qt DLL hashes (mirrors probe's verified_image). Pins come from the host
+ * when given (both or neither), otherwise from the build's profile pins. */
+static int verified_image(DWORD pid, const Options *o, wchar_t *dir_out, size_t dir_cap) {
     static const wchar_t *dlls[4] = {L"Qt6Core.dll", L"Qt6Gui.dll", L"Qt6Qml.dll", L"Qt6Quick.dll"};
-    static const char *pins[4] = {PIN_QT_CORE, PIN_QT_GUI, PIN_QT_QML, PIN_QT_QUICK};
+    const char *pins[4] = {PIN_QT_CORE, PIN_QT_GUI, PIN_QT_QML, PIN_QT_QUICK};
+    const char *pin_exe = PIN_EXE_SHA256;
     wchar_t image[32768], dir[32768], dll[32768];
+    if ((o->pin_exe[0] != 0) != (o->pin_qt[0][0] != 0)) {
+        fprintf(stderr, "--pin-exe and --pin-qt must be given together\n");
+        return -1;
+    }
+    if (o->pin_exe[0] != 0) {
+        pin_exe = o->pin_exe;
+        for (int i = 0; i < 4; i++)
+            pins[i] = o->pin_qt[i];
+    }
     if (image_path_of(pid, image, 32767) != 0) {
         fprintf(stderr, "cannot query target image\n");
         return -1;
@@ -249,7 +302,7 @@ static int verified_image(DWORD pid, wchar_t *dir_out, size_t dir_cap) {
         fprintf(stderr, "Unexpected executable name\n");
         return -1;
     }
-    if (!hash_matches_file(image, PIN_EXE_SHA256)) {
+    if (!hash_matches_file(image, pin_exe)) {
         fprintf(stderr, "Unverified executable hash\n");
         return -1;
     }
@@ -743,7 +796,7 @@ int wmain(int argc, wchar_t **argv) {
         }
     }
     pid = (DWORD)o.pid;
-    if (verified_image(pid, target_dir, 32767) != 0)
+    if (verified_image(pid, &o, target_dir, 32767) != 0)
         return 1;
     /* Apply AND inspect must serialize by target, independent of control
      * directory. Otherwise diagnostics can unload or race a held session. */

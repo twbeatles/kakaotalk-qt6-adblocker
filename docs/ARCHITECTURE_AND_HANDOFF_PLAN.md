@@ -161,7 +161,8 @@ SetWinEventHook(
     "executable_name": "KakaoTalkUI.exe",
     "product_version": "26.9.2.447",
     "sha256": "3D9DC1F71D93920E872FBE4F4A0DB0028A9C8FF489C06F1F0EB837A83BB317C9",
-    "signer_thumbprint": "78957C119943F858427D3819A212A73CCA068923"
+    "signer_thumbprint": "78957C119943F858427D3819A212A73CCA068923",
+    "trusted_signer": "Kakao Corp."
   },
   "rules": {
     "bottom_banner": {
@@ -219,6 +220,29 @@ SetWinEventHook(
 5. **Step 5: `qt6-app` CLI 통합 및 섀도우 모드 검증**
    - `--shadow` 모드로 실행하여 실제 카카오톡 배너 감지 이벤트가 실시간으로 로깅되는지 확인.
    - `--apply` 플래그 추가 시 광고 창이 안전하게 은닉되고 대화방/친구목록에 이상이 없는지 확인.
+
+## 2026-11-18 카카오톡 자체 업데이트 대응
+
+증상: 재부팅 직후 카카오톡이 26.9.2.447 → 26.10.0.492로 스스로 업데이트하고 재시작했다. 해시 핀(`binary.sha256`, `native/reflow/profile_pins.h`)이 깨져 상주 차단기가 로그 없이 관찰 모드로 빠졌다. 사용자에게는 "재부팅하면 차단이 안 된다"로만 보였다.
+
+신뢰 모델 (`TargetVerifier::verify`):
+
+- 실행 파일명 `KakaoTalkUI.exe` 일치 + Authenticode 내장 서명이 OS 신뢰 체인으로 유효해야 한다 (공통).
+- 해시가 `binary.sha256`과 맞으면 신뢰한다 (기존 동작).
+- 맞지 않으면 리프 인증서 서명자 표시 이름(`qt6_win32::embedded_signature_signer`)이 `binary.trusted_signer`(`Kakao Corp.`)와 정확히 같아야 한다. 이름은 검증을 통과한 같은 WinTrust 상태 핸들에서 읽는다.
+- `trusted_signer`가 없는 프로파일은 이전처럼 해시 핀에만 의존한다.
+
+헬퍼 핀 (프로토콜 `qt6-reflow/3`): 호스트가 검증 직후 실행 파일과 Qt DLL 4개(`Qt6Core/Gui/Qml/Quick`)를 해시해 `--pin-exe <hex> --pin-qt <core>,<gui>,<qml>,<quick>`로 넘긴다. 헬퍼는 주입 직전에 다시 해시해 대조하므로, 검증과 주입 사이에 파일이 바뀌면 변경 없이 거부한다. 두 인자가 없으면 빌드 핀(`profile_pins.h`, `scripts/experimental/reflow-profile.json`)을 쓴다. `scripts/live_reflow_check.ps1`처럼 인자 없이 실행하면 빌드 핀 기준이다. 핀은 헬퍼를 새로 띄울 때만 계산한다(유지 중에는 해시 비용 없음).
+
+남는 안전 장치: 헬퍼는 Qt 공개 API 심볼을 이름으로 찾고, 없으면 `qt-init`에서 거부한다. QML 구조 검증(`mainWindowContent`·`content`·`bannerLoader`·`banner`가 각각 하나)과 지오메트리 검증도 그대로다. 업데이트로 QML 구조가 바뀌면 변경 없이 실패하고 백오프 뒤 한도에서 멈춘다.
+
+가시성 보완:
+
+- 타깃 재식별(`refresh_target_on_restart`)·드리프트 검사에서 미검증 빌드로 전환되면 `unverified build pid=… : observe only` 로그와 트레이 풍선, 툴팁 상태를 남긴다. 재식별마다 `target re-identified pid=… verified=…`를 남긴다.
+- 로그인 자동 시작 직후 카카오톡은 창 없이 알림 영역에만 있다. 메인 창(소유자 없는 최상위 · 제목 `카카오톡` · `Qt6…QWindowIcon` · 보임)이 정확히 하나가 아니면 헬퍼를 띄우지 않고 기다린다. 실패로 세지 않으므로 백오프를 소진하지 않는다.
+- 첫 지오메트리 검증 실패는 레이아웃이 자리 잡기 전의 일시적 실패인 경우가 많아 풍선을 띄우지 않는다. 연속 2회 실패와 한도 도달 때만 풍선을 띄운다. 그 뒤 재시도가 성공하면 "레이아웃 정리 완료 (재시도 성공)"를 알린다. 실패 로그는 매번 남긴다.
+
+실기 확인 (2026-11-18, KakaoTalkUI 26.10.0.492, Kakao Corp. 서명 유효): `--inspect --json`이 `signer_trusted=true, verified=true`를 보고했다. 상주 `--tray`가 첫 시도의 일시적 지오메트리 실패 뒤 5초 재시도에서 `APPLIED_EXPERIMENT`, `geometry_verified=true`로 적용했다.
 
 ## 2026-11-03 안정성 보완
 
