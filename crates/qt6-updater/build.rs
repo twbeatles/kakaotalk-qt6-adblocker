@@ -33,6 +33,10 @@ fn main() {
     }
     res.set("ProductName", "KakaoTalk Qt6 AdBlocker Updater");
     res.set(
+        "ProductVersion",
+        &format!("{}.0", env!("CARGO_PKG_VERSION")),
+    );
+    res.set(
         "FileDescription",
         "Self-update helper for kakaotalk-qt6-adblocker",
     );
