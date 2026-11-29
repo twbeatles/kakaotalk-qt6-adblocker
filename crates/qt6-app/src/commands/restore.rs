@@ -20,6 +20,37 @@ pub fn run_restore(profile: &LayoutProfile, cli: &Cli, exit_after: bool) {
         let mut backend = RealWin32::new();
         let mut engine = Engine::new();
         let paths = qt6_app::config::runtime_paths();
+        // 리플로우 잔재 확인: 헬퍼가 kill돼 Loader가 숨겨진 채 남았을 수
+        // 있으므로, 레거시 저널과 별도로 `--stop`과 같은 기준으로 보고한다.
+        let mut reflow_state: Option<String> = None;
+        let mut reflow_session: Option<String> = None;
+        if let Some((stale_session, stale_status)) =
+            qt6_app::reflow::unclean_shutdown_info(&paths.appdata_dir)
+        {
+            // --json 출력은 stdout에 JSON만 두기 위해 안내는 로그에만 남긴다.
+            if !cli.json {
+                println!(
+                    "restore: previous session ended without restore (session {stale_session} status {stale_status}); asking stale helper to detach"
+                );
+            }
+            qt6_app::log::log_event(
+                &paths.log_file,
+                &format!(
+                    "restore found stale reflow state: session {stale_session} status {stale_status}"
+                ),
+            );
+            qt6_app::reflow::nudge_stale_helper_to_restore(
+                &paths.appdata_dir,
+                std::time::Duration::from_secs(5),
+            );
+            if let Some((session, status)) =
+                qt6_app::reflow::unclean_shutdown_info(&paths.appdata_dir)
+            {
+                reflow_state = Some(status);
+                reflow_session = Some(session);
+            }
+        }
+        let reflow_unclean = reflow_state.is_some();
         let (journal, loaded) = {
             let (j, ok) = qt6_engine::RestoreJournal::load(&paths.journal_file);
             (j, ok)
@@ -62,23 +93,36 @@ pub fn run_restore(profile: &LayoutProfile, cli: &Cli, exit_after: bool) {
                     "journal": paths.journal_file,
                     "records": records,
                     "journal_save_error": save_err,
+                    "reflow_state": reflow_state,
+                    "reflow_session": reflow_session,
                 })
             );
         } else if records.is_empty() {
-            println!("nothing to restore (journal empty or target not running).");
+            // 잔재가 있으면 "nothing to restore"는 오보다: 아래 재시작 안내가
+            // 대신 나간다 (`--stop` 미확인 보고와 같은 취급).
+            if !reflow_unclean {
+                println!("nothing to restore (journal empty or target not running).");
+            }
         } else {
             for r in &records {
                 println!("hwnd={} {:?}: {}", r.hwnd, r.status, r.detail);
             }
         }
-        // R05: 복원 실패가 있으면 종료 코드 5.
+        // R05: 복원 실패가 있으면 종료 코드 5. 리플로우 미확인도 `--stop`
+        // 미확인 보고와 같이 5로 끝내고 재시작을 안내한다 (양쪽 종료 경로).
+        if reflow_unclean {
+            eprintln!(
+                "restore: 리플로우 복원을 확인하지 못했습니다. 카카오톡을 재시작하면 원래 화면으로 돌아갑니다 (로그: {})",
+                paths.log_file.display()
+            );
+        }
         if exit_after {
-            std::process::exit(if failed > 0 || save_err.is_some() {
+            std::process::exit(if restore_failed(failed, &save_err, reflow_unclean) {
                 5
             } else {
                 0
             });
-        } else if failed > 0 || save_err.is_some() {
+        } else if restore_failed(failed, &save_err, reflow_unclean) {
             exit_code_for(5);
         }
     }
@@ -101,6 +145,13 @@ fn prepare_restore_journal(
     records
 }
 
+/// 종료 코드 판정: 저널 실패·저장 실패·리플로우 미확인 중 하나라도 있으면 5.
+/// `--off`와 `--restore-and-exit` 양쪽 종료 경로가 공유한다.
+#[cfg(windows)]
+fn restore_failed(failed: usize, save_err: &Option<String>, reflow_unclean: bool) -> bool {
+    failed > 0 || save_err.is_some() || reflow_unclean
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
@@ -121,5 +172,17 @@ mod tests {
             qt6_engine::RestoreStatus::AlreadyGone
         );
         assert!(journal.pending().is_empty());
+    }
+
+    #[test]
+    fn reflow_residue_forces_exit_code_5_without_journal_failure() {
+        // 잔재가 없으면 기존 판정 그대로 (성공 0).
+        assert!(!restore_failed(0, &None, false));
+        // 잔재가 있으면 저널이 비어도 5 (`--stop` 미확인 보고와 동일).
+        assert!(restore_failed(0, &None, true));
+        // 저널 실패·저장 실패는 잔재와 무관하게 5.
+        assert!(restore_failed(1, &None, false));
+        assert!(restore_failed(0, &Some("save failed".to_string()), false));
+        assert!(restore_failed(0, &Some("save failed".to_string()), true));
     }
 }

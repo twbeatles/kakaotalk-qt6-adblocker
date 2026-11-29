@@ -1,196 +1,215 @@
 # Project Audit
 
-- 감사 일자: 2026-11-16 (Asia/Seoul)
-- 대상: `main` @ `7a81434` (workspace v0.1.8), 시작 시 작업 트리 clean
-- 결과: **Medium 1건(Confirmed)**, 문서 불일치 6건. Critical·High는 확인하지 못했다.
-- 이전 감사(2026-11-03, `git log -- PROJECT_AUDIT.md`)의 ISSUE-001~004는 조치 기록([docs/AUDIT_REMEDIATION.md](docs/AUDIT_REMEDIATION.md))과 현행 코드를 대조했다. 재발이 없어 다시 등록하지 않았다. 당시 보고서 원문은 git 이력에 남아 있다.
+- 감사 ?�자: 2026-11-29 (Asia/Seoul)
+- ?�?? `main` @ `e87665c` (workspace v0.1.9, `Cargo.toml` 기�?), 감사 ?�작 ???�업 ?�리 clean (`git status --short` 출력 ?�음)
+- 코드 ?�정 ?�음. ???�일�??�로 ?�성?�다 (?�전 `PROJECT_AUDIT.md` 2026-11-16?��? git ?�력???�아 ?�다)
+- 결과: **High 0�? Medium 2�?Confirmed 1·Likely 1)**, Potential Gap 5�? 문서 불일�?0�??�전 6건�? ?�정 ?�인). Critical?� ?�인?��? 못했??- ?�전 감사(2026-11-16)??ISSUE-001(종료·`--stop`·[차단 ?�기] 복원 ?�패???�공 ?�보)?� 코드??조치 ?�인?? ?�래 4?�에?�는 ?�등록하지 ?�고 2?��??�에??조치 ?�인 근거�??�는??
+## 0. Remediation Status ??2026-11-29
 
-## 0. Remediation Status — 2026-11-16
+감사 ?�일 ?�속 조치�?같�? ?�업 ?�리???�용?�다. 1~9?��? 조치 ???�냅??`e87665c`) 기�???근거 기록?�다.
 
-감사 뒤 같은 날 후속 수정을 진행했다. 1~9절은 수정 전 스냅샷(`7a81434`) 기준의 근거 기록이다.
-
-| 항목 | 조치 |
+| ??�� | 조치 |
 | --- | --- |
-| ISSUE-001 | 종료 결과 판정 `qt6_app::exit_report::summarize_exit` 추가. `teardown`은 판정을 로그·트레이 알림·`watch-exit.result`에 기록한다. `--stop`은 결과를 읽어 미확인 시 종료 코드 5로 안내하고, `--update`는 로그를 남긴다. [차단 끄기]도 복원 실패를 알림에 표시한다 |
-| 문서 불일치 1~6 | README의 무조건 복원·백신/사내 규정 무충돌·삭제 후 잔재 없음·CPU 수치·업데이터 범위·`--stop` 설명을 구현에 맞게 수정 |
-| 검증 | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`(225 passed, 0 failed, 신규 5), `cargo build --release --locked -p qt6-app -p qt6-updater` |
-| 미실행 | 실제 카카오톡 E2E(복원 실패 유도 포함), 실제 트레이 알림 표시 확인, 릴리스 패키징·서명·게시 |
+| ISSUE-002 | `run_restore`가 리플로우 ?�재�??�인·nudge·?�확?�하�? 미확?�이�??�시???�내 + 종료 코드 5 (`commands/restore.rs`, `reflow/state.rs`) |
+| ISSUE-001 | 검�?로직 변�??�음. 버전 무�? ?�명 ?�뢰 ?�책??`docs/ARCHITECTURE_AND_HANDOFF_PLAN.md`??기록?�고 ?��? ?�스?�로 고정 (`qt6-engine/tests/verifier.rs`) |
+| Gap: ?�데?�트 ?�실??| ?�주가 ?�던 ?�데?�트?�는 `--no-relaunch` ?�달. ?�레??경로??기존 ?�실???��? (`update/staging/launch.rs`, `update_cmd.rs`) |
+| Gap: ?�재 ?�내 반복 | PID가 바�??�재 ?�태???�작 ???�리 (`session/begin.rs`) |
+| 문서 | D1·D2 결정 근거, ?�중 ?�스?�스·APPDATA fallback·종료 ???�계 기록. README???�데?�트 ?�실????�?추�? |
+| 검�?| `cargo fmt --all -- --check` ?�과. `cargo test`·`clippy`????머신??MSVC 링커가 ?�어 미실?? ???�위 ?�스?�는 MSVC ?�경?�서 `cargo test --workspace`�??�행?�야 ?�다 |
 
 ## 1. Executive Summary
 
-**전체 상태:** 여러 차례의 감사 후속으로 안전 장치가 촘촘하다. 빌드 해시/서명 검증, fail-closed 프로파일, 단일 인스턴스·설정 뮤텍스, sync_all 후 rename 저장, 서명 매니페스트 + 크기/해시 검증 업데이트, 원격 스레드 수명 보호, 부모 종료 시 헬퍼 자가 복원이 모두 코드와 테스트로 확인된다. 기존 테스트 220개는 전부 통과했다.
+**?�로?�트 ?�체 ?�태:** 광고 차단 본기?�·종�?보고·?�데?�트 ?�명 검증·원?�적 ?�?�에 ?�???�전 ?�치가 코드?�으�?촘촘?�다. 11/16 감사 ?�속(`0886d5f`: `exit_report` ?�입·README ?�전 문구 ?�정)�?11/18 ?�명 ?�뢰 변�?`e7f5592`: ?�시 ?� + Kakao Corp. ?�명 ?�뢰)???�적 분석?�로 ?�인?�다. README???�전 문서 불일�?6건�? ?�행 본문?�서 모두 ?�소??것을 ?�인?�다.
 
-**전체 위험도:** 낮음~중간. 이번에 남은 문제는 기능 실패가 아니라 실패를 성공처럼 보고하는 문제다.
+**?�체 ?�험??** ??��~중간. ?��? 문제???�이???�괴가 ?�니??(a) ?�뢰 범위 ?��????�른 검�??�존???�승, (b) ?�거??복원 명령??리플로우 ?�각지?�??
 
-**가장 중요한 문제**
+**가??중요??문제 3~5�?**
 
-1. **ISSUE-001 / Medium / Confirmed:** 종료·`--stop`·[차단 끄기] 때 기본 리플로우 경로의 복원 실패가 사용자에게 보이지 않는다. 트레이 알림은 정상 종료에서도 "0개 창 복원"을 띄우고, `--stop`은 결과와 관계없이 "복원 후 종료했습니다"를 출력한다.
-2. **문서 회귀:** 11/13 README 개편에서 이전 감사 때 고친 "100% 원복" 같은 무조건 표현이 되돌아왔다. 프로세스 주입 방식인데 "백신 오탐·사내 보안 소프트웨어 충돌 위험이 없다"는 문구도 들어갔다(6절).
+1. **ISSUE-001 / Medium / Likely:** ?�명 ?�뢰 변�??�후 버전 검?��? ?�실???�회?�다. ?�일�?+ ?�효 체인 + (?�시 ?� ?�는 ?�명??`Kakao Corp.`)�?맞으�??�떤 버전??`KakaoTalkUI.exe`??변�??�?�이 ?�다 (`product_version`?� ?�출?��? `None`?�로 ?�략). 최종 ?�전망�? ?�이?�브 QML 검�?ID·?�래?�·�?모·기?�학·?�후 측정)?�만 ?�존?�다.
+2. **ISSUE-002 / Medium / Confirmed:** `--off`·`--restore-and-exit`(`run_restore`)???�거???�?�만 복원?�고 리플로우 ?�재 ?�태??보�???보고?��????�는?? ?�퍼가 kill??Loader가 ?�겨�?�??��? 경우 "nothing to restore"�?0 종료?�다.
+3. **Gap(반복 경고):** 차단 꺼짐·관�??�용 ?�션???�어지�?`APPLIED_EXPERIMENT`·`RESTORE_FAILED` ?�태 ?�일??갱신?��? ?�아 �??�작마다 "비정??종료" ?�내가 반복?�다 (`begin`?� nudge�??�고 ?�리?��? ?�음).
+4. **Gap(?�데?�트 ?�실??:** ?�주가 ?�던 ?�태?�서 콘솔 `--update`가 ?�공?�도 ?�퍼가 ??�� ?�실?�한??(`--no-relaunch` 미전?? `relaunch_args` 빈값). "?�데?�트�? ?�한 ?�용?�에게는 ?�밖???�주 ?�작?�다.
+5. **Gap(?�스??:** ?�제 카카?�톡 E2E·복원 ?�패 ?�도·OS 종료 lane???�전???�동?�되지 ?�았??(`QT6_QUALITY_GATES.md`???�기 `NOT_RUN` ?�언). ?�번 감사??MSVC 링커 부?�로 `cargo test`�??�행?��? 못했??
 
-**데이터 손상/유실 가능성:** 카카오톡 설치 파일·채팅 DB·hosts/DNS에 쓰는 경로는 없다. 앱 자체 설정·저널은 원자적으로 저장된다. 이번 이슈로 데이터 손상이 생기지는 않는다. 다만 복원이 실패하면 광고 Loader가 숨겨진 채 남을 수 있고 사용자는 이를 모른다. 카카오톡을 재시작하면 복구된다.
+**?�이???�상/?�실 가?�성:** 카카?�톡 ?�치 ?�일·채팅 DB·`hosts`/DNS???�는 경로???�다. ???�체 ?�정·?�?��? ?�자???�??+ 백업·?�전)?�다. ?�데?�트???�명·?�기·?�시·백업 롤백???�다. ?�번 ?�슈?�로 ?�이?��? ?�괴?��????�는?? ?�만 ISSUE-002 경로?�서??광고 Loader가 ?�겨�?�??�을 ???�고(카카?�톡 ?�시?�으�?복구), ISSUE-001 경로?�서??검�??�점???�기�??�상 채팅 ?�역???�길 ???�다(?�유권·사??검증이 ?�어 가?�성?� ??��).
 
-**먼저 수정할 영역:** 종료 결과 보고 경로(`commands/watch/mod.rs::teardown`, `commands/stop.rs`), 그다음 README 안전 문구.
+**가??먼�? ?�정?�야 ???�역:** `runtime/target.rs` ?�출부??버전 검???�략 ?�책(버전 allowlist ?�는 ?�로?�일 버전 범위 ?�입 ?��? 결정), `commands/restore.rs`??리플로우 ?�재 보고. ????보고 ?�확?�·신�?범위 문제?�며 �?차단 로직 ?�정???�니??
 
 ## 2. Project Understanding
 
-### 목적
+### ?�로?�트 목적
 
-카카오톡 PC 베타(Qt6, `KakaoTalkUI.exe`)의 하단 광고 영역을 접고 목록을 확장한다. 관리자 권한 없이 동작하며 종료 시 복원을 시도한다. 저장소에 `CLAUDE.md`·`AGENTS.md`는 없다. 개발 규칙은 [QT6_QUALITY_GATES.md](QT6_QUALITY_GATES.md), [docs/ARCHITECTURE_AND_HANDOFF_PLAN.md](docs/ARCHITECTURE_AND_HANDOFF_PLAN.md), CI(`.github/workflows/ci.yml`, windows-latest: fmt·clippy·test·release build)를 기준으로 했다.
+Windows 10/11 64-bit??카카?�톡 PC 베�?(Qt6, `KakaoTalkUI.exe`) ?�단 광고 ?�역???�고 친구·채팅 목록???�장?�다. 관리자 권한(UAC) ?�이 ?�작?�고, 종료 ??복원???�도?�다. ?�?�소??`CLAUDE.md`·`AGENTS.md`???�다(?�인 ?�점 기�? 부??. 개발 규칙?� `QT6_QUALITY_GATES.md`, `docs/ARCHITECTURE_AND_HANDOFF_PLAN.md`, CI(`.github/workflows/ci.yml`, windows-latest: fmt·?�이?�브 빌드·?�로?�콜 ?�조·clippy·?�스?�·릴리스 빌드·?�라?�버???�캔)�?기�??�로 ?�다.
 
-### Entrypoint와 모듈
+### 주요 entrypoint
 
-| 구분 | 위치 | 책임 |
+- `crates/qt6-app/src/main.rs` ???�싱 ??`normalize_default_mode` ??명령 분기 (`--stop`·`--update`·`--watch`/`--tray`·`--apply`·`--off` ??. 종료 코드??0=?�상, 2=지????OS, 3=미�?�?빌드, 4=관�??�류, 5=복원 ?�패, 6=권한·?��?검�??�패.
+- ?�주 ?�션 `commands/watch/{mod,session/*,round/*}.rs` ??`WatchSession::begin` ???�벤??주기 루프 ??`teardown`.
+- 리플로우 ?��???`reflow/*` ???�장 ?�이?�브 ?�퍼(`qt6-reflow-*.exe`) 기동·?�태 ?�일 ?�조·복???�청.
+- ?�이?�브 ?�퍼 `native/reflow/injector.c`, `payload.c` ???�??검�???payload DLL ?�격 로드 ??QML Loader ?��?·?��?·복원.
+- ?�거??HWND 경로 `qt6-engine`, `qt6-win32` ??�??��?·복원 ?�??`restore_journal.json`).
+- ?�데?�트 `update/*`, `crates/qt6-updater` ???�명 매니?�스???�인 ???�테?�징 ???�퍼가 PID 종료 ?��???교체·?�실??
+
+### ?�심 모듈
+
+| 구분 | ?�치 | 책임 |
 | --- | --- | --- |
-| 메인 CLI | `crates/qt6-app/src/main.rs` | 파싱 → `normalize_default_mode` → 명령 분기 (`--stop`·`--update`·`--watch`/`--tray`·`--apply`·`--off` 등) |
-| 상주 세션 | `commands/watch/{mod,session/*,round/*}.rs` | `WatchSession::begin` → 이벤트/주기 루프 → `teardown` |
-| 리플로우 런타임 | `qt6-app/src/reflow/*` | 내장 네이티브 헬퍼(`qt6-reflow-*.exe`) 기동·상태 파일 대조·복원 요청 |
-| 네이티브 헬퍼 | `native/reflow/injector.c`, `payload.c` | 대상 검증 → payload DLL 원격 로드 → QML Loader 숨김·유지·복원 |
-| 레거시 HWND 경로 | `qt6-engine`, `qt6-win32` | 창 숨김·복원 저널 (`restore_journal.json`) |
-| 업데이트 | `qt6-app/src/update/*`, `crates/qt6-updater` | 서명 매니페스트 확인 → 스테이징 → 헬퍼가 PID 종료 대기 후 교체·재실행 |
+| 메인 CLI | `crates/qt6-app/src/main.rs` | 모드 ?�규?�·명??분기�??�당 |
+| ?�주 ?�션 | `commands/watch/session/{begin,lifecycle,policy}.rs` | ?�색·검증·후??�트?�이·?�리?�트·?�탐?�·OS 종료 ??|
+| ?�용 ?�계 | `commands/watch/round/{reflow_step,menu,plan}.rs` | 리플로우 ?�용·백오?�·메?�·툴??|
+| 종료 보고 | `crates/qt6-app/src/exit_report.rs` | `summarize_exit` ?�정·`watch-exit.result` 기록·조회 (11/16 ?�속?�서 추�?) |
+| 리플로우 | `reflow/{runtime,protocol,state,retry,diagnosis}.rs` | ?�퍼 ?�명주기·?�로?�콜·?�태·백오?�·진??|
+| ?��?검�?| `runtime/target.rs`, `qt6-engine/src/verifier.rs`, `qt6-win32/src/signature.rs` | ?�일명·해?�·서명자·?�작?�각 복합 ?�인 |
+| ?�정·?�??| `settings.rs`, `qt6-engine/src/{journal,state}.rs` | 뮤텍??+ sync_all + rename ?�자 ?�?? ?�상�?백업 |
+| ?�데?�트 | `update/{http,manifest,version,staging/*}.rs`, `crates/qt6-updater` | ed25519 매니?�스?�·스?�리�??�시 검증·스?�이징·교체·롤�?|
+| ?�작?�로그램 | `commands/startup.rs`, `qt6-win32/src/startup.rs` | `HKCU\...\Run` ?�록·?��? 복구·?�거??모드 ?�전 |
+| ?�이?�브 | `native/reflow/injector.c`, `payload.c`, `validate.c` | 주입·?�격 op·?�유권·기??검증·복??tail |
 
-### 저장 방식·외부 의존성
+### ?�이???�??방식
 
-- `%APPDATA%\KakaoTalkQt6AdBlocker\`: `qt6_settings.json`(뮤텍스 + sync_all + rename), `restore_journal.json`, `qt6_adblock.log`(1MB×3 회전), `reflow-runtime\`(헬퍼 EXE, payload DLL, `qt-reflow-state.json`, 제어 파일), `watch-stop.request`
-- 레지스트리: `HKCU\...\Run`, `StartupApproved\Run`
-- 네트워크: GitHub 릴리스의 `update.json`(ed25519 서명, 만료 시각)과 EXE (ureq + rustls, connect 30s / read 60s / total 90s, 일시 오류 2회 재시도)
+- `%APPDATA%\KakaoTalkQt6AdBlocker\`: `qt6_settings.json`(뮤텍??+ sync_all + rename), `restore_journal.json`, `qt6_adblock.log`(1MB×3?��? ?�전), `reflow-runtime\`(?�퍼 EXE, payload DLL, `qt-reflow-state.json`, ?�어·?�·stop ?�일), `watch-stop.request`, `watch-exit.result`.
+- ?��??�트�? `HKCU\...\Run`, `StartupApproved\Run` (?�작?�로그램 ?�록·?�효 ?�태).
+- ?�트?�크?�き込み ?�음. 카카?�톡 ?�로?�스?�는 메모�???QML 가?�성 변경만 가?�다(?�일·?�치�?무�?�?.
 
-### 핵심 실행 흐름
+### ?��? ?�존??
+- GitHub Releases??`update.json`(ed25519 ?�명, `expires_at` 만료 ?�각) + EXE ?�티?�트. `ureq` + rustls, connect 30s / read 60s / total 90s, ?�시 ?�류 2???�시??200·500ms 백오??.
+- 카카?�톡 베�? 본체(?��? ?�로?�스, `KakaoTalkUI.exe` + 같�? ?�더??`Qt6Core/Gui/Qml/Quick.dll`).
+- OS: Win32 API(WinEventHook, ?�레?? 뮤텍?? Authenticode `WinVerifyTrust` Revoke 미수??.
+- 빌드: Rust 1.88+ (2024 Edition), MSVC C 컴파?�러(?�이?�브 ?�퍼).
 
-```
-더블클릭/로그인 → main → normalize_default_mode(watch+apply) → should_enter_tray
-  → WatchSession::begin (단일 인스턴스·설정 뮤텍스, 영속 차단 의도, 트레이, 빌드 검증, 잔재 감지)
-  → loop { pump_tray → refresh_target_on_restart → check_drift → process_menu
-           → run_reflow_step → ReflowRuntime::ensure_running → 헬퍼 --apply --hold
-           → payload: OP_INSPECT/OP_APPLY/OP_MAINTAIN }
-  → 종료 신호(트레이 [복원 후 종료] / watch-stop.request / Ctrl+C)
-  → teardown → ReflowRuntime::stop_with(qt-reflow.stop, 최대 15s) → 저널 복원 → exit(0|5)
+### ?�심 ?�행 ?�름
 
---stop  → stop_running_watcher → watch-stop.request 작성 → 인스턴스 뮤텍스 확보 대기(45s) → 결과 출력
---update → check_for_update → stop_running_watcher(hold) → prepare_update → launch_helper → exit
-          → qt6-updater: wait pid → 백업·교체·해시 확인 → 재실행
-```
+```text
+?�블?�릭/로그????main ??normalize_default_mode(watch+apply) ??should_enter_tray
+ ??WatchSession::begin (?�일 ?�스?�스·?�정 뮤텍?? ?�속 차단 ?�도, ?�레?? 빌드 검�? ?�재 감�?)
+ ??loop { pump_tray ??refresh_target_on_restart ??check_drift ??process_menu
+          ??run_reflow_step ??ReflowRuntime::ensure_running ???�퍼 --apply --hold
+          ??payload: OP_INSPECT/OP_APPLY/OP_MAINTAIN }
+ ??종료 ?�호(?�레??[복원 ??종료] / watch-stop.request / Ctrl+C / WM_ENDSESSION)
+ ??teardown ??ReflowRuntime::stop_with(qt-reflow.stop, 최�? 15s) ???�??복원
+ ??summarize_exit ??로그·?�레???�림·watch-exit.result 기록 ??exit(0|5)
+
+--stop  ??stop_running_watcher ??watch-stop.request ?�성 ???�스?�스 뮤텍???�보 ?��?45s)
+        ??last_exit_restored ?�독 ??0 / 5(?�시???�내) / 기록?�음 ?�내
+--update ??check_for_update ??acquire_instance_for_update(hold) ??prepare_update
+        ??launch_helper ??exit ??qt6-updater: wait pid ??백업·교체·?�시 ?�인 ???�실??```
 
 ## 3. Audit Coverage & Limitations
 
-### 확인한 모듈
+### ?�제 ?�인??주요 모듈
 
-`main.rs`, `cli/modes.rs`, `settings.rs`, `config.rs`, `commands/{startup,stop,restore,update_cmd}.rs`, `commands/watch/{mod,session/begin,session/lifecycle,session/policy,round/menu,round/update_round}.rs`, `runtime/{instance,console}.rs`, `reflow/{runtime,state}.rs`, `update/{http,manifest,staging/launch,staging/helper}.rs`, `qt6-updater/src/{main,process}.rs`, `qt6-win32/src/tray/mod.rs`(메뉴 구성), `native/reflow/injector.c`(stop 파일·hold 루프·restore tail).
+`main.rs`, `cli/modes.rs`, `commands/stop,update_cmd,restore,apply,startup`, `commands/watch/mod,round/menu,round/reflow_step,round/tests,session/begin,session/lifecycle,session/policy`, `runtime/instance,target`, `config`, `settings`, `log`, `exit_report`, `reflow/runtime,protocol,state,retry,diagnosis`, `update/http,manifest,model,staging-launch,staging-helper`, `qt6-updater/main,process`, `qt6-win32/signature`, `qt6-engine/verifier,journal`(발췌), `native/reflow/injector.c`(주입·?�격op·hold·복원tail·verified_image), `profiles/beta-26.9.2.447.json`, `update.json`, `ci.yml`, `QT6_QUALITY_GATES.md`, `docs/AUDIT_REMEDIATION.md`, `README.md`(?��?.
 
-### CodeGraph로 분석한 호출 관계
+### CodeGraph�?분석???�출 관�?
+?�행??`codegraph_explore` 쿼리: `main entrypoint WatchSession teardown ReflowRuntime exit_report` / `normalize_default_mode should_enter_tray run_stop run_update startup` / `signature verification Kakao Corp verify_helper_protocol update manifest staging launch_helper check_for_update` / `ReflowRuntime ensure_running stop_with state journal restore settings instance mutex` / `summarize_exit write_exit_result teardown stop_running_watcher dispatch_menu handle_menu_toggle_enabled` / `verify_current_build signer hash pin ImagePins trust chain` / `detect_unclean_shutdown watch-stop.request watch-exit.result journal load save restore log rotation` / `http_agent retry download_and_verify manifest ed25519 expiry timeout` / `log_event rotate_if_needed run_restore run_apply teardown watch loop pump_tray`.
 
-- `main` → `normalize_default_mode` / `should_enter_tray` / 명령 분기
-- `run_update` → `acquire_instance_for_update` → `stop_running_watcher`
-- `launch_helper` ← `apply_update` ← `run_update`; `handle_menu_install_update_with` ← `dispatch_menu`
-- `WatchSession` 메서드(`stop_reflow`, `refresh_target_on_restart`, `release_target`, `check_drift`, `retry_tray_install_if_due`) ← `run_watch` 루프
-- `dispatch_menu` → `handle_menu_toggle_enabled` 등 메뉴 핸들러
+?�인??path 발췌: `main` ??`normalize_default_mode`/`should_enter_tray`/명령분기. `run_update` ??`acquire_instance_for_update` ??`stop_running_watcher`, `apply_update` ??`prepare_update` ??`launch_helper`. `teardown` ??`run_watch`, `summarize_exit` ??`teardown`. `verify_current_build` ??`begin`·`check_drift`(quick_verify fast path)·`run_apply`·`reflow_image_pins` ??`run_reflow_step`. `ensure_running` ??`stop_with`, `detect_unclean_shutdown` ??`begin`·`on_end_session`. Rust?�네?�티브·상?�파??경계??CodeGraph가 ?��? 못해 `injector.c`�?직접 ?�어 보완?�다.
 
-CodeGraph는 C 소스의 원격 호출(`run_remote_op` → payload)과 프로세스 경계(Rust ↔ 헬퍼 상태 파일)를 잇지 못한다. 이 부분은 소스를 직접 읽어 보완했다.
+### ?�행???�스??
+`cargo test --workspace`�??�도?�으??컴파?????�패?�다. ??머신??MSVC 링커가 ?�어 `link.exe not found`�?빌드 ?�크립트부??깨진?? **?�행???�스?�는 0건이�??�과�?주장?��? ?�는??** ?�전 감사??"220/225 passed"???�시 기록 ?�용??�??�현?��? 못했?? `AUDIT_REMEDIATION.md`??selftest·clippy·릴리??빌드 결과???�실?�하지 못했??
 
-### 실행한 테스트
+### ?�인?��? 못한 ?�경
 
-- 감사 시점: `cargo test --workspace` → **220 passed, 0 failed**
-- 수정 후: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` → **225 passed, 0 failed**, `cargo build --release --locked -p qt6-app -p qt6-updater` 성공
+?�제 카카?�톡 베�? ?�행·주입·복원 E2E(복원 ?�패 ?�도 ?�함), ?�제 ?�레???�선, OS 로그?�프·종료·Explorer ?�시?? ?�시간·DPI·?�중모니?�·비ASCII 경로 ?�기, ?�제 GitHub ?�운로드·AV/EDR 간섭, ?�이?�브 selftest ?�행, 릴리???�키징·서명·게?? `update.json`(v0.1.9, 4424704B) ?�시·?�명값�? ?�제 ?�티?�트?� ?�조하지 못했??
 
-### 확인하지 못한 환경
+### 분석 ?�계
 
-실제 카카오톡 베타 실행·주입·복원(E2E), 실제 트레이 풍선 표시, OS 로그오프/종료, 장시간 동작, DPI/다중 모니터, 실제 GitHub 업데이트 다운로드, 백신/EDR 환경. 네이티브 selftest는 이번에 따로 빌드·실행하지 않았다(`embedded_runtime_matches_the_current_build_artifact`로 내장 헬퍼와 산출물의 일치만 확인).
+CodeGraph가 `CreateRemoteThread`·`LoadLibraryW`·`OP_*`�??�덱?�에??찾�? 못해 직접 ?�람?�로 보완?�다. `#[cfg(windows)]` 코드??컴파?�·실??검�??�이 분기·주석·?�스??코드로만 ?�단?�다. QML ?�측·GUI ?�?�밍?� fixture 근거까�?�??�룬??`QT6_QUALITY_GATES.md`???�기 `NOT_RUN` ?�언).
 
 ## 4. High-Risk Issues
 
-### [ISSUE-001] 종료·중지·차단 끄기의 레이아웃 복원 실패가 사용자에게 성공처럼 보고됨
+### [ISSUE-001] ?�명 ?�뢰 ?��? + 버전 검???�략?�로 검증이 QML 구조 검증에�??�존
 
-- **위치:** `crates/qt6-app/src/commands/watch/mod.rs` / `teardown`; `crates/qt6-app/src/commands/stop.rs` / `run_stop`; `crates/qt6-app/src/runtime/instance.rs` / `stop_running_watcher`; `crates/qt6-app/src/commands/watch/round/menu.rs` / `handle_menu_toggle_enabled`
-- **우선순위:** Medium
-- **신뢰도:** Confirmed (코드 흐름)
-- **문제:**
-  1. `teardown`은 `reflow.stop_with(...)`의 오류를 `.is_err()`로 bool로만 바꾸고 사유를 버린다. 로그도 남기지 않는다.
-  2. 트레이 알림은 `format!("종료합니다: {okc}개 창 복원")`이고, `okc`는 레거시 저널의 `Restored` 수다. 기본 리플로우 경로는 저널을 쓰지 않으므로 정상 종료에도 "0개 창 복원"이 뜬다. 복원 실패 때도 같은 문구가 뜬다.
-  3. 실패는 종료 코드 5로만 표현되는데, 트레이 상주는 콘솔이 없어 아무도 이 코드를 보지 않는다.
-  4. `stop_running_watcher`의 `Stopped`는 "인스턴스 뮤텍스를 얻었다"는 뜻일 뿐이다. 그런데도 `run_stop`은 무조건 "상주 감시기가 복원 후 종료했습니다"를 출력하고 0으로 끝난다.
-  5. [차단 끄기]는 `layout_error = stop_reflow().err()`를 저장한 뒤 알림 문구를 "차단 중지 · 관찰 유지"로 덮어쓴다.
-- **발생 조건:** 헬퍼가 15초 안에 복원 응답을 못 함(GUI 정지·marshal timeout으로 kill), `RESTORE_FAILED`(Loader 사후 조건 불일치, `op-stuck`), 상태 파일 쓰기 실패. 헬퍼 코드에 실제로 존재하는 경로들이다.
-- **영향:** 광고 Loader가 숨겨진 채 남거나 레이아웃이 어긋나도 사용자는 "복원됐다"고 안내받는다. 카카오톡 재시작이 필요하다는 안내가 없다. `--stop`을 쓰는 스크립트·배치도 실패를 감지하지 못한다. README의 "100% 원복" 문구와 겹쳐 신뢰 문제가 된다.
-- **근거:** `teardown`(수정 전 104~112행: bool 변환, 133~142행: 알림, 151행: exit 코드), `run_stop` 19~21행, `StopOutcome::Stopped` 정의, `menu.rs` 171~173행.
-- **반증 확인:**
-  - 다음 시작의 `detect_unclean_shutdown`이 `RESTORE_FAILED`/`APPLIED_EXPERIMENT`를 감지해 로그와 알림을 남긴다. 하지만 다음 실행 때에만 동작하고, 그 사이 사용자는 잘못된 안내를 받은 상태다.
-  - 헬퍼는 부모가 죽으면 hold 루프를 빠져나와 restore tail을 실행한다. 이는 복원을 시도할 뿐 결과를 보고하지는 않는다.
-  - 상주 루프 중의 실패는 `layout_error`가 툴팁에 반영된다. 종료 경로는 루프 밖이라 해당하지 않는다.
-  - 프레임워크·OS가 대신 보고하는 장치는 없다.
-- **호출/영향 범위:** `teardown` ← `run_watch`(모든 상주·콘솔 watch 종료). `stop_running_watcher` ← `run_stop`, `acquire_instance_for_update`(트레이 [업데이트 설치] → `--update`). `handle_menu_toggle_enabled` ← `dispatch_menu`.
-- **권장 수정 방향:** 종료 결과를 순수 함수로 판정한다(리플로우 활성 여부·헬퍼 오류·창 복원/실패 수·저널 저장). 결과를 로그·알림·결과 파일 세 곳에 같은 판정으로 남긴다. `--stop`은 요청 전에 이전 결과 파일을 지우고, 종료 후 결과 파일을 읽어 미확인이면 종료 코드 5와 재시작 안내를 낸다. [차단 끄기]는 오류가 있으면 알림에 표시한다.
-- **필요한 회귀 테스트:** 판정 함수 단위 테스트(헬퍼 오류 → 미확인 + 재시작 안내, 창 실패/저널 실패 → 미확인, 리플로우 성공 → "0개" 문구 없음, 유휴 종료 → "종료합니다"), 결과 파일 왕복·손상·삭제 테스트. 실기에서는 헬퍼를 일시 정지시켜 15초 타임아웃을 유도하고 `--stop` 종료 코드 5를 확인한다.
-- **조치:** 0절 참조 (`crates/qt6-app/src/exit_report.rs`, 테스트 5개).
+- **?�치:** `crates/qt6-app/src/runtime/target.rs` / `verify_current_build`(`product_version: None` ?�달), `crates/qt6-engine/src/verifier.rs` / `verify`, `crates/qt6-core/src/profile.rs` / `trusts_signer`, `native/reflow/injector.c` / `verified_image`
+- **?�선?�위:** Medium
+- **?�뢰??** Likely (코드 근거 강함, ?�기 ?�현 ?�음)
+- **문제:** `e7f5592` ?�후 ?�뢰 ?�정??"?�일�?+ ?�효 Authenticode 체인 + (?�로?�일 ?�시 ?� ?�치 ?�는 ?�명??== `Kakao Corp.`)"가 ?�다. 버전 검?�는 ?�출?��? ?�략?�다. ?�로?�일??`product_version: 26.9.2.447`?� ?�는 게이?��? ?�니?? ?�명???�효??베�??�면 UI 구조가 바뀌어??1�?관문�? ?�과?�고, ?�지?��? (a) ?�퍼 주입 직전 exe·Qt4�?DLL ?� ?��?�? (b) 메인 �??�일?? (c) QML Loader ID·?�래?�·�?모·�??�성·기하 검증과 ?�후 측정?�만 ?�존?�다.
+- **발생 조건:** 카카?�톡 ?�체 ?�데?�트�???빌드가 ?�오�?광고 Loader 구조·ID·기하가 바뀌었?�데 기존 규칙(?�이 110~140, `AdFit NAS Advertisement` ?�큰 ?????�른 ?�상 ?�널�??�연??겹치??경우.
+- **?�향:** ?�못???�널???�겨 채팅 목록 ?��?가 비거???�이?�웃???�긋?�다. ?�유�?복원(`RES_STALE`·?�후 inspect)???�어 ?�구 ?�괴???�니�??�시?�으�?복구?�다. 채팅 DB·?�치 ?�일 ?�상?� ?�니??
+- **근거:** `target.rs` 91~110???�명??조회 + `verify(..., None)`), `verifier.rs` 58~108???�시 OR ?�명?? 버전?� `Some`???�만 검??, `profile.rs` 172~180?? `injector.c` 283~327???� ?��?조는 ?�으??버전 개념 ?�음). `inspect_build`??`hash_match || signer_trusted`�?같�? ?�책?�다.
+- **반증 ?�인:** ?� ?��?조는 검�?주입 ?�이 ?�일 교체(TOCTOU)??막�?�? ??버전 ?�체가 ?�명??경로�??�과?�면 버전 차이�?막�? 못한?? 30�??�리?�트 검??`check_drift`)?????�명 빌드???�체 검증을 ?�과?��?�?suspend?��? ?�는?? QML 구조·기하 검증·사??inspect·?�유�?복원?� 코드??fail-closed?�나 ?�기 검증�? `NOT_RUN`?�고 fixture·selftest 범위?? `WTD_REVOKE_NONE`?�로 ?��? ?�태??검?�하지 ?�는???�프?�인 ?�작???�한 ?�도???�택).
+- **?�출/?�향 범위:** `verify_current_build` ??`begin`·`check_drift`·`run_apply`·메뉴 [차단 켜기]·`reflow_image_pins` ??`run_reflow_step` ??�??�용 ?�운?? ?�향 모듈: ?�주 감시 ?�체, 리플로우 ?�용·복원, `--apply`, ?�태 보고.
+- **권장 ?�정 방향:** (a) ?�로?�일???�용 버전 범위�??�고 범위 �?빌드??관�??�용 + "차단�??�데?�트 ?�요" ?�내�??��??�다. ?�는 (b) 버전 무�? ?�뢰�??��??�다�?�?결정???�키?�처 문서·README???�고 구조 변�?fixture?�서 거�? ?�인??`--test-gates`??추�??�다. ?�느 쪽이??`product_version: None` ?�략??주석???�닌 ?�스?�로 고정?�다.
+- **?�요???��? ?�스??** Unit ???�명?�는 ?�치?�나 버전??범위 밖인 ?�력??`verify`가 `Unverified`�??�려주는 케?�스, `trusts_signer` ?�?�문?�·공�?변?? E2E ??구조가 바�??�성 QML ?�리?�서 `OP_APPLY`가 거�??�고 ?�태가 `RESTORE_FAILED`·`REIDENTIFY_REQUIRED` �??�나�??�나?��?.
+
+### [ISSUE-002] `--off`·`--restore-and-exit`가 리플로우 ?�재�?보�? ?�고 "nothing to restore"�??�공 종료
+
+- **?�치:** `crates/qt6-app/src/commands/restore.rs` / `run_restore`, `prepare_restore_journal`
+- **?�선?�위:** Medium
+- **?�뢰??** Confirmed (코드 ?�름???�정, ?�기 미수??
+- **문제:** `run_restore`???�거??`RestoreJournal`�??�어 `engine.restore`?�다. 리플로우 ?�태(`APPLIED_EXPERIMENT`·`RESTORE_FAILED`)???��??? `--stop`처럼 결과 ?�일???�인?��??? ?�음 ?�작처럼 nudge?��????�는?? ?�퍼가 kill??Loader가 ?�겨�?�??��? ?�태?�서 `--off`�?치면 "nothing to restore"�?찍고 0 종료?�다. `--restore-and-exit`???�패 카운??0?��?�?0 종료??
+- **발생 조건:** 기본 리플로우 경로 ?�용 �?비정??종료·15�?복원 ?�?�아??kill·`op-stuck` ?�으�?Loader가 ?�겨�?�??�았�? ?�용?��? `--off`/`--restore-and-exit`�?복원??기�??�는 경우.
+- **?�향:** ?�용?�는 복원?�다�?믿�?�?광고 ?�역???�힌 �??�는?? ?�시???�내???�다. ?�이???�상?� ?�으�?카카?�톡 ?�시?�으�?복구?�다. README가 `--stop`???�내?�고 `--off`�??�내?��? ?�아 ?�달 빈도????��.
+- **근거:** `restore.rs` 8~85???�??load ??restore ??save ??`is_empty` 분기, 리플로우 참조 ?�음). ?�조군 `begin.rs` 137~148?��? 같�? ?�태�?감�?·nudge·?�내?�고, `teardown`?� `summarize_exit`?�로 ?�쪽???�산?�다.
+- **반증 ?�인:** ?�음 ?�작??`detect_unclean_shutdown`?� `--off` ???�주�??�시 켜�? ?�으�??�작?��? ?�는?? ?�퍼??부�??�망 ?��? 복원?� 결과�??�출?�에�??�달?��? ?�는?? `prune_dead_entries`·?��? ?�리???�거???�??범위?? ?�레?�워??�OS 차원 보고???�다.
+- **?�출/?�향 범위:** `run_restore` ??`main`(`--off`, `--restore-and-exit`). `guard_single_instance`�??�주?� ?�시 ?�행�?막는?? ?�향: ?�발 복원 CLI, ?��? 믿는 ?�크립트·배치.
+- **권장 ?�정 방향:** `run_restore` ?�작 부분에??`detect_unclean_shutdown`???�어 ?�재가 ?�으�??�태·?�션 id�?출력?�고 `nudge_stale_helper_to_restore` ??최종 ?�태�??�확?�해 `--stop`�?같�? 문구·종료 코드(미확?�이�?5 + ?�시???�내)�??�낸?? `--json` 출력??`reflow_state`·`reflow_session` ?�드�?추�??�다. `--help`·README??"리플로우 ?�재??`--stop` ?�는 카카?�톡 ?�시????명시?�다.
+- **?�요???��? ?�스??** Unit ???�태가 `APPLIED_EXPERIMENT`·`RESTORED`????각각 미확??경고·?�상 분기�?가?��?. Integration ??가�??�태 ?�렉?�리 ?�재?�서 `--off`?�当 ?�출 ??종료 코드 5 + ?�시??문구. E2E ??kill�??�겨�?Loader ?�태?�서 `--restore-and-exit` ???�제 Loader 가?�성 ?�인.
 
 ## 5. Potential Functional Gaps
 
-| 분류 | 항목 | 판단 |
-| --- | --- | --- |
-| Confirmed Gap | `--off`/`--restore-and-exit`는 레거시 저널만 복원한다. 기본 리플로우 경로의 잔재(헬퍼가 kill돼 Loader가 숨겨진 채 남은 경우)는 다루지 않고 "nothing to restore"로 0 종료한다 | 현재 README는 이 옵션을 안내하지 않고 `--stop`을 안내하므로 버그로 분류하지 않았다. `detect_unclean_shutdown` 상태를 함께 보고하거나 카카오톡 재시작을 안내하면 좋다 |
-| Likely Gap | 상주가 실행 중이지 않을 때 콘솔에서 `--update`를 실행해도 교체 뒤 헬퍼가 인자 없는 기본 실행(트레이 상주 + 영속 차단 의도)으로 앱을 다시 띄운다 (`launch_helper`는 `--no-relaunch`를 넘기지 않는다) | `watcher_stopped`가 계산되지만 재실행 여부에 쓰이지 않는다. "업데이트만" 원한 사용자에게는 뜻밖의 상주 시작일 수 있다. 설계 의도일 가능성도 있다 |
-| Likely Gap | 이전 세션이 `RESTORE_FAILED`로 끝난 뒤 헬퍼를 새로 띄우지 않는 세션(차단 꺼짐·관찰 전용)이 이어지면, 상태 파일이 갱신되지 않아 매 시작마다 "비정상 종료" 안내가 반복된다 | `begin`은 잔재를 감지해 nudge만 하고 상태 파일을 정리하지 않는다. 카카오톡 PID가 바뀌었으면 잔재로 볼 이유가 없다 |
-| 추정 | 업데이트 아티팩트 다운로드 전체 제한 90초 | 현재 4.3MB 기준 약 48KB/s 이하 회선에서 실패한다. 재시도로 해결되지 않는 느린 회선은 드물다고 보고 이슈로 올리지 않았다 |
-| Confirmed Gap | CI에 실제 카카오톡 E2E·복원 실패 유도·OS 종료 lane이 없다 | 기존 감사와 같다. 자동 테스트는 pure/fake/native selftest 중심 |
+- **Likely Gap ???�주 ?�이 `--update`?�도 ??�� ?�실?�된??** `launch_helper`??`--no-relaunch`�??�기지 ?�고(`staging/launch.rs` 97~125??, `relaunch_args_from`?� ??�� �?벡터?? ?�퍼 기본값�? ?�실??`updater/main.rs`: `relaunch = !no_relaunch`)?��?�? ?�행 �?감시기�? ?�던 ?�태??콘솔 `--update`??교체 ??기본 ?�행(무콘?�이�??�레???�주)?�로 ?�을 ?�시 ?�운?? `watcher_stopped`???�실???��??� 무�??�게 계산?�다. ?�계 ?�도?????�어 버그�??�정?��? ?�는?? `--no-relaunch` ?�달 ?��? 결정 + 문서?��? ?�요?�다.
+- **Likely Gap ??차단 꺼짐 ?�태가 ?�어지�?비정??종료 ?�내가 매번 반복?�다.** `begin.rs` 137~148?��? ?�재�?감�???5�?nudge·로그·?�내�??�고 ?�태 ?�일???�리?��? ?�는?? ?�퍼�??�시 ?�우지 ?�는 ?�션(차단 꺼짐·관�??�용)???�어지�??�태가 그�?로여??�??�작마다 같�? ?�내가 ?�다. 카카?�톡 PID가 바뀌었?�면 ?�재�?�??�유가 ?�으므�?PID ?��????�리?�는 것이 ?�연?�럽??
+- **Likely Gap ??카카?�톡 ?�중 ?�행 ??�?PID�?감시?�다.** `begin.rs` 102~108?��? 2�??�상??감�???로그???�기지�?`discover_target_pid`??�?번째 PID�??�용?�다. ??번째 ?�스?�스??광고??그�?�??�는?? README???�일 ?�스?�스 ?�제가 ?�어 ?�용?��? 모�? ???�다. fail-closed(모르??것�? 건드리�? ?�음)?��?로Medium ?�하�?본다.
+- **추정 ???�린 ?�선?�서 90�?total ?�?�아??** `model.rs` 16~18??connect 30s / read 60s / total 90s), ?�재 ?�티?�트 ??4.3MB 기�? ??48KB/s ?�하 ?�선?�서 ?�패?�다. ?�시 ?�류 ?�시??2??�??�결?��? ?�는 sustained ?�?��? ?�물???�슈�??�리지 ?�는?? ?�개·분할 ?�운로드???�다.
+- **Confirmed Gap ???�기 E2E·복원 ?�패 ?�도·OS 종료 lane??CI???�다.** `QT6_QUALITY_GATES.md`가 ?�기�?`NOT_RUN`?�로 ?�언??것과 ?�치?�다. ?�동 ?�스?�는 pure/fake/?�이?�브 selftest·loopback HTTP fixture 중심?�다. ?�전 감사?� ?�일?�다.
 
 ## 6. Documentation Mismatches
 
-README(11/13 개편본, `7a81434`)와 구현을 대조했다.
-
-1. **무조건 복원 표현 (회귀):** "3. 100% 원복 / 카톡 재시작 없이 복구", "원클릭 100% 깨끗한 원상 복구 … 즉시 … 무결하게 복원". 실제로는 15초 타임아웃 kill, `RESTORE_FAILED`, 다음 시작 잔재 감지와 "카카오톡 재시작" 안내 경로가 있다. 개편 전 README의 "종료 시 원상 복원 시도 … 확인하지 못하면 로그에 실패를 남깁니다. 이때는 카카오톡을 재시작" 문구가 사라졌다.
-2. **프로세스 주입 미고지와 보안 소프트웨어 무충돌 단정:** "카카오톡 원본 파일을 수정하지 않아 백신 오탐이나 카카오톡 계정 제재 위험이 없습니다", "사내 보안 규정이나 보안 소프트웨어(DLP/백신)와 충돌하지 않는 안전한 방식". 기본 경로는 `CreateRemoteThread` + `LoadLibraryW`로 payload DLL을 카카오톡 프로세스에 불러온다(`injector.c::inject_payload`). 이는 보안 제품이 흔히 탐지하는 기법이다. 파일을 수정하지 않는다는 말은 맞지만, 위험이 없다는 결론은 근거가 없다. 계정 제재 여부도 검증할 수 없다.
-3. **"사내 규정 위반 없이" 사용 가능:** 사내 규정은 프로그램이 판단할 수 없다.
-4. **삭제 후 잔재 없음:** "폴더를 통째로 휴지통에 버리시면 … 시스템에 남는 찌꺼기 파일이 없습니다". 실제로는 `%APPDATA%\KakaoTalkQt6AdBlocker\`(설정·로그·저널·헬퍼 EXE·payload DLL)가 남는다.
-5. **CPU 수치 자체 불일치:** 표는 "0.1% ~ 0.3%", 본문 제목은 "0.1% 미만"이다. "이벤트가 올 때만 반응" 설명과 달리 최소 1초 주기 점검과 헬퍼의 600ms 주기 유지 연산도 있다.
-6. **업데이트 범위 누락:** 개편 전 README에 있던 "업데이트는 `kakaotalk-qt6-adblocker.exe`만 교체하며 `qt6-updater.exe`가 바뀐 릴리스는 ZIP으로 덮어써야 함" 안내가 사라졌다. 구현(`launch_helper`, `verify_helper_protocol`)은 그대로다.
-
-트레이 메뉴 구성(`tray/mod.rs`)과 README의 메뉴 표는 일치한다. `Rust 1.88+`는 let-chain 사용(`reflow/runtime.rs`)과 맞다. 0절대로 1~6을 README에 반영했다.
+?�음. 11/16 감사??문서 불일�?6�?무조�?복원 ?�현, 백신·?�내규정 무충???�정, ??�� ???�재 ?�음, CPU ?�치 불일�? ?�데?�터 범위 ?�락)?� ?�행 README?�서 모두 ?�소??것을 ?�인?�다. ?��? 복원 결과 ?�림·미확?????�시???�내, 주입 방식 명시 + 백신·EDR 경고 가??문구 + ?�내 규정 ?�인 문구, `%APPDATA%` ?�류 ?�더 ??�� ?�내, CPU 0.1~0.3% ?�·본�??�치, "`kakaotalk-qt6-adblocker.exe`�?교체, `qt6-updater.exe` 변�???ZIP ??��?�기" ?�내 복원. ?�레??메뉴 구성(`tray/mod.rs`)�?README 메뉴 ?�도 ?�치?�다. `CLAUDE.md`·`AGENTS.md`???�?�소???�으�? ?�구???�업 ?�서???�당 ??��?� ?�용 불�?�?기록?�다.
 
 ## 7. Recommended Fix Plan
 
-### Phase 1 — Immediate
+### Phase 1 ??Immediate
 
-- ISSUE-001: 종료 결과 판정·기록·보고 일원화 (`teardown`, `--stop`, `--update`, [차단 끄기]) — **조치 완료**
-- README 안전 문구 정정(6절 1~4) — **조치 완료**
+- ISSUE-002: `run_restore`??리플로우 ?�재 보고(`detect_unclean_shutdown` 조회 + nudge + `--stop` ?�일 ?�정·종료 코드). ?�이???�상 ?�이 ?�용???�해�?바로?�는??
+- ISSUE-001 ?�책 결정: 버전 범위 게이?��? ?��?, 버전 무�? ?�뢰�?공식?�할지 ?�하�??�스?�로 고정?�다. 코드 변�??�이?�도 ?�키?�처 문서??결정�?근거�??�긴??
 
-### Phase 2 — Stability
+### Phase 2 ??Stability
 
-- `--off`/`--restore-and-exit`가 리플로우 잔재 상태(`detect_unclean_shutdown`)를 함께 보고하게 한다
-- 잔재 감지 뒤 대상 PID가 바뀌었으면 상태 파일을 정리해 안내 반복을 막는다
-- 콘솔 `--update`에서 상주가 없었으면 `--no-relaunch`를 넘길지 결정하고 문서화한다
+- ?�재 nudge ???�??PID가 바뀌었?�면 ?�태 ?�일 ?�리�??�내 반복??막는??
+- 콘솔 `--update`?�서 ?�주가 ?�었?�면 `--no-relaunch`�??�길지 결정?�고 문서?�한??
+- `on_end_session` 4�?nudge???�계�?문서?�한??복원 미확?????�음 부???�내가 ?????�음).
+- `APPDATA` 미설?????��?경로 fallback(`./AppData/Roaming`)???�기 ?�치�?문서?�하거나 ?��?경로 기�??�로 고정?�다.
 
-### Phase 3 — Structural
+### Phase 3 ??Structural
 
-- `teardown`을 `WatchSession` 의존이 없는 순수 판정 + 부수효과 함수로 더 분리해 FakeWin32/가짜 `ReflowRuntime`으로 종료 경로 전체를 테스트한다
-- `ReflowRuntime`에 헬퍼 기동·상태 파일 주입 지점을 두어 15초 타임아웃·`RESTORE_FAILED`를 프로세스 없이 재현한다
+- ?�중 `KakaoTalkUI.exe` ?�책???�한??�?PID�?감시?�을 문서?�하거나 ?�수 감시).
+- `teardown`·`begin`???�태 ?�일 ?�존??주입 지?�을 ?�어 15�??�?�아?��?RESTORE_FAILED`�??�로?�스 ?�이 ?�현?�다.
+- ?�기 E2E lane(복원 ?�패 ?�도 ?�함)??CI 분리 lane?�로 ?�다. private ?�티?�트·계정 ?�이?�는 `evidence/private`�? CI ?�라?�버???�캔�?충돌?��? ?�게 ?�다.
 
 ## 8. Test Recommendations
 
-| 유형 | 입력 조건 | 기대 결과 |
+| ?�형 | ?�력 조건 | 기�? 결과 |
 | --- | --- | --- |
-| Unit | `summarize_exit(true, Some("레이아웃 복원 응답 대기 시간 초과"), 0, 0, true)` | `restored_ok=false`, 문구에 사유·"재시작" 포함 (추가됨) |
-| Unit | `summarize_exit(true, None, 0, 0, true)` | `restored_ok=true`, "0" 미포함 (추가됨) |
-| Unit | 창 실패 1 / 저널 저장 실패 | `restored_ok=false` (추가됨) |
-| Unit | 결과 파일 `restored`/`restore-unconfirmed`/쓰레기 값/없음 | `Some(true)`/`Some(false)`/`None`/`None` (추가됨) |
-| Integration | 가짜 헬퍼가 `qt-reflow.stop`에 응답하지 않음 → `stop_with` | 15초 뒤 `Err`, `child=None`, 결과 파일 `restore-unconfirmed` |
-| Integration | 상주 대신 결과 파일만 쓰고 끝나는 더미 프로세스가 인스턴스 뮤텍스를 쥠 → `run_stop` | 미확인이면 종료 코드 5, 확인이면 0 |
-| End-to-End | 실제 카카오톡 + 적용 상태에서 트레이 [복원 후 종료] | 알림 "원래 화면으로 복원했습니다", 로그 `watch exit: restored_ok=true`, Loader 표시 |
-| End-to-End | 헬퍼 프로세스를 일시 정지(debugger/`NtSuspendProcess`) 후 `--stop` | 약 15초 뒤 종료 코드 5, 재시작 안내 출력 |
-| Concurrency | `--stop` 두 개 동시 실행 | 둘 다 종료 후 같은 결과 보고. 결과 파일 삭제 경합으로 거짓 성공 없음 |
-| Regression | [차단 끄기] 중 `stop_reflow` 실패 | 알림에 "복원 미확인" 표시, 로그 `blocking off: restore unconfirmed` |
-| Platform-specific | `%APPDATA%` 미설정·비ASCII 사용자 경로 | 결과 파일·로그 경로가 `runtime_paths` 규칙을 따르고 쓰기 성공 |
+| Unit | ?�명??`Kakao Corp.` + 범위 �?`product_version`??`verify` ?�력 (?�책 (a) ?�택 ?? | `Unverified`, 변�??�음 |
+| Unit | `summarize_exit(true, Some("?��??�간 초과"), 0, 0, true)` (11/16 ?�속, 코드??존재·미실?? | `restored_ok=false`, ?�유 + ?�시??문구 |
+| Unit | ?�재 ?�태(`APPLIED_EXPERIMENT`·`RESTORE_FAILED`·`RESTORED`)�?`run_restore` ?�단 | ?�둘?� 미확??경고 + 종료 5, 마�?막�? ?�상 0 |
+| Integration | 가�??�퍼가 `qt-reflow.stop`???�답?��? ?�음 ??`stop_with` | 15�???`Err`, 결과 ?�일 `restore-unconfirmed` |
+| Integration | 결과 ?�일�??�고 ?�나???��? ?�로?�스가 ?�스?�스 뮤텍?��? �???`run_stop` | 미확?�이�?종료 5 + ?�시???�내, ?�인?�면 0 |
+| Integration | `--off` + 가�??�재 ?�태 ?�렉?�리 | 종료 5 + ?�시???�내, `--json`??`reflow_state` ?�함 |
+| Concurrency | `--stop` ??�??�시 ?�행 | ????종료 ??같�? 결과 보고, ??�� 경합?�로 거짓 ?�공 ?�음 |
+| Concurrency | ?�정·?�???�시 ?�?????�로?�스 ?�립 ?�드 갱신) | ?�쪽 갱신 ?�실 ?�음(기존 ?�스??존재·미실?? |
+| Regression | [차단 ?�기] �?`stop_reflow` ?�패 | ?�림 "복원 미확?? + 로그 `blocking off: restore unconfirmed` (코드??존재·미실?? |
+| E2E | ?�제 카카?�톡 + ?�용 ?�태?�서 ?�레??[복원 ??종료] | ?�림 "?�래 ?�면?�로 복원?�습?�다", 로그 `restored_ok=true`, Loader ?�시 |
+| E2E | ?�퍼 ?�시 ?��? ??`--stop` | ??15�???종료 5 + ?�시???�내 |
+| Platform-specific | `%APPDATA%` 미설?�·비ASCII ?�용??경로 | `runtime_paths` 규칙?��?기록, ?�기 ?�공 |
+
+?�순 "?�스??추�?"가 ?�니?????�의 ?�력·기�?값을 그�?�?케?�스�??????�게 ?�었?? Windows MSVC ?�경?�서 ?�행?�야 ?�며, ?�번 감사?�서??0건을 ?�행?�다.
 
 ## 9. Final Assessment
 
-| 항목 | 평가 | 근거 |
+| ??�� | ?��? | 근거 |
 | --- | --- | --- |
-| Functional Correctness | Good | 진입 분기·차단 의도·업데이트·시작프로그램 흐름이 테스트와 일치한다. 남은 결함은 보고 정확성이다 |
-| Runtime Stability | Good | 타임아웃·재시도·백오프·단일 비행·부모 종료 감지가 갖춰져 있다 |
-| Data Integrity | Good | 설정은 뮤텍스 + sync_all + rename, 손상본 백업. 업데이트는 서명 + 크기 + 해시 + 백업 롤백 |
-| Error Resilience | Acceptable | 실패 처리는 충실하다. 종료 경로의 실패 보고가 빠져 있었다(ISSUE-001, 조치) |
-| Cross-platform Robustness | Acceptable | Windows 전용 제품이다. 비-Windows는 스텁·종료 코드 2로 명확하다. CI는 windows-latest만 돈다 |
-| Test Confidence | Acceptable | 225개 자동 테스트와 native selftest가 있다. 실제 카카오톡 E2E·복원 실패 유도는 자동화되지 않았다 |
+| Functional Correctness | Acceptable | 진입·차단·종료 보고·?�데?�트 ?�름??코드?� ?�치?�다. `--off` ?�각지?�(ISSUE-002)?� 버전 게이??공백(ISSUE-001)???�는??|
+| Runtime Stability | Good | ?�?�아?�·재?�도·백오?�·단??비행·부�??�망 감�?·?�일 ?�스?�스가 갖춰???�다 |
+| Data Integrity | Good | ?�정·?�???�자 ?�??+ ?�상�?백업, ?�데?�트 ?�명 + ?�기 + ?�시 + 백업 롤백. 카카?�톡 ?�이???�기 ?�음 |
+| Error Resilience | Acceptable | ?�패 처리??충실?�나 종료 경로 바깥(`--off`)??보고가 빠져 ?�다. nudge 4~5�??�계·반복 ?�내??문서???��??�다 |
+| Cross-platform Robustness | Acceptable | Windows ?�용 ?�품?�로 �?Windows???�텁·종료 2�?명확?�다. CI??windows-latest�??�다 |
+| Test Confidence | Needs Work | ?�위·fixture·selftest가 코드?�으로는 촘촘?�나, ?�번 ?�경?�서 0건을 ?�행?�고 ?�기 E2E lane???�다 |
 
-**실제로 먼저 수정할 문제 3개**
+**?�제�?먼�? ?�정??문제 3�?**
 
-1. ISSUE-001 — 종료·`--stop`·[차단 끄기]의 복원 실패 보고 (조치 완료)
-2. README의 무조건 복원·보안 소프트웨어 무충돌 단정 문구 정정 (조치 완료)
-3. `--off`/`--restore-and-exit`의 리플로우 잔재 미보고와 잔재 안내 반복 (Phase 2, 미조치)
+1. ISSUE-002 `--off`·`--restore-and-exit`??리플로우 ?�재 미보�?(Confirmed, Phase 1)
+2. ISSUE-001 버전 검???�략 ?�책 결정 + ?�스??고정 (Likely, Phase 1)
+3. ?�재 ?�내 반복 + `--update` ?�실???�책 문서??(Phase 2, Likely Gap 2�?

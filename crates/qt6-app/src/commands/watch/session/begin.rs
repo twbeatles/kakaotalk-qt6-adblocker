@@ -145,6 +145,15 @@ impl WatchSession {
             let notice = "이전 실행이 비정상 종료되어 레이아웃 잔재 가능: 광고 영역이 이상하면 카카오톡 재시작";
             qt6_app::log::log_event(&paths.log_file, notice);
             println!("watch: {notice}");
+            // 카카오톡이 재시작됐으면(잔재 target_pid와 live pid가 다르면)
+            // 낡은 상태 파일을 정리해 매 시작 안내 반복을 막는다. PID가
+            // 같거나 알 수 없으면 절대 지우지 않는다.
+            if qt6_app::reflow::prune_superseded_stale_state(&paths.appdata_dir, pid) {
+                qt6_app::log::log_event(
+                    &paths.log_file,
+                    "stale reflow state pruned (target restarted)",
+                );
+            }
         }
         let reflow = qt6_app::reflow::ReflowRuntime::default();
         engine.load_journal(&paths.journal_file);

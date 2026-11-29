@@ -38,7 +38,12 @@ pub(crate) fn sanitize_child_command(cmd: &mut std::process::Command) {
     }
 }
 
-pub fn prepare_update(manifest: &UpdateManifest) -> Result<StagedUpdate, UpdateError> {
+/// `relaunch`: 실행 중이던 상주 감시기를 멈췄으면 교체 후 다시 실행한다.
+/// 상주가 없던 콘솔 `--update`는 `false`로 헬퍼에 `--no-relaunch`를 넘긴다.
+pub fn prepare_update(
+    manifest: &UpdateManifest,
+    relaunch: bool,
+) -> Result<StagedUpdate, UpdateError> {
     use super::super::http::download_and_verify;
 
     sweep_stale_staging();
@@ -83,6 +88,7 @@ pub fn prepare_update(manifest: &UpdateManifest) -> Result<StagedUpdate, UpdateE
         replacement,
         sha256: manifest.sha256.clone(),
         lock_path,
+        relaunch,
         relaunch_args: relaunch_args_from(std::env::args().skip(1)),
     })
 }
@@ -94,24 +100,39 @@ pub fn discard_staged(staged: &StagedUpdate) {
     let _ = std::fs::remove_file(&staged.lock_path);
 }
 
+/// 헬퍼 명령줄 인자 (`--no-relaunch` 포함). 단위 테스트가 플래그 전달을
+/// 고정한다. `qt6-updater`는 `--no-relaunch`을 받으면 교체 후 재실행하지
+/// 않는다 (`crates/qt6-updater/src/main.rs`의 `no_relaunch` 참조).
+pub(crate) fn helper_argv(staged: &StagedUpdate, pid: u32) -> Vec<String> {
+    let mut args = vec![
+        "--pid".to_string(),
+        pid.to_string(),
+        "--current".to_string(),
+        staged.current_exe.to_string_lossy().into_owned(),
+        "--replacement".to_string(),
+        staged.replacement.to_string_lossy().into_owned(),
+        "--lock-file".to_string(),
+        staged.lock_path.to_string_lossy().into_owned(),
+    ];
+    if !staged.sha256.is_empty() {
+        args.push("--sha256".to_string());
+        args.push(staged.sha256.clone());
+    }
+    if !staged.relaunch {
+        args.push("--no-relaunch".to_string());
+    }
+    for arg in &staged.relaunch_args {
+        args.push("--relaunch-arg".to_string());
+        args.push(arg.clone());
+    }
+    args
+}
+
 pub fn launch_helper(staged: &StagedUpdate) -> Result<(), UpdateError> {
     let pid = std::process::id();
     let mut cmd = std::process::Command::new(&staged.helper);
     sanitize_child_command(&mut cmd);
-    cmd.arg("--pid")
-        .arg(pid.to_string())
-        .arg("--current")
-        .arg(&staged.current_exe)
-        .arg("--replacement")
-        .arg(&staged.replacement)
-        .arg("--lock-file")
-        .arg(&staged.lock_path);
-    if !staged.sha256.is_empty() {
-        cmd.arg("--sha256").arg(&staged.sha256);
-    }
-    for arg in &staged.relaunch_args {
-        cmd.arg("--relaunch-arg").arg(arg);
-    }
+    cmd.args(helper_argv(staged, pid));
 
     #[cfg(windows)]
     {
@@ -124,11 +145,36 @@ pub fn launch_helper(staged: &StagedUpdate) -> Result<(), UpdateError> {
     Ok(())
 }
 
-pub fn apply_update(manifest: &UpdateManifest) -> Result<(), UpdateError> {
-    let staged = prepare_update(manifest)?;
+pub fn apply_update(manifest: &UpdateManifest, relaunch: bool) -> Result<(), UpdateError> {
+    let staged = prepare_update(manifest, relaunch)?;
     if let Err(err) = launch_helper(&staged) {
         discard_staged(&staged);
         return Err(err);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn staged(relaunch: bool) -> StagedUpdate {
+        StagedUpdate {
+            helper: std::path::PathBuf::from("helper.exe"),
+            current_exe: std::path::PathBuf::from("current.exe"),
+            replacement: std::path::PathBuf::from("replacement.exe"),
+            sha256: "ab".repeat(32),
+            lock_path: std::path::PathBuf::from("lock"),
+            relaunch,
+            relaunch_args: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn no_relaunch_flag_follows_staged_relaunch() {
+        // 상주가 없던 콘솔 `--update`는 헬퍼가 다시 띄우지 않는다.
+        assert!(helper_argv(&staged(false), 1).contains(&"--no-relaunch".to_string()));
+        // 트레이·실행 중 상주 설치 경로는 종전대로 재실행한다.
+        assert!(!helper_argv(&staged(true), 1).contains(&"--no-relaunch".to_string()));
+    }
 }

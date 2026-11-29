@@ -47,6 +47,58 @@ fn verify_rejects_empty_executable_name() {
 }
 
 #[test]
+fn trusted_signer_is_accepted_without_hash_pin_or_version() {
+    // D1: 버전 무관 서명자 신뢰 (동작 변경 없음, 테스트로 고정).
+    // 호출자가 product_version을 생략하면(`verify_current_build` 경로)
+    // 해시 핀이 깨진 자체 업데이트 빌드도 Kakao Corp. 서명으로 신뢰한다.
+    let unpinned = "ab".repeat(32);
+    let ok = verifier()
+        .verify(&info_with_start(999), &unpinned, Some("Kakao Corp."), None)
+        .expect("trusted signer without pin or version verifies");
+    assert_eq!(ok.product_version, "");
+}
+
+#[test]
+fn explicit_version_mismatch_is_still_rejected() {
+    // product_version을 명시하면 버전 게이트가 그대로 동작한다.
+    let unpinned = "ab".repeat(32);
+    for sha in [unpinned.as_str(), PINNED_SHA] {
+        let err = verifier()
+            .verify(
+                &info_with_start(999),
+                sha,
+                Some("Kakao Corp."),
+                Some("99.99.99.999"),
+            )
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("product version drift"),
+            "unexpected error: {err}"
+        );
+    }
+    // 핀이 맞고 버전이 일치하면 명시 버전도 통과한다.
+    verifier()
+        .verify(
+            &info_with_start(999),
+            PINNED_SHA,
+            Some("Kakao Corp."),
+            Some("26.9.2.447"),
+        )
+        .expect("pinned hash with matching version verifies");
+}
+
+#[test]
+fn trusts_signer_ignores_case_and_surrounding_whitespace() {
+    let profile = LayoutProfile::parse_json(PROFILE_JSON).expect("profile parses");
+    assert!(profile.trusts_signer("Kakao Corp."));
+    assert!(profile.trusts_signer("kakao corp."));
+    assert!(profile.trusts_signer("  Kakao Corp.  "));
+    assert!(!profile.trusts_signer("Kakao"));
+    assert!(!profile.trusts_signer(""));
+    assert!(!profile.trusts_signer("   "));
+}
+
+#[test]
 fn sha256_of_missing_file_is_observation_error() {
     let missing = std::env::temp_dir().join(format!("qt6adb-no-such-file-{}", std::process::id()));
     let _ = std::fs::remove_file(&missing);

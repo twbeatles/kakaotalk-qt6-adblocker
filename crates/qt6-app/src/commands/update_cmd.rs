@@ -63,7 +63,9 @@ pub fn run_update(cli: &Cli) {
         } else {
             println!("update found: {}, downloading...", manifest.version);
         }
-        update::apply_update(&manifest)?;
+        // 실행 중이던 상주 감시기를 멈췄을 때만 교체 후 다시 실행한다.
+        // 상주가 없던 콘솔 `--update`는 "업데이트만" 하고 끝난다.
+        update::apply_update(&manifest, watcher_stopped)?;
         Ok::<_, update::UpdateError>(manifest.version)
     })();
     update::end_update();

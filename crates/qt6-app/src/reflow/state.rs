@@ -35,12 +35,18 @@ fn read_state_status(control_dir: &Path) -> Option<(String, String)> {
 /// 단일 인스턴스 가드가 살아있는 동시 실행을 막으므로, 이 흔적은 잔재다.
 /// 반환값: 잔재 세션 id.
 pub fn detect_unclean_shutdown(appdata: &Path) -> Option<String> {
+    unclean_shutdown_info(appdata).map(|(session, _)| session)
+}
+
+/// 잔재 세션 id와 상태(`APPLIED_EXPERIMENT` 등)를 함께 돌려준다.
+/// `--off`·`--restore-and-exit`이 `--stop`과 같은 문구로 보고하게 한다.
+pub fn unclean_shutdown_info(appdata: &Path) -> Option<(String, String)> {
     let (session, status) = read_state_status(&control_dir_for(appdata))?;
     if matches!(
         status.as_str(),
         "APPLIED_EXPERIMENT" | "RESTORE_FAILED" | "REIDENTIFY_REQUIRED"
     ) {
-        Some(session)
+        Some((session, status))
     } else {
         None
     }
@@ -50,6 +56,34 @@ pub fn detect_unclean_shutdown(appdata: &Path) -> Option<String> {
 /// `--stop` 반응성을 유지한다 (30초 대기에 갇히지 않는다).
 pub fn stop_requested(appdata: &Path) -> bool {
     appdata.join(crate::config::WATCH_STOP_FILE).is_file()
+}
+
+/// 잔재 상태가 가리키는 카카오톡 PID (네이티브 헬퍼가 `target_pid`로 기록).
+/// 필드가 없거나 상태 파일이 깨졌으면 `None` (PID 불명으로 취급).
+pub fn stale_target_pid(appdata: &Path) -> Option<u32> {
+    let text = fs::read(control_dir_for(appdata).join("qt-reflow-state.json")).ok()?;
+    let state: serde_json::Value = serde_json::from_slice(&text).ok()?;
+    state
+        .get("target_pid")?
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok())
+}
+
+/// 카카오톡 PID가 바뀌었으면 잔재 상태 파일을 정리한다.
+///
+/// 차단 꺼짐·관찰 전용 세션이 이어지면 같은 안내가 매 시작마다 반복되므로,
+/// 살아 있는 타깃(`live_pid`)이 잔재의 `target_pid`와 다를 때만 파일을
+/// 지운다. PID가 일치하거나 알 수 없으면(`live_pid == 0`, 필드 없음) 절대
+/// 지우지 않는다. 삭제했으면 `true`.
+pub fn prune_superseded_stale_state(appdata: &Path, live_pid: u32) -> bool {
+    if live_pid == 0 {
+        return false;
+    }
+    match stale_target_pid(appdata) {
+        Some(stale) if stale != live_pid => {}
+        _ => return false,
+    }
+    fs::remove_file(control_dir_for(appdata).join("qt-reflow-state.json")).is_ok()
 }
 
 /// 잔재 헬퍼에게 복원 후 분리를 요청한다. 이전 프로세스가 죽어 자식만
@@ -140,6 +174,63 @@ mod tests {
         assert!(!stop_requested(&dir));
         fs::write(dir.join("watch-stop.request"), b"stop-and-restore").unwrap();
         assert!(stop_requested(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn appdata_with_target(status: &str, target_pid: u32) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "qt6adb-reflow-target-{}-{}",
+            std::process::id(),
+            STATUS_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        fs::create_dir_all(control_dir_for(&dir)).unwrap();
+        fs::write(
+            control_dir_for(&dir).join("qt-reflow-state.json"),
+            serde_json::json!({"session_id": "s-1", "status": status, "target_pid": target_pid})
+                .to_string(),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn stale_target_pid_is_none_without_field_or_file() {
+        // target_pid 없는 구 상태·깨진 파일·없는 파일은 PID 불명으로 취급한다.
+        let dir = appdata_with_state("APPLIED_EXPERIMENT");
+        assert_eq!(stale_target_pid(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let missing =
+            std::env::temp_dir().join(format!("qt6adb-reflow-notarget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&missing);
+        assert_eq!(stale_target_pid(&missing), None);
+    }
+
+    #[test]
+    fn prune_deletes_only_when_live_pid_differs() {
+        // PID가 바뀌었으면(카카오톡 재시작) 잔재 파일을 정리한다.
+        let dir = appdata_with_target("APPLIED_EXPERIMENT", 1111);
+        assert!(prune_superseded_stale_state(&dir, 2222));
+        assert!(!control_dir_for(&dir).join("qt-reflow-state.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // PID가 같으면 절대 지우지 않는다 (같은 세션의 잔재).
+        let dir = appdata_with_target("APPLIED_EXPERIMENT", 1111);
+        assert!(!prune_superseded_stale_state(&dir, 1111));
+        assert!(control_dir_for(&dir).join("qt-reflow-state.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // live 타깃이 없으면(pid 0) 지우지 않는다.
+        let dir = appdata_with_target("APPLIED_EXPERIMENT", 1111);
+        assert!(!prune_superseded_stale_state(&dir, 0));
+        assert!(control_dir_for(&dir).join("qt-reflow-state.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // target_pid를 모르면(PID 불명) 지우지 않는다.
+        let dir = appdata_with_state("APPLIED_EXPERIMENT");
+        assert!(!prune_superseded_stale_state(&dir, 2222));
+        assert!(control_dir_for(&dir).join("qt-reflow-state.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

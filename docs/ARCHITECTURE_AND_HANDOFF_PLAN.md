@@ -251,3 +251,53 @@ SetWinEventHook(
 `AppSettings::update`는 별도 프로세스 간 settings mutex와 프로세스 내 mutex로 read-modify-write를 묶는다. 설정과 저널은 파일 sync 후 rename한다. 저장 실패는 트레이/로그 또는 CLI 종료 코드로 전달한다. 레거시 적용 후 저널 저장에 실패하면 즉시 복원을 시도하고 추가 적용을 중단한다.
 
 레거시 복원 기록은 HWND에 붙인 인스턴스 표식을 포함한다. 같은 PID/start/class여도 창이 파괴되어 표식이 없어지면 복원하지 않는다. 구버전 저널은 읽을 수 있지만 표식 없는 항목에 강제 show를 하지 않는다.
+
+## 2026-11-29 감사 후속 결정 (ISSUE-001·002, Gap 3건)
+
+### D1 — 버전 무관 서명자 신뢰 유지, 검증기 동작 변경 없음
+
+결정: `TargetVerifier::verify`에 버전 범위 게이트를 두지 않고, 버전 무관
+신뢰를 공식 정책으로 유지한다. 호출자(`verify_current_build`)는 계속
+`product_version: None`을 넘기고, 판정은 "파일명 + 유효 Authenticode 체인 +
+(해시 핀 또는 서명자 `Kakao Corp.`)"로만 한다.
+
+근거: 카카오톡이 로그인 직후 스스로 업데이트·재시작하는 일이 잦아(11-18
+실측 26.9.2.447 → 26.10.0.492) 버전 게이트는 정상 사용자의 차단을 매번
+멈춘다. 최종 안전망은 버전이 아니라 네이티브 QML 구조·기하 검증
+(`reflow_test_gates` 8케이스: 정상 수용 2건 + 불완전·중복 Loader·외래
+클래스·외래 부모·배너 소실·과폭 Loader 거부 6건)과 사후 측정에 둔다.
+구조가 바뀌면 헬퍼가 변경 없이 거부하고 백오프 뒤 한도에서 멈춘다.
+
+테스트 고정 (`crates/qt6-engine/tests/verifier.rs`): 신뢰 서명자 +
+비핀 해시 + 버전 생략 → `Ok`, 명시 버전 불일치 → `Unverified`
+(핀 일치 여부와 무관), `trusts_signer` 대소문자·양끝 공백 변형.
+네이티브 `--test-gates`는 구조 변경 거부(소실·중복·외래)를 직접
+커버하므로, QML 구조 변경 시나리오는 네이티브 레벨에서 거부됨이
+보장된다.
+
+### D2 — 업데이트 후 재실행은 상주가 있었을 때만
+
+결정: `run_update`이 멈춘 상주 감시기 여부(`watcher_stopped`)를
+`apply_update` → `prepare_update` → `StagedUpdate::relaunch`로 전달하고,
+`launch_helper`는 `false`일 때 헬퍼에 `--no-relaunch`를 넘긴다
+(`qt6-updater`의 기존 `no_relaunch` 플래그, 동작 변경 없음).
+
+근거: 상주가 없던 상태의 콘솔 `--update`는 "업데이트만"을 원한
+사용자를 뜻밖에 상주시킨다. 트레이 [업데이트 설치] 경로는 설치 시점에
+상주가 실행 중이므로(`spawn_update_process` → 별도 `--update`
+프로세스가 상주를 멈춤) `watcher_stopped=true` → 재실행 유지로
+바뀌지 않는다.
+
+### 그 외 문서화 (동작 변경 없음)
+
+- 다중 실행: `KakaoTalkUI.exe`가 2개 이상이면 첫 PID만 감시한다
+  (`begin.rs`: 로그 + `monitoring pid=` 안내). 모르는 인스턴스는
+  건드리지 않는 fail-closed이며, 두 번째 인스턴스의 광고는 남는다.
+- `APPDATA` 미설정 시 상대경로 fallback: `runtime_paths()`는
+  `./AppData/Roaming/KakaoTalkQt6AdBlocker` 아래에 쓰므로, 콘솔 실행
+  위치에 따라 작업 디렉터리 안에 파일이 생긴다 (절대경로 고정이
+  아니라 문서화로 확정).
+- `on_end_session` 4초 nudge는 best-effort다: 로그오프·종료 처리에서
+  돌아오지 않으면 OS가 프로세스를 끝내므로, 복원 미확인 시 다음
+  부팅에 "비정상 종료" 안내가 뜰 수 있다. `--stop`·`--off` 재확인
+  또는 카카오톡 재시작으로 복구한다.
