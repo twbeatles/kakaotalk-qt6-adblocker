@@ -59,3 +59,21 @@ QML 구조가 바뀌지 않았다면 레이아웃 정리도 계속 동작한다.
   새 형식을 도입하면 구버전 홀더가 무시하지 않는지 확인한다.
 - 핀 3원소: `profiles/*.json` ↔ `scripts/experimental/reflow-profile.json` ↔
   `profile_pins.h` (빌드 스크립트가 생성). 셋 중 하나만 바꾸지 않는다.
+- 빌드 순서: `qt6-updater` → `qt6-app` (앱에 내장 폴백으로 들어간다).
+  `scripts/new_release.ps1`·CI `release.yml`·`docs/RELEASE.md`가 같은 순서를 쓴다.
+
+## 6. 업데이터(`qt6-updater.exe`) 분실 시
+
+증상: `--update`/트레이 설치가
+"qt6-updater.exe 헬퍼를 찾을 수 없습니다 (확인한 위치: …)"로 실패한다.
+원인: 단독 exe 복사, 사용자 삭제, 백신 격리 등.
+
+- 자동 복구: 옆 폴더 사본이 우선이고, 없으면 앱에 내장된 사본을
+  스테이징한 뒤 프로토콜 프로브(`--protocol-version`)로 검증하고 쓴다.
+  내장 사본은 서명된 설치본의 일부라 매니페스트 해시로 무결성이 보장된다
+  (별도 서명 불필요). 둘 다 없으면(개발 빌드 등) 복구 안내와 함께 실패한다.
+- 수동 복구: 최신 ZIP을 새로 받아 두 파일을 함께 두거나, 백신 격리함을 확인한다.
+  `--self-check`의 `updater` 항목(adjacent/embedded/missing)으로 상태를 확인한다.
+- 릴리스 절차와 연결: 앱 빌드 전에 업데이터를 먼저 빌드해야 내장된다
+  (CI `release.yml`·`scripts/new_release.ps1`·`docs/RELEASE.md` 모두 updater-first 순서).
+  순서를 바꾸면 내장 폴백이 비활성화되므로 순서를 유지한다.

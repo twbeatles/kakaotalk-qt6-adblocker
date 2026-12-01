@@ -59,8 +59,10 @@ jobs:
         shell: pwsh
         run: ./scripts/test_release_validation.ps1
 
-      - name: Verify release packaging build
-        run: cargo build --release --locked -p qt6-app -p qt6-updater
+      - name: Verify release packaging build (updater first: app embeds it as fallback)
+        run: |
+          cargo build --release --locked -p qt6-updater
+          cargo build --release --locked -p qt6-app
 
       - name: Privacy scan (no PII dumps, installers, logs, or local paths tracked)
         shell: pwsh

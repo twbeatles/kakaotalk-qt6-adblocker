@@ -29,6 +29,15 @@ pub fn run_self_check(cli: &Cli) {
     } else {
         update::MANIFEST_URL.to_string()
     };
+    // 업데이터 출처: 옆 폴더 사본·내장 사본·없음. 없으면 업데이트 설치 불가.
+    let updater = {
+        let exe = std::env::current_exe().unwrap_or_default();
+        match update::helper_source(&exe) {
+            update::UpdaterSource::Adjacent => "adjacent",
+            update::UpdaterSource::Embedded => "embedded",
+            update::UpdaterSource::Missing => "missing (update install unavailable)",
+        }
+    };
 
     if cli.json {
         println!(
@@ -41,6 +50,7 @@ pub fn run_self_check(cli: &Cli) {
                 "profile": profile_status,
                 "app_version": config::VERSION,
                 "update_channel": update_channel,
+                "updater": updater,
                 "rea": "NOT_RUN",
                 "mode": "layout-default",
                 "reflow_bundled": reflow_bundled,
@@ -54,6 +64,7 @@ pub fn run_self_check(cli: &Cli) {
         println!("target_processes(KakaoTalkUI.exe): {targets}");
         println!("profile: {profile_status}");
         println!("update_channel: {update_channel}");
+        println!("updater: {updater}");
         println!("rea: NOT_RUN (runtime observation only)");
         println!("default_mode: layout-reflow; bundled_runtime: {reflow_bundled}");
     }

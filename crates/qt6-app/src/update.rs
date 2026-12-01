@@ -19,7 +19,8 @@ pub use http::{check_for_update, download_and_verify, sha256_hex};
 pub use manifest::{expected_artifact_url, is_valid_artifact_url, parse_and_verify_manifest};
 pub use model::{MANIFEST_URL, RELEASE_DOWNLOAD_PREFIX, StagedUpdate, USER_AGENT, UpdateManifest};
 pub use staging::{
-    UpdateLock, acquire_update_lock, apply_update, discard_staged, end_update, launch_helper,
+    UpdateLock, UpdaterSource, acquire_update_lock, apply_update, discard_staged,
+    embedded_updater_available, end_update, ensure_staged_helper, helper_source, launch_helper,
     prepare_update, relaunch_args_from, resolve_helper, stage_helper, sweep_stale_install_temps,
     sweep_stale_staging, try_begin_update, unique_staging_path, unix_now, update_in_progress,
     update_lock_path,

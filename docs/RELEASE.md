@@ -54,7 +54,8 @@ cargo run -p qt6-app --example sign_update -- --key-file $env:USERPROFILE\.qt6ad
 
 1. `Cargo.toml` 버전 확인·갱신 (이미 맞으면 그대로 둔다)
 2. `scripts/build_native_reflow.ps1` 실행 (MSVC 필요)
-3. `cargo build --release -p qt6-app -p qt6-updater`
+3. `cargo build --release -p qt6-updater` 후 `cargo build --release -p qt6-app`
+   (업데이터를 먼저 빌드해야 앱에 내장 폴백으로 들어간다)
 4. EXE의 sha256/size로 `update.json` 페이로드 생성 후 비밀키로 서명
    (`cargo run -p qt6-app --example sign_update` 사용, canonical JSON은 코드와 바이트 동일)
 5. 저장소 루트 `update.json` 갱신 + `cargo test committed_update_json` 수준 검증

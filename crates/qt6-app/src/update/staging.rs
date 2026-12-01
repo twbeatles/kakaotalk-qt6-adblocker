@@ -20,7 +20,10 @@ pub mod launch;
 pub mod lock;
 pub mod sweep;
 
-pub use helper::{relaunch_args_from, resolve_helper, stage_helper, unique_staging_path, unix_now};
+pub use helper::{
+    UpdaterSource, embedded_updater_available, ensure_staged_helper, helper_source,
+    relaunch_args_from, resolve_helper, stage_helper, unique_staging_path, unix_now,
+};
 pub use launch::{apply_update, discard_staged, launch_helper, prepare_update};
 pub use lock::{
     UpdateLock, acquire_update_lock, end_update, try_begin_update, update_in_progress,

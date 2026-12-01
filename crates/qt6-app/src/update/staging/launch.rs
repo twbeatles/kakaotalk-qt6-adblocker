@@ -5,7 +5,7 @@
 
 use super::super::error::UpdateError;
 use super::super::model::{StagedUpdate, UpdateManifest};
-use super::helper::{relaunch_args_from, resolve_helper, stage_helper, verify_helper_protocol};
+use super::helper::{relaunch_args_from, verify_helper_protocol};
 use super::lock::acquire_update_lock;
 use super::sweep::{sweep_stale_install_temps, sweep_stale_staging};
 
@@ -53,14 +53,9 @@ pub fn prepare_update(
     if let Some(dir) = current_exe.parent() {
         sweep_stale_install_temps(dir);
     }
-    let helper_src = match resolve_helper(&current_exe) {
-        Ok(h) => h,
-        Err(e) => {
-            drop(lock);
-            return Err(e);
-        }
-    };
-    let helper = match stage_helper(&helper_src) {
+    // 옆 폴더 사본 우선, 없으면 앱 내장 사본으로 복구한다.
+    // 호환성은 아래 프로토콜 프로브가 보증한다.
+    let helper = match super::helper::ensure_staged_helper(&current_exe) {
         Ok(h) => h,
         Err(e) => {
             drop(lock);

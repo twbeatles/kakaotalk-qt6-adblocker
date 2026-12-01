@@ -94,11 +94,13 @@ try {
         Write-Host '==> native helper build'
         & (Join-Path $repoRoot 'scripts/build_native_reflow.ps1')
         if ($LASTEXITCODE -ne 0) { throw 'native helper build failed' }
-        Write-Host '==> cargo build --release'
+        Write-Host '==> cargo build --release (updater first: app embeds it as fallback)'
         & {
             # cargo의 stderr 진행 출력이 Stop과 만나 종료 오류로 바뀌지 않게 내린다.
             $ErrorActionPreference = 'Continue'
-            cargo build --release -p qt6-app -p qt6-updater
+            cargo build --release -p qt6-updater
+            if ($LASTEXITCODE -ne 0) { throw 'updater build failed' }
+            cargo build --release -p qt6-app
         }
         if ($LASTEXITCODE -ne 0) { throw 'release build failed' }
     }

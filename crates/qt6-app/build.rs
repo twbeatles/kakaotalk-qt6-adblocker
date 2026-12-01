@@ -7,6 +7,7 @@
 
 fn main() {
     embed_reflow_helper();
+    embed_updater();
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() != "windows" {
         return;
     }
@@ -79,4 +80,41 @@ fn embed_reflow_helper() {
         "pub const HELPER_BYTES: &[u8] = &[];\n".to_string()
     };
     std::fs::write(destination, source).expect("write reflow payload include");
+}
+
+/// 업데이트 헬퍼(`qt6-updater.exe`) 내장: 옆 폴더 사본이 지워졌을 때의
+/// 폴백 사본이다. 서명된 설치본의 일부이므로 매니페스트 해시로 무결성이
+/// 보장된다 (별도 서명 불필요).
+///
+/// 빌드 순서 의존성: `qt6-updater`를 먼저 빌드해야 내장된다
+/// (릴리스 절차·CI는 updater-first 순서로 고정). 아직 없으면 빈 바이트를
+/// 넣고 폴백을 비활성화한다 — 다음 빌드 때 파일이 생기면
+/// `rerun-if-changed`로 다시 임베드된다.
+fn embed_updater() {
+    let profile = std::env::var("PROFILE").unwrap_or_else(|_| "debug".into());
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let helper = root.join("target").join(profile).join("qt6-updater.exe");
+    println!("cargo:rerun-if-changed={}", helper.display());
+    let destination =
+        std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("updater_payload.rs");
+    // 병렬 빌드 중 덮어쓰기이면 해시가 깨질 수 있으므로 최소 크기만 확인한다.
+    // 실제 호환성은 실행 전 프로토콜 프로브가 보증한다.
+    let source = match helper.metadata() {
+        Ok(meta) if meta.is_file() && meta.len() >= 1024 => {
+            let helper = helper.canonicalize().expect("updater path");
+            format!(
+                "pub const UPDATER_BYTES: &[u8] = include_bytes!({:?});\n",
+                helper.to_str().expect("updater path must be valid UTF-8")
+            )
+        }
+        _ => {
+            if std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows" {
+                println!(
+                    "cargo:warning=qt6-updater.exe not staged yet; embedded updater fallback disabled"
+                );
+            }
+            "pub const UPDATER_BYTES: &[u8] = &[];\n".to_string()
+        }
+    };
+    std::fs::write(destination, source).expect("write updater payload include");
 }

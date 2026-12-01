@@ -46,8 +46,10 @@ jobs:
         shell: pwsh
         run: ./scripts/build_native_reflow.ps1
 
-      - name: Release build
-        run: cargo build --release -p qt6-app -p qt6-updater
+      - name: Release build (updater first: app embeds it as fallback)
+        run: |
+          cargo build --release -p qt6-updater
+          cargo build --release -p qt6-app
 
       - name: Smoke self-check
         shell: pwsh

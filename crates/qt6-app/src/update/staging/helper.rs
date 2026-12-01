@@ -4,6 +4,8 @@
 //! 위임한다 (DIP).
 
 use std::path::{Path, PathBuf};
+
+include!(concat!(env!("OUT_DIR"), "/updater_payload.rs"));
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -52,9 +54,66 @@ pub fn resolve_helper(current_exe: &Path) -> Result<PathBuf, UpdateError> {
             }
         }
     }
-    Err(UpdateError::Message(
-        "qt6-updater.exe 헬퍼 바이너리를 찾을 수 없습니다. 앱과 같은 폴더에 함께 두세요.".into(),
-    ))
+    Err(UpdateError::Message(format!(
+        "qt6-updater.exe 헬퍼를 찾을 수 없습니다 (확인한 위치: {}). \
+         최신 ZIP을 새로 받아 앱과 같은 폴더에 함께 두세요: \
+         https://github.com/twbeatles/kakaotalk-qt6-adblocker/releases/latest \
+         (백신이 격리했을 수 있으니 격리함도 확인하세요)",
+        current_dir.display()
+    )))
+}
+
+/// 내장 업데이터 가용 여부 (릴리스 빌드에서 임베드됨).
+pub fn embedded_updater_available() -> bool {
+    !UPDATER_BYTES.is_empty()
+}
+
+/// 업데이터 출처 (진단용).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdaterSource {
+    /// 앱과 같은 폴더의 `qt6-updater.exe`.
+    Adjacent,
+    /// 앱에 내장된 사본 (릴리스 빌드).
+    Embedded,
+    /// 없음 (업데이트 설치 불가).
+    Missing,
+}
+
+/// 업데이터 출처를 판정한다. 파일 실행 없이 존재만 확인한다.
+pub fn helper_source(current_exe: &Path) -> UpdaterSource {
+    if resolve_helper(current_exe).is_ok() {
+        UpdaterSource::Adjacent
+    } else if embedded_updater_available() {
+        UpdaterSource::Embedded
+    } else {
+        UpdaterSource::Missing
+    }
+}
+
+/// 내장 사본을 스테이징 경로에 꺼낸다. 내장본이 없거나 손상됐으면 `Err`.
+fn stage_embedded_bytes(bytes: &[u8]) -> Result<PathBuf, UpdateError> {
+    if bytes.len() < 2 || bytes[0] != b'M' || bytes[1] != b'Z' {
+        return Err(UpdateError::Message(
+            "내장 업데이터가 없습니다 (릴리스 빌드가 아닙니다).".into(),
+        ));
+    }
+    let dest = unique_staging_path("qt6-updater", "embedded");
+    std::fs::write(&dest, bytes)
+        .map_err(|err| UpdateError::Message(format!("내장 업데이터 준비 실패: {err}")))?;
+    Ok(dest)
+}
+
+/// 업데이트 헬퍼를 스테이징한다: 옆 폴더 사본 우선, 없으면 내장 사본.
+/// 내장 사본도 없으면 옆 폴더 탐색 실패(복구 안내 포함)를 그대로 돌려준다.
+/// 호환성은 호출자의 프로토콜 프로브(`verify_helper_protocol`)가 보증한다.
+pub fn ensure_staged_helper(current_exe: &Path) -> Result<PathBuf, UpdateError> {
+    match resolve_helper(current_exe) {
+        Ok(helper) => stage_helper(&helper),
+        Err(first_err) => match stage_embedded_bytes(UPDATER_BYTES) {
+            Ok(staged) => Ok(staged),
+            Err(_) => Err(first_err),
+        },
+    }
 }
 
 fn helper_looks_valid(path: &Path) -> bool {
@@ -181,6 +240,58 @@ mod tests {
             "MZ header alone is not protocol compatibility"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_helper_error_names_search_location() {
+        let dir =
+            std::env::temp_dir().join(format!("qt6adb_helper_missing_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = resolve_helper(&dir.join("app.exe"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("qt6-updater.exe"), "{err}");
+        assert!(err.contains(&dir.to_string_lossy().into_owned()), "{err}");
+        assert!(err.contains("releases/latest"), "{err}");
+    }
+
+    #[test]
+    fn empty_or_broken_embedded_bytes_are_rejected() {
+        assert!(stage_embedded_bytes(&[]).is_err());
+        assert!(stage_embedded_bytes(b"not-an-exe").is_err());
+    }
+
+    #[test]
+    fn staged_embedded_bytes_round_trip() {
+        let bytes = b"MZ-fake-updater";
+        let path = stage_embedded_bytes(bytes).expect("stage");
+        assert_eq!(std::fs::read(&path).expect("read back"), bytes);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn helper_source_and_ensure_follow_embedded_availability() {
+        let missing =
+            std::env::temp_dir().join(format!("qt6adb_helper_nodir_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&missing);
+        let app = missing.join("app.exe");
+        let expected = if embedded_updater_available() {
+            UpdaterSource::Embedded
+        } else {
+            UpdaterSource::Missing
+        };
+        assert_eq!(helper_source(&app), expected);
+        match ensure_staged_helper(&app) {
+            Ok(staged) => {
+                assert!(embedded_updater_available());
+                assert!(staged.exists());
+                let _ = std::fs::remove_file(staged);
+            }
+            Err(err) => {
+                assert!(!embedded_updater_available());
+                assert!(err.to_string().contains("qt6-updater.exe"), "{err}");
+            }
+        }
     }
 
     #[test]
