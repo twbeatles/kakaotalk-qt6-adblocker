@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "qt6-app"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "base64",
  "clap",
@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "qt6-core"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "serde",
  "serde_json",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "qt6-engine"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "crossbeam-channel",
  "hex",
@@ -468,7 +468,7 @@ dependencies = [
 
 [[package]]
 name = "qt6-updater"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "clap",
  "hex",
@@ -480,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "qt6-win32"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "crossbeam-channel",
  "qt6-core",
