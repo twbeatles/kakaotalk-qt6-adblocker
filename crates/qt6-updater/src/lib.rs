@@ -44,6 +44,7 @@ pub(crate) use hash::sha256_file;
 pub use install::{discard_replacement, update_executable, update_executable_with};
 pub use options::UpdateOptions;
 pub use process::{
-    RELAUNCH_EARLY_EXIT_GRACE, relaunch_previous, should_relaunch_previous, wait_for_process_exit,
+    RELAUNCH_EARLY_EXIT_GRACE, is_process_alive, relaunch_previous, should_relaunch_previous,
+    wait_for_process_exit,
 };
 pub use readiness::{READINESS_DWELL, signal_update_readiness_if_requested};

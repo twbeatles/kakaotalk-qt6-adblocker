@@ -82,9 +82,7 @@ impl AppSettings {
             .lock()
             .map_err(|_| std::io::Error::other("settings lock poisoned"))?;
         #[cfg(windows)]
-        let _process = qt6_win32::ConfigMutex::acquire_named(windows::core::w!(
-            "Local\\KakaoTalkQt6AdBlocker_Settings"
-        ))?;
+        let _process = qt6_win32::ConfigMutex::acquire_cross_session().map(|(guard, _)| guard)?;
         // Never overwrite unreadable existing settings with defaults.
         match std::fs::read(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),

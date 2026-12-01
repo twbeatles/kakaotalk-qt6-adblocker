@@ -117,6 +117,8 @@ mod tests {
         assert_eq!(route(&["--tray"], true), (true, true, true));
         // `--tray --shadow` → 트레이 상주, 변경 없음.
         assert_eq!(route(&["--tray", "--shadow"], false), (true, false, true));
+        // `--watch --shadow` → 콘솔 상주, 변경 없음 (관찰 전용).
+        assert_eq!(route(&["--watch", "--shadow"], true), (true, false, false));
     }
 
     #[test]

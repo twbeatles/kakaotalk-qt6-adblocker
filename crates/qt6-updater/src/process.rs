@@ -62,6 +62,41 @@ pub fn should_relaunch_previous(err: &HelperError) -> bool {
     !matches!(err, HelperError::WaitTimeout(_))
 }
 
+/// 프로세스가 살아있는지 (종료 확인용).
+/// 대기 시간 초과 시점에 대상이 이미 죽었으면, 일반 실패와 같이 이전 버전을
+/// 다시 시작해도 된다 (부모 종료 직후라 타이밍상 타임아웃이 날 수 있다).
+pub fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        unsafe {
+            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let alive = process_alive_by_handle(handle);
+            let _ = CloseHandle(handle);
+            alive
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+#[cfg(windows)]
+fn process_alive_by_handle(handle: windows::Win32::Foundation::HANDLE) -> bool {
+    use windows::Win32::System::Threading::GetExitCodeProcess;
+    // STILL_ACTIVE (259): 종료 코드가 이것이면 아직 실행 중이다.
+    const STILL_ACTIVE: u32 = 259;
+    let mut code = 0u32;
+    unsafe { GetExitCodeProcess(handle, &mut code).is_ok() && code == STILL_ACTIVE }
+}
+
 /// 재실행 직후 조기 종료를 감지하는 유예 시간.
 /// spawn 성공 직후 죽는 바이너리를 "성공"으로 보고하지 않기 위함이다.
 pub const RELAUNCH_EARLY_EXIT_GRACE: Duration = Duration::from_secs(2);
@@ -124,6 +159,24 @@ mod tests {
             Path::new(&comspec),
             &["/c".to_string(), "exit 3".to_string()],
         ));
+    }
+
+    #[test]
+    fn wait_timeout_alone_never_allows_relaunch() {
+        assert!(!should_relaunch_previous(&HelperError::WaitTimeout(1)));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn liveness_probe_rejects_reserved_pids() {
+        assert!(!is_process_alive(0));
+        assert!(!is_process_alive(u32::MAX));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn liveness_probe_sees_current_process() {
+        assert!(is_process_alive(std::process::id()));
     }
 
     /// 유예 시간을 넘겨 살아남은 이전 버전은 성공으로 보고한다.

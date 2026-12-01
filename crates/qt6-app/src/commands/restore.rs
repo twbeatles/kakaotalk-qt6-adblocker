@@ -65,12 +65,7 @@ pub fn run_restore(profile: &LayoutProfile, cli: &Cli, exit_after: bool) {
         let live = qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE);
         // 구세대 퇴역: 상주 경로와 같은 기준으로 닫아, 단발 복원 반복 시
         // 같은 NotOwned 항목이 다시 저장·재보고되며 저널이 커지는 것을 막는다.
-        let mut records = prepare_restore_journal(
-            &mut engine.journal,
-            current_pid,
-            current_start,
-            live.as_ref(),
-        );
+        let mut records = engine.prepare_generation(current_pid, current_start, live.as_ref());
         records.extend(engine.restore(&mut backend, current_pid, current_start));
         let save_err = engine
             .save_journal(&paths.journal_file)
@@ -128,23 +123,6 @@ pub fn run_restore(profile: &LayoutProfile, cli: &Cli, exit_after: bool) {
     }
 }
 
-#[cfg(windows)]
-fn prepare_restore_journal(
-    journal: &mut qt6_engine::RestoreJournal,
-    pid: u32,
-    start: u64,
-    live: Option<&std::collections::HashSet<i64>>,
-) -> Vec<qt6_engine::RestoreRecord> {
-    let mut records = live
-        .map(|pids| journal.prune_dead_entries(pid, pids))
-        .unwrap_or_default();
-    // Missing/unknown target identity is not evidence of a new generation.
-    if pid != 0 && start != 0 {
-        records.extend(journal.retire_stale_generations(pid, start));
-    }
-    records
-}
-
 /// 종료 코드 판정: 저널 실패·저장 실패·리플로우 미확인 중 하나라도 있으면 5.
 /// `--off`와 `--restore-and-exit` 양쪽 종료 경로가 공유한다.
 #[cfg(windows)]
@@ -159,19 +137,23 @@ mod tests {
     #[test]
     fn unknown_target_keeps_recovery_records_until_identity_is_known() {
         for (pid, start) in [(0, 0), (42, 0)] {
-            let mut journal = qt6_engine::RestoreJournal::new();
-            journal.record_hide(77, 42, 123, "Qt6QWindowIcon", true, 1);
-            assert!(prepare_restore_journal(&mut journal, pid, start, None).is_empty());
-            assert_eq!(journal.pending().len(), 1);
+            let mut engine = qt6_engine::Engine::new();
+            engine
+                .journal
+                .record_hide(77, 42, 123, "Qt6QWindowIcon", true, 1);
+            assert!(engine.prepare_generation(pid, start, None).is_empty());
+            assert_eq!(engine.journal.pending().len(), 1);
         }
-        let mut journal = qt6_engine::RestoreJournal::new();
-        journal.record_hide(77, 42, 123, "Qt6QWindowIcon", true, 1);
+        let mut engine = qt6_engine::Engine::new();
+        engine
+            .journal
+            .record_hide(77, 42, 123, "Qt6QWindowIcon", true, 1);
         let empty = std::collections::HashSet::new();
         assert_eq!(
-            prepare_restore_journal(&mut journal, 0, 0, Some(&empty))[0].status,
+            engine.prepare_generation(0, 0, Some(&empty))[0].status,
             qt6_engine::RestoreStatus::AlreadyGone
         );
-        assert!(journal.pending().is_empty());
+        assert!(engine.journal.pending().is_empty());
     }
 
     #[test]

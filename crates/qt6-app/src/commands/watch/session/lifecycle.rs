@@ -125,10 +125,8 @@ impl WatchSession {
                 self.start = qt6_win32::process_start_time(self.pid).unwrap_or(0);
                 // 구세대 저널 정리: 현 세대가 복원할 수 없는 항목은
                 // NotOwned으로 종료하고 보고는 teardown에 합친다.
-                let retired = self
-                    .engine
-                    .journal
-                    .retire_stale_generations(self.pid, self.start);
+                // (`live` 없음 → prune 생략, 퇴역만 수행.)
+                let retired = self.engine.prepare_generation(self.pid, self.start, None);
                 if !retired.is_empty() {
                     println!(
                         "watch: retired {} stale journal entries from previous generation",
@@ -172,9 +170,17 @@ impl WatchSession {
     #[cfg(windows)]
     pub(crate) fn announce_unverified_build(&mut self) {
         self.last_status = UNVERIFIED_BUILD_STATUS.to_string();
+        // 지문(파일명·해시·서명자)을 남긴다: 새 카카오톡 릴리스의 핀 후보가 된다.
+        // 자동 신뢰는 하지 않는다 (서명자 신뢰 판정은 verifier가 수행).
+        let observed = crate::runtime::observe_build(self.pid)
+            .map(|o| crate::runtime::describe_observed(&o))
+            .unwrap_or_else(|| "identity unavailable".to_string());
         qt6_app::log::log_event(
             &self.paths.log_file,
-            &format!("unverified build pid={}: observe only", self.pid),
+            &format!(
+                "unverified build pid={}: {observed} — observe only",
+                self.pid
+            ),
         );
         if let Some((t, _)) = &self.tray {
             t.notify("카카오톡 Qt6 광고 차단기", UNVERIFIED_BUILD_STATUS);

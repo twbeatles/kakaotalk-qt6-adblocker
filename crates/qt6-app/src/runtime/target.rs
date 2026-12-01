@@ -20,6 +20,48 @@ pub fn discover_target_pid() -> Option<u32> {
 /// 파일 해시 캐시 (경로·크기·mtime 키).
 /// 해시는 파일 바이트의 순수 함수이므로 메타데이터 일치 시 재사용한다.
 /// 서명 유효성은 시간 의존적일 수 있어 캐시하지 않는다.
+/// 검증 실패 시 기록용 관측 식별자. 경로 전체는 남기지 않는다
+/// (사용자명 등 PII 차단): 파일명·해시·서명자만으로 프로파일 판정에 충분하다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedBuild {
+    pub exe_name: String,
+    pub sha256: String,
+    pub signer: Option<String>,
+}
+
+/// 실행 중 프로세스의 빌드 식별자를 관측한다. 검증 판정과 무관하게,
+/// 미검증 빌드의 지문(새 카카오톡 릴리스의 핀 후보)을 남기기 위해 쓴다.
+#[cfg(windows)]
+pub fn observe_build(pid: u32) -> Option<ObservedBuild> {
+    let exe_path = qt6_win32::image_path_of_pid(pid)?;
+    let exe_name = exe_path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_string();
+    if exe_name.is_empty() {
+        return None;
+    }
+    let sha256 = sha256_file_cached(&exe_path)?;
+    let signer = qt6_win32::embedded_signature_signer(&exe_path);
+    Some(ObservedBuild {
+        exe_name,
+        sha256,
+        signer,
+    })
+}
+
+/// 로그용 한 줄 요약 (민감정보 없음: 해시·서명자·파일명만).
+#[cfg(windows)]
+pub fn describe_observed(observed: &ObservedBuild) -> String {
+    format!(
+        "exe={} sha256={} signer={}",
+        observed.exe_name,
+        observed.sha256,
+        observed.signer.as_deref().unwrap_or("none"),
+    )
+}
+
 #[cfg(windows)]
 static HASH_CACHE: std::sync::Mutex<Option<(String, u64, std::time::SystemTime, String)>> =
     std::sync::Mutex::new(None);
@@ -167,6 +209,9 @@ pub fn inspect_build(profile: &LayoutProfile, pid: u32) -> serde_json::Value {
     let signer_trusted = signer.as_deref().is_some_and(|s| profile.trusts_signer(s));
     serde_json::json!({
         "exe_file_name": file_name,
+        // 관측 해시 자체: 새 릴리스의 프로파일 핀 후보 (`docs/PROFILE_UPDATE.md`).
+        // 공인 바이너리 해시라 PII가 아니다.
+        "observed_sha256": sha,
         "hash_match": hash_match,
         "signature_valid": signer.is_some(),
         "signer": signer,
@@ -191,6 +236,24 @@ mod tests {
     fn quick_verify_rejects_dead_pid() {
         // 존재하지 않는 pid는 변경 감지 실패(false)다.
         assert!(!quick_verify_build(&profile(), 0));
+    }
+
+    #[test]
+    fn observe_build_reports_self_without_paths() {
+        // 보안: 전체 경로는 절대 포함하지 않는다 (사용자명 등 PII 차단).
+        let observed = observe_build(std::process::id()).expect("self observable");
+        assert!(!observed.exe_name.is_empty());
+        assert!(!observed.exe_name.contains(['\\', '/']));
+        assert_eq!(observed.sha256.len(), 64);
+        assert!(observed.sha256.chars().all(|c| c.is_ascii_hexdigit()));
+        let line = describe_observed(&observed);
+        assert!(line.contains(&observed.exe_name));
+        assert!(line.contains(&observed.sha256));
+    }
+
+    #[test]
+    fn observe_build_rejects_dead_pid() {
+        assert!(observe_build(0).is_none());
     }
 
     #[test]

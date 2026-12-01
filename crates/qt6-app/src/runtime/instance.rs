@@ -11,7 +11,14 @@ pub fn guard_single_instance() {
     #[cfg(windows)]
     {
         match acquire_instance(resume_wait()) {
-            Ok(_guard) => {
+            Ok((_guard, scope)) => {
+                // Global 확보 실패 시 세션 범위로만 보호되므로 기록한다.
+                if scope == qt6_win32::MutexScope::Local {
+                    qt6_app::log::log_event(
+                        &qt6_app::config::runtime_paths().log_file,
+                        "single instance: Global namespace unavailable; session-local guard only",
+                    );
+                }
                 // 프로세스 종료까지 유지해야 하므로 의도적으로 해제하지 않는다.
                 std::mem::forget(_guard);
             }
@@ -36,14 +43,15 @@ fn resume_wait() -> std::time::Duration {
 }
 
 /// `wait` 동안 단일 인스턴스 뮤텍스 확보를 다시 시도한다 (0이면 1회).
+/// 상주가 보유한 가드(Global 우선)와 같은 네임스페이스를 확인한다.
 #[cfg(windows)]
 fn acquire_instance(
     wait: std::time::Duration,
-) -> Result<qt6_win32::InstanceMutex, qt6_win32::AlreadyRunning> {
+) -> Result<(qt6_win32::InstanceMutex, qt6_win32::MutexScope), qt6_win32::AlreadyRunning> {
     let deadline = std::time::Instant::now() + wait;
     loop {
-        match qt6_win32::InstanceMutex::acquire() {
-            Ok(guard) => return Ok(guard),
+        match qt6_win32::InstanceMutex::acquire_cross_session() {
+            Ok(pair) => return Ok(pair),
             Err(busy) if std::time::Instant::now() >= deadline => return Err(busy),
             Err(_) => std::thread::sleep(std::time::Duration::from_millis(200)),
         }
@@ -108,7 +116,7 @@ pub fn stop_running_watcher(wait: std::time::Duration, hold: bool) -> std::io::R
             std::mem::forget(guard);
         }
     };
-    if let Ok(guard) = qt6_win32::InstanceMutex::acquire() {
+    if let Ok((guard, _)) = qt6_win32::InstanceMutex::acquire_cross_session() {
         keep(guard);
         return Ok(StopOutcome::NotRunning);
     }
@@ -120,7 +128,7 @@ pub fn stop_running_watcher(wait: std::time::Duration, hold: bool) -> std::io::R
     let deadline = std::time::Instant::now() + wait;
     loop {
         std::thread::sleep(std::time::Duration::from_millis(250));
-        if let Ok(guard) = qt6_win32::InstanceMutex::acquire() {
+        if let Ok((guard, _)) = qt6_win32::InstanceMutex::acquire_cross_session() {
             keep(guard);
             return Ok(StopOutcome::Stopped);
         }

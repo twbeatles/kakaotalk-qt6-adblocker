@@ -247,6 +247,11 @@ impl RestoreJournal {
 
     /// 숨기기 직전 상태 기록. 이미 기록된 창은 첫 스냅샷 유지(R06).
     /// 반환값: 새로 기록했으면 true, 기존 항목이면 false.
+    ///
+    /// 중복 판정에는 프로세스 세대가 포함된다: 같은 `(hwnd, pid)`라도
+    /// `process_start`가 다르면 다른 세대의 다른 창 재사용으로 보고 새로
+    /// 기록한다. 세대 구분 없이 덮으면 현 세대의 은닉이 구세대 항목에 묶여
+    /// 이후 복원 펜스에 걸린다.
     pub fn record_hide(
         &mut self,
         hwnd: i64,
@@ -256,11 +261,9 @@ impl RestoreJournal {
         was_visible: bool,
         now_ms: u64,
     ) -> bool {
-        if self
-            .entries
-            .iter()
-            .any(|e| e.hwnd == hwnd && e.pid == pid && !e.restored)
-        {
+        if self.entries.iter().any(|e| {
+            e.hwnd == hwnd && e.pid == pid && e.process_start == process_start && !e.restored
+        }) {
             return false;
         }
         self.entries.push(JournalEntry {
@@ -277,12 +280,20 @@ impl RestoreJournal {
         true
     }
 
-    pub fn bind_identity(&mut self, hwnd: i64, stamp: u64, owner: i64) {
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.hwnd == hwnd && !e.restored)
-        {
+    /// 은닉 직후 관측한 창 식별자를 같은 세대의 항목에만 묶는다.
+    /// 세대를 확인하지 않고 `hwnd`만으로 찾으면, PID·HWND가 재사용된 새 창의
+    /// 식별자가 죽은 세대의 항목을 덮어써 복원이 영구히 막힌다.
+    pub fn bind_identity(
+        &mut self,
+        hwnd: i64,
+        pid: u32,
+        process_start: u64,
+        stamp: u64,
+        owner: i64,
+    ) {
+        if let Some(entry) = self.entries.iter_mut().find(|e| {
+            e.hwnd == hwnd && e.pid == pid && e.process_start == process_start && !e.restored
+        }) {
             entry.window_stamp = Some(stamp);
             entry.owner = Some(owner);
         }
@@ -406,5 +417,39 @@ impl RestoreJournal {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_hide_keys_duplicate_check_to_process_generation() {
+        let mut journal = RestoreJournal::new();
+        assert!(journal.record_hide(77, 42, 100, "C", true, 1));
+        // 같은 세대 중복은 거부된다 (첫 스냅샷 유지, R06).
+        assert!(!journal.record_hide(77, 42, 100, "C", true, 2));
+        assert_eq!(journal.pending().len(), 1);
+        // PID·HWND가 같아도 세대가 다르면 다른 창의 재사용으로 보고 새로 기록한다.
+        assert!(journal.record_hide(77, 42, 200, "C", true, 3));
+        assert_eq!(journal.pending().len(), 2);
+    }
+
+    #[test]
+    fn bind_identity_never_touches_other_generations() {
+        let mut journal = RestoreJournal::new();
+        assert!(journal.record_hide(77, 42, 100, "C", true, 1));
+        assert!(journal.record_hide(77, 42, 200, "C", true, 2));
+        // 구세대 식별자로 바인드해도 아무 항목도 바뀌지 않는다.
+        journal.bind_identity(77, 42, 999, 0xABCD, 7);
+        assert!(journal.pending().iter().all(|e| e.window_stamp.is_none()));
+        // 현세대 바인드는 해당 항목에만 적용된다.
+        journal.bind_identity(77, 42, 200, 0xABCD, 7);
+        let pending = journal.pending();
+        assert_eq!(pending.len(), 2);
+        assert!(pending[0].window_stamp.is_none());
+        assert_eq!(pending[1].window_stamp, Some(0xABCD));
+        assert_eq!(pending[1].owner, Some(7));
     }
 }

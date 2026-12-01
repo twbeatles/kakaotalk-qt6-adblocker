@@ -13,7 +13,24 @@ int qt_run_on_gui(HWND hwnd, qt_work_fn work, void *ctx) {
     (void)hwnd;
     return work(ctx);
 }
+static int deep_mode = 0;
+
 int qt_walk(ReflowNode *nodes, int *count, int *incomplete) {
+    if (deep_mode) {
+        /* 24-deep chain, 60-char class names, incomplete walk: exercises
+         * describe_deepest's bound (N-001 regression). The old accounting
+         * walked `at` out of the 512-byte buffer here. */
+        for (int i = 0; i < 24; i++) {
+            memset(&nodes[i], 0, sizeof(nodes[i]));
+            nodes[i].ptr = (uint64_t)(0x5000 + i);
+            nodes[i].parent = i - 1;
+            memset(nodes[i].cls, 'C', 60);
+            nodes[i].cls[60] = 0;
+        }
+        *count = 24;
+        *incomplete = 1;
+        return 0;
+    }
     memset(nodes, 0, 5 * sizeof(*nodes));
     canned_valid(nodes);
     nodes[3].ptr = current_loader;
@@ -74,6 +91,14 @@ int main(void) {
         if (ReflowOp(&block) != RES_NOT_VISIBLE || writes != before || block.loader_ptr != 0)
             return 6;
     }
+    deep_mode = 1;
+    memset(&block, 0, sizeof(block));
+    block.op = OP_INSPECT;
+    if (ReflowOp(&block) != RES_INCOMPLETE)
+        return 7;
+    if (strstr(block.json, "incomplete") == NULL)
+        return 7;
+    deep_mode = 0;
     puts("{\"payload_selftest\":\"ok\"}");
     return 0;
 }

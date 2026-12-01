@@ -42,6 +42,13 @@ impl ImagePins {
     }
 }
 
+/// 레이아웃 헬퍼 복원 응답 대기 (정상 종료 경로).
+pub const RESTORE_WAIT: Duration = Duration::from_secs(15);
+/// 강제 종료(콘솔 닫기·로그오프·OS 종료) 경로의 복원 응답 대기.
+/// 콘솔 제어 핸들러의 유예(`CLOSE_EVENT_GRACE` 4.5초) 안에 끝나야 하므로
+/// 정상 경로보다 짧다. 초과분은 다음 시작의 비정상 종료 감지가 흡수한다.
+pub const FORCED_CLOSE_WAIT: Duration = Duration::from_secs(4);
+
 #[derive(Default)]
 pub struct ReflowRuntime {
     child: Option<Child>,
@@ -182,17 +189,26 @@ impl ReflowRuntime {
     }
 
     /// `stop`과 같되, 복원 응답을 기다리는 동안 100ms마다 `idle`을 호출한다.
-    pub fn stop_with(&mut self, mut idle: impl FnMut()) -> Result<(), String> {
+    pub fn stop_with(&mut self, idle: impl FnMut()) -> Result<(), String> {
+        self.stop_with_deadline(RESTORE_WAIT, idle)
+    }
+
+    /// `stop_with`과 같되, 복원 응답 대기 제한을 호출자가 정한다.
+    /// 강제 종료 경로에서는 OS 유예 안에 끝나야 하므로 짧은 deadline을 쓴다.
+    pub fn stop_with_deadline(
+        &mut self,
+        deadline: Duration,
+        mut idle: impl FnMut(),
+    ) -> Result<(), String> {
         let Some(child) = &mut self.child else {
             return Ok(());
         };
         if child.try_wait().map_err(|e| e.to_string())?.is_none() {
-            fs::write(
-                self.control_dir.join("qt-reflow.stop"),
-                b"restore-and-detach",
-            )
-            .map_err(|e| e.to_string())?;
-            let deadline = Instant::now() + Duration::from_secs(15);
+            // 자신의 세션만 깨운다: 제어 디렉터리를 공유하는 다른 세션 헬퍼는
+            // 이 파일을 무시한다 (레거시 내용은 브로드캐스트).
+            super::state::write_stop_for_session(&self.control_dir, &self.session_id)
+                .map_err(|e| e.to_string())?;
+            let deadline = Instant::now() + deadline;
             loop {
                 if child.try_wait().map_err(|e| e.to_string())?.is_some() {
                     break;
@@ -229,10 +245,7 @@ impl Drop for ReflowRuntime {
         // 중지 요청 후 kill하고 기다리지 않는다. 복원 없이 끝난 흔적은 다음
         // 시작의 비정상 종료 감지가 흡수한다.
         if let Some(child) = &mut self.child {
-            let _ = fs::write(
-                self.control_dir.join("qt-reflow.stop"),
-                b"restore-and-detach",
-            );
+            let _ = super::state::write_stop_for_session(&self.control_dir, &self.session_id);
             let _ = child.kill();
         }
         self.child = None;

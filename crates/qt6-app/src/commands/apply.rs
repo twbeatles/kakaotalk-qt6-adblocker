@@ -21,8 +21,8 @@ pub fn run_apply(profile: &LayoutProfile, cli: &Cli) {
             exit_code_for(6);
         };
         // I15: 설정 트랜잭션 직렬화. 5초 대기 후에도 못 잡으면 중단.
-        let _config_guard = match qt6_win32::ConfigMutex::acquire() {
-            Ok(g) => g,
+        let (_config_guard, config_scope) = match qt6_win32::ConfigMutex::acquire_cross_session() {
+            Ok(pair) => pair,
             Err(_) => {
                 eprintln!(
                     "error: configuration is busy (tray watcher holds it; stop the watcher first with --stop)"
@@ -31,6 +31,16 @@ pub fn run_apply(profile: &LayoutProfile, cli: &Cli) {
             }
         };
         if !crate::runtime::verify_current_build(profile, pid) {
+            // 지문을 남긴다: 새 릴리스의 핀 후보 (`docs/PROFILE_UPDATE.md` 참조).
+            if let Some(observed) = crate::runtime::observe_build(pid) {
+                qt6_app::log::log_event(
+                    &qt6_app::config::runtime_paths().log_file,
+                    &format!(
+                        "unverified build pid={pid}: {} — no touch",
+                        crate::runtime::describe_observed(&observed)
+                    ),
+                );
+            }
             eprintln!("error: unverified build (hash/signature/path mismatch) — no touch");
             exit_code_for(3);
         }
@@ -46,7 +56,27 @@ pub fn run_apply(profile: &LayoutProfile, cli: &Cli) {
         engine.profile_rule = Some(profile.rules.bottom_banner.clone());
         engine.profile_allows_mutation = profile.allow_mutation;
         let paths = qt6_app::config::runtime_paths();
+        if config_scope == qt6_win32::MutexScope::Local {
+            qt6_app::log::log_event(
+                &paths.log_file,
+                "apply: config guard is session-local only (Global unavailable)",
+            );
+        }
         engine.load_journal(&paths.journal_file);
+        // 구세대 정리: 이전 프로세스가 남긴 미복원 항목을 적용 전에 닫는다.
+        // 정리하지 않으면 PID·HWND 재사용 시 현 세대의 은닉이 구세대 항목에
+        // 묶여 이후 복원이 영구히 건너뛰어진다.
+        let live = qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE);
+        let retired = engine.prepare_generation(pid, start, live.as_ref());
+        if !retired.is_empty() {
+            qt6_app::log::log_event(
+                &paths.log_file,
+                &format!(
+                    "apply: retired {} stale journal entries before apply",
+                    retired.len()
+                ),
+            );
+        }
         // I16: 이전 실행분이 같은 프로세스에서 다시 보이면 재등장 기록.
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -95,6 +125,7 @@ pub fn run_apply(profile: &LayoutProfile, cli: &Cli) {
                 "mutations": outcome.mutations,
                 "profile_override": outcome.profile_override,
                 "respawns_detected": respawns,
+                "retired_stale": retired.len(),
                 "conflicting_mutators": conflicts.iter().map(|(p, n)| serde_json::json!({"pid": p, "image": n})).collect::<Vec<_>>(),
                 "journal": paths.journal_file,
                 "journal_save_error": save_err,

@@ -240,12 +240,37 @@ static int write_text_file(const wchar_t *dir, const char *leaf, const char *tex
     return 0;
 }
 
-static int stop_requested(const wchar_t *dir) {
+/* Session-scoped stop check. The stop file carries the session id it targets,
+ * so one session's teardown never detaches another session's helper through
+ * the shared control dir. A legacy "restore-and-detach" file (manual --stop,
+ * older launchers, unknown writers) still detaches every holder, and an
+ * unreadable stop file fails safe toward detaching. */
+static int stop_for_session(const wchar_t *dir, const char *session) {
     wchar_t path[32768];
-    DWORD attrs;
+    HANDLE f;
+    DWORD got = 0;
+    char content[256];
+    size_t len;
     join_path_a(path, 32767, dir, REFLOW_STOP_FILE);
-    attrs = GetFileAttributesW(path);
-    return attrs != INVALID_FILE_ATTRIBUTES;
+    f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE)
+        return 0;
+    if (!ReadFile(f, content, sizeof(content) - 1, &got, NULL)) {
+        CloseHandle(f);
+        return 1;
+    }
+    CloseHandle(f);
+    len = (size_t)got;
+    while (len > 0 && (content[len - 1] == '\n' || content[len - 1] == '\r'
+                       || content[len - 1] == ' ' || content[len - 1] == '\t'))
+        len--;
+    content[len] = 0;
+    if (strcmp(content, REFLOW_STOP_CONTENT) == 0)
+        return 1;
+    if (session != NULL && session[0] != 0 && strcmp(content, session) == 0)
+        return 1;
+    return 0;
 }
 
 /* ---------------- target verification ---------------- */
@@ -844,6 +869,24 @@ int wmain(int argc, wchar_t **argv) {
         fprintf(stderr, "cannot open target process\n");
         return 1;
     }
+    /* PID recycle fence: re-resolve the image for the opened PID and require
+     * the pinned executable again before injecting. The window between
+     * verified_image and here is small, but a recycled PID must never lead
+     * into a foreign process. A recycled PID running the same verified
+     * KakaoTalk build converges through the payload fences. */
+    {
+        wchar_t now[32768];
+        const char *pin = (o.pin_exe[0] != 0) ? o.pin_exe : PIN_EXE_SHA256;
+        if (image_path_of(pid, now, 32767) != 0
+            || _wcsicmp(base_name(now), L"kakaotalkui.exe") != 0
+            || !hash_matches_file(now, pin)) {
+            fprintf(stderr, "target image changed after verification; refusing to inject\n");
+            CloseHandle(target);
+            if (parent != NULL)
+                CloseHandle(parent);
+            return 1;
+        }
+    }
     if (inject_payload(target, dll_path, &sess) != 0)
         return 1;
     memset(&insp, 0, sizeof(insp));
@@ -912,7 +955,11 @@ int wmain(int argc, wchar_t **argv) {
                              ",\"before\":%s,\"after\":%s,\"status\":\"%s\",\"geometry_verified\":true",
                              before.json_len ? before.json : "null", after.json_len ? after.json : "null",
                              ST_APPLIED);
-            (void)n;
+            if (n < 0 || n >= (int)sizeof(extra)) {
+                /* Diagnostic artifact only: never silently ship cut JSON. */
+                snprintf(extra, sizeof(extra), ",\"status\":\"%s\",\"truncated\":true",
+                         ST_APPLIED);
+            }
             /* before/after can exceed the state buffer; the full result
              * goes to the artifact file, the state stays small. */
             if (write_text_file(o.control_dir, REFLOW_APPLY_FILE, extra) != 0) {
@@ -974,7 +1021,7 @@ int wmain(int argc, wchar_t **argv) {
             SetConsoleCtrlHandler(ctrl_handler, TRUE);
             printf("Holding native QML reflow. Ctrl+C restores the Loader and detaches.\n");
             for (;;) {
-                if (g_ctrl_break || stop_requested(o.control_dir))
+                if (g_ctrl_break || stop_for_session(o.control_dir, o.session_id))
                     break;
                 if (parent != NULL && WaitForSingleObject(parent, 0) == WAIT_OBJECT_0)
                     break;

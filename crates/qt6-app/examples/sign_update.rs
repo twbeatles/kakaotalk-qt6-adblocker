@@ -85,8 +85,8 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--generate-key") {
         let mut seed = [0u8; 32];
-        // OS 난수(getrandom 0.2). 실패 시 종료.
-        if let Err(e) = getrandom::getrandom(&mut seed) {
+        // OS 난수(getrandom 0.4). 실패 시 종료.
+        if let Err(e) = getrandom::fill(&mut seed) {
             eprintln!("키 생성 실패: {e}");
             std::process::exit(1);
         }

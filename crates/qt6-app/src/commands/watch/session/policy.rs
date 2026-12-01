@@ -62,6 +62,9 @@ pub fn retry_tray_with<T>(
 /// "비정상 종료" 잔재로 남지 않게 한다.
 #[cfg(windows)]
 pub(crate) fn on_end_session() {
+    // OS 종료가 임박했음을 메인 루프의 teardown에 알린다: 리플로우 복원
+    // 대기를 단축해 유예 안에 결과 파일까지 기록한다.
+    crate::runtime::WATCH_TERMINATING.store(true, std::sync::atomic::Ordering::SeqCst);
     let paths = qt6_app::config::runtime_paths();
     // 상태가 APPLIED면 헬퍼가 정리를 유지 중이다 (이 시점 기준의 "미복원").
     if qt6_app::reflow::detect_unclean_shutdown(&paths.appdata_dir).is_some() {

@@ -14,7 +14,19 @@ use windows::core::w;
 
 const MUTEX_NAME: windows::core::PCWSTR = w!("Local\\KakaoTalkQt6AdBlockerSingleInstance");
 const CONFIG_MUTEX_NAME: windows::core::PCWSTR = w!("Local\\KakaoTalkQt6AdBlocker_Config");
+const GLOBAL_MUTEX_NAME: windows::core::PCWSTR = w!("Global\\KakaoTalkQt6AdBlockerSingleInstance");
+const GLOBAL_CONFIG_MUTEX_NAME: windows::core::PCWSTR = w!("Global\\KakaoTalkQt6AdBlocker_Config");
 const ERROR_ALREADY_EXISTS: u32 = 183;
+
+/// 뮤텍스가 확보된 네임스페이스.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MutexScope {
+    /// 전 세션 단일 인스턴스 (`Global\`). 다른 세션의 실행과도 배타적이다.
+    Global,
+    /// 세션 내 단일 인스턴스 (`Local\`). `Global\` 생성이 권한 부족으로
+    /// 실패했을 때의 폴백으로, 같은 세션 보호는 유지된다.
+    Local,
+}
 
 pub struct InstanceMutex {
     handle: HANDLE,
@@ -32,6 +44,35 @@ impl InstanceMutex {
             return Err(AlreadyRunning);
         }
         Ok(Self { handle })
+    }
+
+    /// 세션 범위를 넘어 단일 인스턴스를 보증한다.
+    ///
+    /// `Global\` 뮤텍스 생성을 먼저 시도한다. 이미 존재하면(다른 세션에서
+    /// 실행 중) `AlreadyRunning`으로 차단하고, 생성 자체가 실패하면(일반
+    /// 사용자 권한 등) `Local\`로 폴백한다. `Local\` 폴백 시에는 같은 세션의
+    /// 중복만 막을 수 있으므로 호출자가 기록을 남겨야 한다.
+    pub fn acquire_cross_session() -> Result<(Self, MutexScope), AlreadyRunning> {
+        Self::acquire_pair(GLOBAL_MUTEX_NAME, MUTEX_NAME)
+    }
+
+    fn acquire_pair(
+        global: windows::core::PCWSTR,
+        local: windows::core::PCWSTR,
+    ) -> Result<(Self, MutexScope), AlreadyRunning> {
+        match unsafe { CreateMutexW(None, true, global) } {
+            Ok(handle) => {
+                if unsafe { GetLastError() } == WIN32_ERROR(ERROR_ALREADY_EXISTS) {
+                    // 다른 세션이 이미 보유 중이다: 핸들을 닫고 차단한다.
+                    let _ = unsafe { CloseHandle(handle) };
+                    Err(AlreadyRunning)
+                } else {
+                    Ok((Self { handle }, MutexScope::Global))
+                }
+            }
+            // 생성 실패(권한 부족 등): 같은 세션 보호로 폴백한다.
+            Err(_) => Ok((Self::acquire_named(local)?, MutexScope::Local)),
+        }
     }
 }
 
@@ -89,9 +130,29 @@ impl ConfigMutex {
     }
 
     pub fn acquire_named(name: windows::core::PCWSTR) -> std::io::Result<Self> {
+        let handle = unsafe { CreateMutexW(None, false, name) }.map_err(std::io::Error::other)?;
+        Self::wait_on(handle)
+    }
+
+    /// 설정 트랜잭션을 세션 범위를 넘어 직렬화한다.
+    /// `Global\` 생성이 권한 부족으로 실패하면 `Local\`로 폴백한다.
+    pub fn acquire_cross_session() -> std::io::Result<(Self, MutexScope)> {
+        Self::acquire_pair(GLOBAL_CONFIG_MUTEX_NAME, CONFIG_MUTEX_NAME)
+    }
+
+    fn acquire_pair(
+        global: windows::core::PCWSTR,
+        local: windows::core::PCWSTR,
+    ) -> std::io::Result<(Self, MutexScope)> {
+        match unsafe { CreateMutexW(None, false, global) } {
+            Ok(handle) => Ok((Self::wait_on(handle)?, MutexScope::Global)),
+            Err(_) => Ok((Self::acquire_named(local)?, MutexScope::Local)),
+        }
+    }
+
+    fn wait_on(handle: HANDLE) -> std::io::Result<Self> {
         use windows::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
         use windows::Win32::System::Threading::WaitForSingleObject;
-        let handle = unsafe { CreateMutexW(None, false, name) }.map_err(std::io::Error::other)?;
         let result = unsafe { WaitForSingleObject(handle, 5000) };
         if result == WAIT_OBJECT_0 || result == WAIT_ABANDONED {
             Ok(Self(handle))
@@ -131,5 +192,50 @@ mod tests {
         assert!(InstanceMutex::acquire_named(name).is_err());
         drop(first);
         assert!(InstanceMutex::acquire_named(name).is_ok());
+    }
+
+    #[test]
+    fn cross_session_acquire_blocks_second_guard() {
+        // 제품 뮤텍스명과 겹치지 않는 테스트 전용 이름 쌍을 쓴다.
+        let (first, scope) = InstanceMutex::acquire_pair(
+            w!("Global\\KakaoTalkQt6AdBlockerTestPair"),
+            w!("Local\\KakaoTalkQt6AdBlockerTestPair"),
+        )
+        .expect("first cross-session acquire");
+        // 환경에 따라 Global 생성 또는 Local 폴백 중 하나다.
+        assert!(matches!(scope, MutexScope::Global | MutexScope::Local));
+        // 첫 가드가 살아있는 동안 두 번째 확보는 범위와 무관하게 거부된다.
+        assert!(
+            InstanceMutex::acquire_pair(
+                w!("Global\\KakaoTalkQt6AdBlockerTestPair"),
+                w!("Local\\KakaoTalkQt6AdBlockerTestPair"),
+            )
+            .is_err()
+        );
+        drop(first);
+        let (second, _) = InstanceMutex::acquire_pair(
+            w!("Global\\KakaoTalkQt6AdBlockerTestPair"),
+            w!("Local\\KakaoTalkQt6AdBlockerTestPair"),
+        )
+        .expect("reacquire after drop");
+        drop(second);
+    }
+
+    #[test]
+    fn cross_session_config_mutex_acquires_and_releases() {
+        let (guard, scope) = ConfigMutex::acquire_pair(
+            w!("Global\\KakaoTalkQt6AdBlockerTestConfig"),
+            w!("Local\\KakaoTalkQt6AdBlockerTestConfig"),
+        )
+        .expect("config cross-session acquire");
+        assert!(matches!(scope, MutexScope::Global | MutexScope::Local));
+        drop(guard);
+        // 해제 후에는 즉시 다시 잡힌다 (5초 대기에 걸리지 않음).
+        let (guard, _) = ConfigMutex::acquire_pair(
+            w!("Global\\KakaoTalkQt6AdBlockerTestConfig"),
+            w!("Local\\KakaoTalkQt6AdBlockerTestConfig"),
+        )
+        .expect("config reacquire");
+        drop(guard);
     }
 }

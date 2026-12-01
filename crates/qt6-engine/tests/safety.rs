@@ -415,7 +415,7 @@ fn retire_stale_generations_bounds_journal_across_restarts() {
     // 현 세대 항목은 종료 시 정상 복원된다.
     let mut fake = backend_with_banner();
     let stamp = fake.stamp_window(134160).unwrap();
-    j.bind_identity(134160, stamp, 0);
+    j.bind_identity(134160, 5708, 222, stamp, 0);
     let records = j.restore_all(&mut fake, 5708, 222);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].status, RestoreStatus::Restored);
@@ -551,6 +551,30 @@ fn concurrent_saves_never_corrupt_journal() {
     assert!(ok, "concurrent saves must leave a parseable journal");
     assert_eq!(loaded.len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn apply_after_restart_restores_current_generation_despite_pid_reuse() {
+    // ISSUE-001 회귀: PID·HWND가 재사용된 새 세대의 은닉이 구세대 항목에
+    // 묶이면 복원이 영구히 건너뛰어진다. 세대 정리 후 적용하면 현 세대가 복원된다.
+    let mut engine = Engine::new();
+    let mut fake = backend_with_banner();
+    // 세대 A에서 적용.
+    assert_eq!(engine.apply(&mut fake, 5708, 111, true).mutations, 1);
+    // 카카오톡 재시작: 같은 PID·HWND 값이 재사용되고 창은 다시 보인다.
+    fake.show_window_noactivate(199652)
+        .expect("reshow after restart");
+    // 구세대 정리: 이전 항목은 현 세대가 복원할 수 없으므로 NotOwned 종료.
+    let retired = engine.prepare_generation(5708, 222, None);
+    assert_eq!(retired.len(), 1);
+    assert_eq!(retired[0].status, RestoreStatus::NotOwned);
+    // 새 세대에서 적용하면 별도 항목으로 기록된다.
+    assert_eq!(engine.apply(&mut fake, 5708, 222, true).mutations, 1);
+    assert_eq!(engine.journal.pending().len(), 1);
+    let records = engine.restore(&mut fake, 5708, 222);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].status, RestoreStatus::Restored);
+    assert!(engine.journal.pending().is_empty());
 }
 
 #[test]

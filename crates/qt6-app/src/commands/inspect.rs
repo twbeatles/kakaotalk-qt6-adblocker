@@ -37,8 +37,13 @@ pub fn run_inspect(profile: &LayoutProfile, cli: &Cli) {
             println!("target_pid: {p}");
             match &verification {
                 Some(v) => println!(
-                    "build: exe={} hash_match={} signature_valid={} verified={}",
-                    v["exe_file_name"], v["hash_match"], v["signature_valid"], v["verified"]
+                    "build: exe={} hash_match={} signature_valid={} verified={} signer={} sha256={}",
+                    v["exe_file_name"],
+                    v["hash_match"],
+                    v["signature_valid"],
+                    v["verified"],
+                    v["signer"],
+                    v["observed_sha256"],
                 ),
                 None => println!("build: unavailable on this platform"),
             }

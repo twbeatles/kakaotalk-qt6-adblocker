@@ -260,7 +260,10 @@ const char *qt_walk_diag(void) { return g_walk_diag; }
 
 static int qt_walk_body(ReflowNode *nodes, int *count, int *incomplete) {
     unsigned char winbuf[24];
-    void *windows[256];
+    /* Static: a window-heavy session can exceed a few hundred top-level
+     * windows; fencing the whole walk there is needlessly broad.
+     * 4096 entries still bound the walk (see the other static buffers). */
+    static void *windows[4096];
     void *mains[8];
     int nmain = 0, n = 0, limited = 0;
     int nw;
@@ -271,7 +274,7 @@ static int qt_walk_body(ReflowNode *nodes, int *count, int *incomplete) {
     memset(winbuf, 0, sizeof(winbuf));
     g_walk_diag = "walk:windows";
     g_qt.all_windows(winbuf);
-    nw = qlist_items(winbuf, windows, 256);
+    nw = qlist_items(winbuf, windows, 4096);
     /* Always release even when decoding fails (no short-circuit leak). */
     if (qlist_release(winbuf) != 0 || nw < 0)
         return RES_FENCE;

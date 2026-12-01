@@ -3,6 +3,23 @@
 #[cfg(windows)]
 pub static WATCH_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// OS가 곧 프로세스를 끝내는 종료 이벤트(닫기·로그오프·종료)를 받았는지.
+/// `teardown`은 이 플래그가 서 있으면 리플로우 복원 대기를 단축해 OS 유예
+/// 안에 결과 파일까지 기록한다.
+#[cfg(windows)]
+pub static WATCH_TERMINATING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 복원 응답 대기 선택: 강제 종료 중이면 짧게, 아니면 정상 대기.
+/// 테스트 가능한 순수 함수로 분리했다.
+pub fn teardown_restore_deadline(terminating: bool) -> std::time::Duration {
+    if terminating {
+        qt6_app::reflow::FORCED_CLOSE_WAIT
+    } else {
+        qt6_app::reflow::RESTORE_WAIT
+    }
+}
+
 /// 콘솔 닫기·로그오프·종료 이벤트에서 처리기가 버티는 시간.
 /// 처리기가 반환하면 OS가 곧바로 프로세스를 끝내므로, 그동안 메인 루프가
 /// 복원(`teardown`)을 마치고 스스로 종료하게 한다 (OS 제한 약 5초 안).
@@ -19,6 +36,7 @@ pub fn is_terminating_console_event(event: u32) -> bool {
 pub unsafe extern "system" fn watch_ctrl_handler(event: u32) -> windows::core::BOOL {
     WATCH_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
     if is_terminating_console_event(event) {
+        WATCH_TERMINATING.store(true, std::sync::atomic::Ordering::SeqCst);
         // 복원이 끝나면 메인 스레드의 `process::exit`가 이 대기도 끝낸다.
         std::thread::sleep(CLOSE_EVENT_GRACE);
     }
@@ -57,6 +75,21 @@ mod tests {
         for event in [2, 5, 6] {
             assert!(is_terminating_console_event(event));
         }
+    }
+
+    #[test]
+    fn teardown_deadline_is_short_only_on_forced_close() {
+        // 강제 종료 경로의 대기는 OS 유예 안에 끝나야 한다.
+        #[cfg(windows)]
+        assert!(super::teardown_restore_deadline(true) <= super::CLOSE_EVENT_GRACE);
+        assert_eq!(
+            super::teardown_restore_deadline(true),
+            qt6_app::reflow::FORCED_CLOSE_WAIT
+        );
+        assert_eq!(
+            super::teardown_restore_deadline(false),
+            qt6_app::reflow::RESTORE_WAIT
+        );
     }
 
     #[test]

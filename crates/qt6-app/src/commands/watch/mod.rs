@@ -95,31 +95,23 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
 }
 
 /// 종료 시 복원 (R07: 소유분만). 죽은 소유자 항목은 먼저 정리한다.
+///
+/// 순서 보장: 강제 종료(콘솔 닫기·로그오프·OS 종료)로 프로세스가 곧 죽을 수
+/// 있으므로, 레거시 저널 복원·저장·결과 파일 기록을 리플로우 대기보다 먼저
+/// 수행한다. 리플로우 대기 제한도 강제 종료 중에는 단축한다.
 #[cfg(windows)]
 fn teardown(mut session: session::WatchSession) {
     use qt6_win32::RealWin32;
 
     let _ = session.stop_tx.try_send(());
-    // 복원 응답을 기다리는 동안에도 트레이가 응답하게 한다.
-    let tray = &session.tray;
-    let layout_active = session.reflow.is_holding();
-    let layout_error = session
-        .reflow
-        .stop_with(|| {
-            if let Some((t, _)) = tray {
-                t.pump();
-            }
-        })
-        .err();
-    let layout_restore_failed = layout_error.is_some();
+    let forced = crate::runtime::WATCH_TERMINATING.load(std::sync::atomic::Ordering::SeqCst);
+    // 1. 레거시 저널 복원을 먼저 수행하고 결과 파일을 남긴다: 뒤의 리플로우
+    //    대기가 강제 종료로 중단돼도 복원 시도와 판정은 남는다.
     let mut backend = RealWin32::new();
-    let mut records = match qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE) {
-        Some(live) => session
-            .engine
-            .journal
-            .prune_dead_entries(session.pid, &live),
-        None => Vec::new(),
-    };
+    let live = qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE);
+    let mut records = session
+        .engine
+        .prepare_generation(session.pid, session.start, live.as_ref());
     records.extend(
         session
             .engine
@@ -128,6 +120,19 @@ fn teardown(mut session: session::WatchSession) {
     // 재시작 시 정리된 구세대 보고를 합친다 (정보 유실 방지).
     records.append(&mut session.retired);
     let journal_saved = round::persist_journal(&mut session);
+    // 2. 리플로우 헬퍼 복원 (트레이 펌프 병행, 강제 종료 시 단축 대기).
+    // 복원 응답을 기다리는 동안에도 트레이가 응답하게 한다.
+    let tray = &session.tray;
+    let layout_active = session.reflow.is_holding();
+    let layout_error = session
+        .reflow
+        .stop_with_deadline(crate::runtime::teardown_restore_deadline(forced), || {
+            if let Some((t, _)) = tray {
+                t.pump();
+            }
+        })
+        .err();
+    let layout_restore_failed = layout_error.is_some();
     let failed = records
         .iter()
         .filter(|r| r.status == qt6_engine::RestoreStatus::Failed)

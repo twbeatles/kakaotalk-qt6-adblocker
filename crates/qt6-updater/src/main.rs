@@ -166,7 +166,12 @@ fn main() {
     match result {
         Ok(()) => {}
         Err(err) => {
-            let relaunch_ok = if should_relaunch_previous(&err) {
+            // 대기 시간 초과라도 대상이 이미 죽었으면 일반 실패와 같이 취급한다.
+            // 부모 종료 직후라 타이밍상 타임아웃이 날 수 있으며, 이 경우 상주
+            // 감시기를 멈춘 채 남기지 않으려면 이전 버전 재시작이 필요하다.
+            let target_gone = matches!(&err, qt6_updater::HelperError::WaitTimeout(pid)
+                if !qt6_updater::is_process_alive(*pid));
+            let relaunch_ok = if should_relaunch_previous(&err) || target_gone {
                 relaunch_previous(&current, &args.relaunch_arg)
             } else {
                 true

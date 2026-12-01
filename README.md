@@ -1,14 +1,14 @@
 <div align="center">
   <img src="packaging/app_icon.png" width="128" height="128" alt="KakaoTalk Qt6 AdBlocker Logo" />
   <h1>KakaoTalk Qt6 AdBlocker</h1>
-  <p><b>하단 광고를 없애고 채팅 목록을 시원하게 채워주는 카카오톡 베타 전용 초경량 광고 차단기</b></p>
+  <p><b>하단 광고를 없애고 채팅 목록을 시원하게 채워주는 카카오톡 PC 최신 정식 버전(Qt6) 전용 초경량 광고 차단기</b></p>
 </div>
 
 <div align="center">
 
 [![Latest Release](https://img.shields.io/github/v/release/twbeatles/kakaotalk-qt6-adblocker?color=blue&label=Release)](https://github.com/twbeatles/kakaotalk-qt6-adblocker/releases)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(64--bit)-0078D6?logo=windows)](https://github.com/twbeatles/kakaotalk-qt6-adblocker/releases)
-[![Target](https://img.shields.io/badge/KakaoTalk-Beta%20(Qt6)-yellow.svg)]()
+[![Target](https://img.shields.io/badge/KakaoTalk-Qt6%20(Official%20%2F%20Beta)-yellow.svg)]()
 [![Rust Native](https://img.shields.io/badge/Rust-Native-orange?logo=rust)](https://www.rust-lang.org/)
 [![Private RAM](https://img.shields.io/badge/RAM-~3%20MB-brightgreen)](#-압도적인-초경량초저전력-성능)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0.1%25%20~%200.3%25-brightgreen)](#-압도적인-초경량초저전력-성능)
@@ -17,7 +17,7 @@
 
 </div>
 
-**KakaoTalk Qt6 AdBlocker**는 차세대 Windows용 **카카오톡 PC 베타(Qt6 기반) 전용 광고 차단 프로그램**입니다.
+**KakaoTalk Qt6 AdBlocker**는 **카카오톡 PC 최신 정식 버전(Qt6 기반, 기존 베타 통합) 전용 광고 차단 프로그램**입니다.
 
 단순히 광고 창만 가려서 하단에 휑한 빈 공간이 남는 기존 방식과 달리, **하단 광고 공간 자체를 깔끔하게 지우고 친구·채팅 목록을 밑바닥까지 시원하게 꽉 채워줍니다.**
 
@@ -28,7 +28,7 @@
 ## 📸 한눈에 보는 변화 (Before & After)
 
 ```text
-  [ 기존 카카오톡 베타 화면 ]                   [ 본 프로그램 적용 후 ]
+  [ 기존 카카오톡(Qt6) 화면 ]                   [ 본 프로그램 적용 후 ]
 ┌──────────────────────────────┐              ┌──────────────────────────────┐
 │  친구 / 대화 목록             │              │  친구 / 대화 목록             │
 │  · 홍길동                    │              │  · 홍길동                    │
@@ -49,17 +49,19 @@
 ## ⚠️ 꼭 확인해주세요: 지원 버전 안내
 
 > [!IMPORTANT]
-> **본 프로그램은 새로운 Qt6 프레임워크 기반의 카카오톡 PC 베타 버전(`KakaoTalkUI.exe`) 전용입니다.**
+> **2026년 11월 19일부터 기존 Qt6 베타 버전이 카카오톡 PC 공식 정식 버전으로 전환·통합되었습니다.**  
+> **카카오 공식 홈페이지에서 최신 정식 버전을 내려받아 설치하시면 본 프로그램을 그대로 사용하실 수 있습니다.**
 >
-> - **지원 대상:** 카카오톡 PC **베타 버전** (실행 파일명: `KakaoTalkUI.exe`, 26.9.2.447 이상)  
->   카카오톡이 스스로 업데이트돼도 **Kakao Corp. 정식 서명**이 유효하면 차단이 그대로 이어집니다 (26.10.0.492 실기 확인).
-> - **미지원 대상:** 기존 카카오톡 정식 버전 (실행 파일명: `KakaoTalk.exe`, 구형 UI 기반)  
->   *(※ 기존 정식 버전을 쓰고 계시다면 [kakaotalk-layout-adblocker](https://github.com/twbeatles/kakaotalk-pc-adblock-py)를 이용해주세요.)*
+> - **지원 대상:** 카카오톡 PC **최신 정식 버전 및 기존 Qt6 베타 버전** (실행 파일명: `KakaoTalkUI.exe`, `26.9.2.447` 이상)  
+>   - 2026년 11월 19일 공식 다운로드 통합 이후 배포되는 최신 정식 버전(`26.10.0.492`, `KakaoTalkUI.exe`)에서도 정상 동작을 확인했습니다.  
+>   - 카카오톡이 스스로 업데이트돼도 **Kakao Corp. 정식 서명**이 유효하면 차단이 그대로 이어집니다.
+> - **미지원 대상:** 통합 이전부터 설치되어 있던 **기존 구버전 카카오톡** (실행 파일명: `KakaoTalk.exe`, 구형 UI 기반) 또는 Windows 구버전(10 미만)용 하위 빌드  
+>   *(※ 구버전을 계속 쓰시려면 [kakaotalk-layout-adblocker](https://github.com/twbeatles/kakaotalk-pc-adblock-py)를 이용하시고, 본 프로그램을 쓰시려면 [카카오 공식 다운로드 페이지](https://www.kakaocorp.com/page/service/all)에서 최신 정식 버전을 새로 받아 설치해주세요.)*
 
-### 💡 내가 쓰는 카카오톡이 베타인지 1초 만에 확인하기
+### 💡 내가 쓰는 카카오톡이 지원 버전(Qt6)인지 1초 만에 확인하기
 1. 카카오톡이 켜진 상태에서 키보드의 `Ctrl + Shift + Esc`를 눌러 **작업 관리자**를 엽니다.
-2. 프로세스 목록에서 카카오톡을 찾았을 때 세부 이름이 **`KakaoTalkUI.exe`**로 되어 있다면 **베타 버전(Qt6)**입니다! (본 프로그램을 바로 쓰시면 됩니다.)
-3. 이름이 `KakaoTalk.exe`라면 기존 정식 버전입니다.
+2. 프로세스 목록에서 카카오톡을 찾았을 때 세부 이름이 **`KakaoTalkUI.exe`**로 되어 있다면 **최신 정식 버전(Qt6)**입니다! (본 프로그램을 바로 쓰시면 됩니다.)
+3. 이름이 `KakaoTalk.exe`라면 통합 이전 구버전입니다. 카카오 공식 홈페이지에서 최신 버전을 받아 설치하거나, 구버전용 차단기를 사용해주세요.
 
 ---
 
@@ -87,6 +89,8 @@
 - 🔄 **원클릭 원상 복구**
   - 프로그램을 종료하거나 트레이 메뉴에서 [차단 끄기]를 누르면 카카오톡을 껐다 켤 필요 없이 원래 화면으로 복원하고, 복원이 확인됐는지 알림으로 알려줍니다.
   - 응답 지연·강제 종료 등으로 복원을 확인하지 못하면 알림과 로그에 남깁니다. 이때는 카카오톡을 재시작하면 원래 화면으로 돌아갑니다.
+  - 알려진 제한: Windows 종료·로그오프·작업 관리자로 끝낼 때는 OS 유예(약 5초) 안에 복원이 끝나지 않을 수 있습니다. 다음 실행이 잔재를 감지해 정리 시도와 재시작 안내를 남깁니다.
+  - 알려진 제한: 카카오톡이 2개 이상 실행 중이면 처음 찾은 프로세스 1개만 관리합니다. 다른 창을 건드리지는 않습니다.
 - 🖥️ **마우스 우클릭으로 끝나는 트레이 제어**
   - 작업표시줄 시계 옆 트레이 아이콘에서 마우스 클릭 한 번으로 차단 켜기/끄기, 자동 시작 등록, 업데이트 확인까지 모두 해결할 수 있습니다.
 - 📦 **무설치 포터블 & 자동 업데이트**
@@ -130,8 +134,8 @@
 `kakaotalk-qt6-adblocker.exe`를 **더블클릭**합니다. 카카오톡보다 먼저 실행해도 됩니다.
 - **관리자 권한(UAC) 창이 전혀 뜨지 않습니다.**
 - 검은색 콘솔 창 없이, 작업표시줄 오른쪽 아래(시계 옆 시스템 트레이)에 노란색 방패 아이콘이 나타납니다.
-- 카카오톡 베타 창이 열려 있으면 하단 광고를 정리하고 대화 목록을 아래까지 확장합니다.
-- 카카오톡이 꺼져 있으면 트레이에서 **카카오톡 실행 대기 중**으로 표시됩니다. 카카오톡 베타 창을 열면 자동으로 감지해 광고를 정리합니다.
+- 카카오톡 창이 열려 있으면 하단 광고를 정리하고 대화 목록을 아래까지 확장합니다.
+- 카카오톡이 꺼져 있으면 트레이에서 **카카오톡 실행 대기 중**으로 표시됩니다. 카카오톡 창을 열면 자동으로 감지해 광고를 정리합니다.
 
 ### 3단계: 부팅 시 자동 시작 등록 (선택 사항)
 컴퓨터를 켤 때마다 자동으로 켜지게 하려면, **트레이 아이콘을 우클릭**한 후 **[시작프로그램 등록]**을 클릭하세요. (메뉴 앞에 체크 표시 `✓`가 생깁니다.)
@@ -206,8 +210,9 @@ start "" "%~dp0kakaotalk-qt6-adblocker.exe" --tray
 
 ## ❓ 자주 묻는 질문 (FAQ)
 
-### Q1. 카카오톡 일반 정식 버전에서는 왜 안 되나요?
-> 정식 버전(`KakaoTalk.exe`)과 이번 새로운 베타 버전(`KakaoTalkUI.exe`)은 앱 뼈대와 윈도우 구조가 완전히 다릅니다. 정식 버전을 사용하고 계시다면 [기존 정식 버전용 차단기](https://github.com/twbeatles/kakaotalk-pc-adblock-py)를 이용해주세요.
+### Q1. 예전부터 쓰던 구버전 카카오톡(`KakaoTalk.exe`)에서는 왜 안 되나요?
+> 2026년 11월 19일부터 공식 홈페이지에서 배포되는 최신 정식 버전이 Qt6 기반(`KakaoTalkUI.exe`)으로 전환·통합되어, 최신 정식 버전을 새로 내려받으시면 본 프로그램을 바로 사용하실 수 있습니다.  
+> 다만 통합 이전부터 PC에 설치되어 있던 기존 구버전(`KakaoTalk.exe`)은 앱 뼈대와 윈도우 구조가 완전히 달라 본 프로그램이 적용되지 않습니다. 구버전을 계속 사용하시는 경우에는 [기존 구버전용 차단기](https://github.com/twbeatles/kakaotalk-pc-adblock-py)를 이용해주세요.
 
 ### Q2. 광고가 다시 나타났어요!
 > 카카오톡 창을 새로 띄우거나 테마를 바꿀 때 일시적으로 광고가 보일 수 있습니다. 본 프로그램이 실행 중이라면 수초 이내에 자동으로 감지해 정리해줍니다. 즉시 숨기고 싶다면 트레이 아이콘을 우클릭하고 **[지금 광고 적용]**을 눌러주세요.

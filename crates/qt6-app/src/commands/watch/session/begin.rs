@@ -19,8 +19,8 @@ impl WatchSession {
         use crossbeam_channel::bounded;
 
         crate::runtime::guard_single_instance();
-        let _config_guard = match qt6_win32::ConfigMutex::acquire() {
-            Ok(g) => g,
+        let (_config_guard, _config_scope) = match qt6_win32::ConfigMutex::acquire_cross_session() {
+            Ok(pair) => pair,
             Err(_) => {
                 eprintln!("error: configuration is busy (another instance holds it)");
                 crate::runtime::exit_code_for(6);
@@ -41,6 +41,12 @@ impl WatchSession {
         let tray_mode = cli.tray || !has_console;
         let _ = has_console;
         let paths = qt6_app::config::runtime_paths();
+        if _config_scope == qt6_win32::MutexScope::Local {
+            qt6_app::log::log_event(
+                &paths.log_file,
+                "config guard: Global namespace unavailable; session-local only",
+            );
+        }
         // 이전 실행이 남긴 중지 요청은 이번 세션(대기 포함)을 끝내면 안 된다.
         // 스레드가 창을 만들기 전에 데스크톱을 바인딩한다: SetThreadDesktop은
         // 창 생성 뒤에는 실패하므로 트레이 설치보다 먼저 수행해야 한다.
@@ -105,11 +111,27 @@ impl WatchSession {
                 &paths.log_file,
                 &format!("multiple targets detected; monitoring pid={pid}"),
             );
+            if let Some((t, _)) = &tray {
+                t.notify(
+                    "카카오톡 Qt6 광고 차단기",
+                    &format!("카카오톡이 2개 이상 실행 중입니다. pid={pid}만 관리합니다"),
+                );
+            }
         }
         // 미검증 빌드: 콘솔은 변경 없이 종료(3), 상주는 관찰만 하며 남는다
         // (카카오톡 자체 업데이트 뒤 로그인마다 조용히 사라지지 않게).
         let mut suspended = pid == 0;
         if apply_mode && pid != 0 && !crate::runtime::verify_current_build(profile, pid) {
+            // 지문을 남긴다: 새 릴리스의 핀 후보 (`docs/PROFILE_UPDATE.md` 참조).
+            if let Some(observed) = crate::runtime::observe_build(pid) {
+                qt6_app::log::log_event(
+                    &paths.log_file,
+                    &format!(
+                        "unverified build pid={pid}: {} — observe only",
+                        crate::runtime::describe_observed(&observed)
+                    ),
+                );
+            }
             if !tray_mode {
                 eprintln!("error: unverified build (hash/signature/path mismatch) — no touch");
                 crate::runtime::exit_code_for(3);

@@ -56,22 +56,25 @@ static int emit_report_json(ReflowBlock *b, const ReflowReport *r, const ReflowC
     idx[1] = c->content_idx;
     idx[2] = c->loader_idx;
     idx[3] = c->banner_idx;
+    /* Truncation is a fence failure: the accounting below assumes every
+     * byte landed (`at` must never pass the buffer). Inputs are fixed-size
+     * today, so this is hardening, not a live-path change. */
     n = snprintf(b->json, sizeof(b->json), "{\"pid\":%lu,\"node_count\":%d,\"incomplete\":%d,\"relevant\":[",
                  GetCurrentProcessId(), r->count, r->incomplete);
-    if (n < 0)
+    if (n < 0 || n >= (int)sizeof(b->json))
         return -1;
     at = n;
     for (int k = 0; k < 4; k++) {
         const ReflowNode *nd = &r->nodes[idx[k]];
         n = snprintf(b->json + at, sizeof(b->json) - (size_t)at, "%s{\"qml_id\":\"", k == 0 ? "" : ",");
-        if (n < 0)
+        if (n < 0 || at + n >= (int)sizeof(b->json))
             return -1;
         at += n;
         at = emit_escaped(b->json, (int)sizeof(b->json), at, nd->id);
         if (at < 0)
             return -1;
         n = snprintf(b->json + at, sizeof(b->json) - (size_t)at, "\",\"class\":\"");
-        if (n < 0)
+        if (n < 0 || at + n >= (int)sizeof(b->json))
             return -1;
         at += n;
         at = emit_escaped(b->json, (int)sizeof(b->json), at, nd->cls);
@@ -80,12 +83,12 @@ static int emit_report_json(ReflowBlock *b, const ReflowReport *r, const ReflowC
         n = snprintf(b->json + at, sizeof(b->json) - (size_t)at,
                      "\",\"width\":%.1f,\"height\":%.1f,\"visible\":%s}", nd->width, nd->height,
                      nd->visible ? "true" : "false");
-        if (n < 0)
+        if (n < 0 || at + n >= (int)sizeof(b->json))
             return -1;
         at += n;
     }
     n = snprintf(b->json + at, sizeof(b->json) - (size_t)at, "]}");
-    if (n < 0)
+    if (n < 0 || at + n >= (int)sizeof(b->json))
         return -1;
     at += n;
     b->json_len = (uint32_t)at;
@@ -214,7 +217,11 @@ static void describe_deepest(OpCtx *o) {
     for (i = n - 1; i >= 0 && left > 16; i--) {
         const char *cls = o->report.nodes[chain[i]].cls;
         int w = snprintf(at, left, "%s%s", at == o->deep ? "" : ">", cls);
-        if (w < 0)
+        /* Fit-or-stop: `snprintf` returns the would-be length, so adding an
+         * unchecked `w` walks `at` past the buffer and underflows `left`
+         * (a stack overflow in the target on deep chains). An entry that
+         * does not fit ends the listing instead. */
+        if (w < 0 || (size_t)w >= left)
             break;
         at += w;
         left -= (size_t)w;

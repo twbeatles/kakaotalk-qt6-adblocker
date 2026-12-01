@@ -124,7 +124,16 @@ pub fn record_reflow_failure(session: &mut WatchSession, error: &str, now: std::
         ),
     };
     session.layout_error = Some(session.last_status.clone());
-    qt6_app::log::log_event(&session.paths.log_file, &session.last_status);
+    // 한도 도달 여부 판단용으로 실패 횟수와 중단 상태를 함께 남긴다.
+    qt6_app::log::log_event(
+        &session.paths.log_file,
+        &format!(
+            "{} (failures={} halted={})",
+            session.last_status,
+            session.reflow_retry.failures(),
+            session.reflow_retry.halted(),
+        ),
+    );
     if (session.reflow_retry.failures() == FAILURE_BALLOON_AT || retry.is_none())
         && let Some((t, _)) = &session.tray
     {

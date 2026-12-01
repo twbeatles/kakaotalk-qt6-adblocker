@@ -40,15 +40,15 @@ pub fn detect_unclean_shutdown(appdata: &Path) -> Option<String> {
 
 /// 잔재 세션 id와 상태(`APPLIED_EXPERIMENT` 등)를 함께 돌려준다.
 /// `--off`·`--restore-and-exit`이 `--stop`과 같은 문구로 보고하게 한다.
+///
+/// 알려진 정상 종료 상태만 깨끗함으로 본다. 미래 버전이 새 상태를 쓰면
+/// 잔재로 취급한다 (fail-safe: 모르는 상태일수록 복원 확인이 우선이다).
 pub fn unclean_shutdown_info(appdata: &Path) -> Option<(String, String)> {
     let (session, status) = read_state_status(&control_dir_for(appdata))?;
-    if matches!(
-        status.as_str(),
-        "APPLIED_EXPERIMENT" | "RESTORE_FAILED" | "REIDENTIFY_REQUIRED"
-    ) {
-        Some((session, status))
-    } else {
+    if CLEAN_FINAL_STATES.contains(&status.as_str()) {
         None
+    } else {
+        Some((session, status))
     }
 }
 
@@ -86,12 +86,33 @@ pub fn prune_superseded_stale_state(appdata: &Path, live_pid: u32) -> bool {
     fs::remove_file(control_dir_for(appdata).join("qt-reflow-state.json")).is_ok()
 }
 
+/// 리플로우 중단 파일의 레거시 내용. 수동 `--stop`·구버전과의 호환용
+/// 브로드캐스트로, 세션과 무관하게 모든 홀더를 detach시킨다.
+pub const REFLOW_STOP_LEGACY: &str = "restore-and-detach";
+
+/// 세션 스코프 중단 요청 쓰기. 대상 세션의 헬퍼만 detach되며,
+/// 세션을 모르면 레거시 브로드캐스트로 폴백한다.
+pub fn write_stop_for_session(control_dir: &Path, session: &str) -> std::io::Result<()> {
+    let content = if session.is_empty() {
+        REFLOW_STOP_LEGACY
+    } else {
+        session
+    };
+    fs::write(control_dir.join("qt-reflow.stop"), content)
+}
+
 /// 잔재 헬퍼에게 복원 후 분리를 요청한다. 이전 프로세스가 죽어 자식만
 /// 고아가 됐을 수 있으므로, 최대 `wait`까지 [`CLEAN_FINAL_STATES`]를
 /// 기다린다. 응답이 없어도 호출자는 새로 시작한다.
+///
+/// 잔재 상태의 세션 id를 그대로 깨워 공유 제어 디렉터리의 다른 세션
+/// 헬퍼를 건드리지 않는다.
 pub fn nudge_stale_helper_to_restore(appdata: &Path, wait: Duration) {
     let control_dir = control_dir_for(appdata);
-    if fs::write(control_dir.join("qt-reflow.stop"), b"restore-and-detach").is_err() {
+    let session = unclean_shutdown_info(appdata)
+        .map(|(session, _)| session)
+        .unwrap_or_default();
+    if write_stop_for_session(&control_dir, &session).is_err() {
         return;
     }
     let deadline = Instant::now() + wait;
@@ -150,6 +171,24 @@ mod tests {
     }
 
     #[test]
+    fn unknown_future_status_is_unclean() {
+        // 미래 버전이 새 상태를 쓰면 잔재로 취급한다 (fail-safe).
+        for status in ["MIGRATING", "APPLIED_EXPERIMENT_V2", ""] {
+            let dir = appdata_with_state(status);
+            assert_eq!(
+                unclean_shutdown_info(&dir),
+                Some(("s-1".to_string(), status.to_string()))
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        for status in CLEAN_FINAL_STATES {
+            let dir = appdata_with_state(status);
+            assert_eq!(unclean_shutdown_info(&dir), None);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
     fn missing_or_corrupt_state_is_not_unclean() {
         let dir =
             std::env::temp_dir().join(format!("qt6adb-reflow-missing-{}", std::process::id()));
@@ -163,6 +202,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(detect_unclean_shutdown(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stop_file_carries_target_session() {
+        let dir = std::env::temp_dir().join(format!(
+            "qt6adb-reflow-stopscope-{}-{}",
+            std::process::id(),
+            STATUS_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let control = control_dir_for(&dir);
+        fs::create_dir_all(&control).unwrap();
+        // 자신의 세션을 쓰면 내용이 세션 id 그대로다 (다른 세션 헬퍼는 무시).
+        write_stop_for_session(&control, "s-1").unwrap();
+        assert_eq!(
+            fs::read_to_string(control.join("qt-reflow.stop")).unwrap(),
+            "s-1"
+        );
+        // 세션을 모르면 레거시 브로드캐스트로 폴백한다.
+        write_stop_for_session(&control, "").unwrap();
+        assert_eq!(
+            fs::read_to_string(control.join("qt-reflow.stop")).unwrap(),
+            REFLOW_STOP_LEGACY
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -159,9 +159,7 @@ fn finish_process_snapshot(
 ) -> Option<HashSet<i64>> {
     use windows::Win32::Foundation::ERROR_NO_MORE_FILES;
     match terminal {
-        Err(error) if error.code() == windows::core::HRESULT::from_win32(ERROR_NO_MORE_FILES.0) => {
-            Some(pids)
-        }
+        Err(error) if error.code() == ERROR_NO_MORE_FILES.to_hresult() => Some(pids),
         _ => None,
     }
 }
@@ -295,17 +293,25 @@ mod enumeration_tests {
     #[test]
     fn failed_or_partial_enumeration_is_not_a_successful_pid_set() {
         use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_NO_MORE_FILES};
-        let error = |code| windows::core::Error::from(windows::core::HRESULT::from_win32(code));
         assert_eq!(
-            finish_process_snapshot(HashSet::from([42]), Err(error(ERROR_NO_MORE_FILES.0))),
+            finish_process_snapshot(
+                HashSet::from([42]),
+                Err(windows::core::Error::from(ERROR_NO_MORE_FILES))
+            ),
             Some(HashSet::from([42]))
         );
         assert_eq!(
-            finish_process_snapshot(HashSet::new(), Err(error(ERROR_ACCESS_DENIED.0))),
+            finish_process_snapshot(
+                HashSet::new(),
+                Err(windows::core::Error::from(ERROR_ACCESS_DENIED))
+            ),
             None
         );
         assert_eq!(
-            finish_process_snapshot(HashSet::from([42]), Err(error(ERROR_ACCESS_DENIED.0))),
+            finish_process_snapshot(
+                HashSet::from([42]),
+                Err(windows::core::Error::from(ERROR_ACCESS_DENIED))
+            ),
             None
         );
     }

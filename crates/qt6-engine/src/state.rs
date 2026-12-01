@@ -336,7 +336,13 @@ impl Engine {
                             node.visible,
                             at,
                         );
-                        self.journal.bind_identity(hwnd, stamp, node.owner);
+                        self.journal.bind_identity(
+                            hwnd,
+                            target_pid,
+                            target_process_start,
+                            stamp,
+                            node.owner,
+                        );
                         outcome.hidden.push(hwnd);
                         outcome.mutations += 1;
                         self.candidates
@@ -361,6 +367,31 @@ impl Engine {
         let live: std::collections::HashSet<i64> = nodes.iter().map(|n| n.hwnd).collect();
         self.candidates.retain(|hwnd, _| live.contains(hwnd));
         outcome
+    }
+
+    /// 적용·복원 전 세대 정리: 죽은 소유자 항목을 닫고, 현 세대가 복원할 수
+    /// 없는 구세대 미복원 항목을 `NotOwned`으로 종료한다.
+    ///
+    /// 저널을 읽는 모든 진입점(`apply` 단발·`restore`·상주 재탐색·종료)이 이
+    /// 함수를 거쳐야 한다. 호출자마다 정리를 흩어두면 단발 경로처럼 누락이
+    /// 생겨, PID·HWND 재사용 시 현 세대의 은닉이 구세대 항목에 묶인다.
+    pub fn prepare_generation(
+        &mut self,
+        current_pid: u32,
+        current_process_start: u64,
+        live: Option<&std::collections::HashSet<i64>>,
+    ) -> Vec<RestoreRecord> {
+        let mut records = live
+            .map(|pids| self.journal.prune_dead_entries(current_pid, pids))
+            .unwrap_or_default();
+        // Missing/unknown target identity is not evidence of a new generation.
+        if current_pid != 0 && current_process_start != 0 {
+            records.extend(
+                self.journal
+                    .retire_stale_generations(current_pid, current_process_start),
+            );
+        }
+        records
     }
 
     /// 종료·OFF 시 복원: 저널 소유분만.
