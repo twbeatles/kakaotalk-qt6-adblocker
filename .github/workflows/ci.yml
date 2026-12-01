@@ -59,7 +59,7 @@ jobs:
         shell: pwsh
         run: ./scripts/test_release_validation.ps1
 
-      - name: Verify release packaging build (updater first: app embeds it as fallback)
+      - name: 'Verify release packaging build (updater first: app embeds it as fallback)'
         run: |
           cargo build --release --locked -p qt6-updater
           cargo build --release --locked -p qt6-app
