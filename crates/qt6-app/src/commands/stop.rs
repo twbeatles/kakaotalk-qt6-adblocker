@@ -13,7 +13,17 @@ pub fn run_stop() {
     {
         use crate::runtime::instance::{StopOutcome, stop_running_watcher};
         match stop_running_watcher(STOP_WAIT, false) {
-            Ok(StopOutcome::NotRunning) => {
+            Ok(StopOutcome::NotRunning {
+                reflow_pending: true,
+            }) => {
+                eprintln!(
+                    "stop: 상주 감시기는 없지만 레이아웃 복원이 확인되지 않았습니다. --off로 복원 상태를 확인하세요."
+                );
+                exit_code_for(5);
+            }
+            Ok(StopOutcome::NotRunning {
+                reflow_pending: false,
+            }) => {
                 println!("stop: 실행 중인 상주 감시기가 없습니다");
             }
             Ok(StopOutcome::Stopped { restored: true }) => {

@@ -202,6 +202,103 @@ pub fn probe_run_key_writable() -> bool {
     run_key_status_is_accessible(status)
 }
 
+/// Exact values used to compensate an interrupted startup change.
+pub type StartupRegistration = [Option<(u32, Vec<u8>)>; 2];
+
+pub fn snapshot_startup_registration() -> std::io::Result<StartupRegistration> {
+    Ok([
+        read_startup_value(RUN_KEY)?,
+        read_startup_value(APPROVED_KEY)?,
+    ])
+}
+
+fn read_startup_value(subkey: PCWSTR) -> std::io::Result<Option<(u32, Vec<u8>)>> {
+    let mut key = HKEY::default();
+    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_READ, &mut key) };
+    if status == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    status.ok().map_err(std::io::Error::other)?;
+    let result = (|| {
+        let mut size = 0;
+        let mut kind = REG_VALUE_TYPE::default();
+        let status = unsafe {
+            RegQueryValueExW(
+                key,
+                VALUE_NAME,
+                None,
+                Some(&mut kind),
+                None,
+                Some(&mut size),
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        status.ok().map_err(std::io::Error::other)?;
+        if size > 65_536 {
+            return Err(std::io::Error::other("startup registry value is too large"));
+        }
+        let mut bytes = vec![0; size as usize];
+        let status = unsafe {
+            RegQueryValueExW(
+                key,
+                VALUE_NAME,
+                None,
+                Some(&mut kind),
+                Some(bytes.as_mut_ptr()),
+                Some(&mut size),
+            )
+        };
+        status.ok().map_err(std::io::Error::other)?;
+        bytes.truncate(size as usize);
+        Ok(Some((kind.0, bytes)))
+    })();
+    let _ = unsafe { RegCloseKey(key) };
+    result
+}
+
+pub fn restore_startup_registration(previous: &StartupRegistration) -> std::io::Result<()> {
+    for (subkey, value) in [RUN_KEY, APPROVED_KEY].into_iter().zip(previous) {
+        if read_startup_value(subkey)?.as_ref() == value.as_ref() {
+            continue;
+        }
+        let mut key = HKEY::default();
+        let status = if value.is_some() {
+            unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    subkey,
+                    None,
+                    PCWSTR::null(),
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_SET_VALUE,
+                    None,
+                    &mut key,
+                    None,
+                )
+            }
+        } else {
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_SET_VALUE, &mut key) }
+        };
+        if status == ERROR_FILE_NOT_FOUND && value.is_none() {
+            continue;
+        }
+        status.ok().map_err(std::io::Error::other)?;
+        let status = match value {
+            Some((kind, bytes)) => unsafe {
+                RegSetValueExW(key, VALUE_NAME, Some(0), REG_VALUE_TYPE(*kind), Some(bytes))
+            },
+            None => unsafe { RegDeleteValueW(key, VALUE_NAME) },
+        };
+        let _ = unsafe { RegCloseKey(key) };
+        if value.is_some() || status != ERROR_FILE_NOT_FOUND {
+            status.ok().map_err(std::io::Error::other)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn get_run_command() -> Option<String> {
     let mut key = HKEY::default();
     let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, Some(0), KEY_READ, &mut key) };

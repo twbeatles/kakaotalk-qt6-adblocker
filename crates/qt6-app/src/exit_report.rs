@@ -129,21 +129,19 @@ fn write_signal(path: &Path, body: &str) -> std::io::Result<()> {
     result
 }
 
+/// Join the active watcher's request. The caller holds the stop-signal lock,
+/// and the request survives until a new watcher acquires the instance guard.
 pub fn write_stop_request(path: &Path) -> std::io::Result<String> {
+    if let Some(existing) = take_stop_request(path).filter(|id| !id.is_empty()) {
+        return Ok(existing);
+    }
     let request = signal_id();
     write_signal(path, &format!("stop-and-restore\n{request}\n"))?;
     Ok(request)
 }
 
-/// Obtain the request before unlinking it. An old client can still request stop.
 pub fn take_stop_request(path: &Path) -> Option<String> {
-    if !path.exists() {
-        return None;
-    }
-    let received = path.with_extension(format!("received-{}.tmp", signal_id()));
-    std::fs::rename(path, &received).ok()?;
-    let body = std::fs::read_to_string(&received).unwrap_or_default();
-    let _ = std::fs::remove_file(received);
+    let body = std::fs::read_to_string(path).ok()?;
     let mut lines = body.lines();
     let command = lines.next()?;
     (command == "stop-and-restore").then(|| lines.next().unwrap_or_default().to_owned())
@@ -237,10 +235,12 @@ mod tests {
         let path = dir.join("watch-exit.result");
         let request_file = dir.join("watch-stop.request");
         let request = write_stop_request(&request_file).unwrap();
+        assert_eq!(take_stop_request(&request_file), Some(request.clone()));
+        assert_eq!(write_stop_request(&request_file).unwrap(), request);
+        std::fs::remove_file(&request_file).unwrap();
         let other = write_stop_request(&request_file).unwrap();
         assert_ne!(request, other);
         assert_eq!(take_stop_request(&request_file), Some(other.clone()));
-        assert_eq!(take_stop_request(&request_file), None);
         assert_eq!(read_exit_result(&path, &request), None);
         write_exit_result(
             &path,

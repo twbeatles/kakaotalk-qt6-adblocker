@@ -34,54 +34,80 @@ pub(crate) fn record_backup_hash(current: &Path) -> std::io::Result<()> {
     sidecar.sync_all()
 }
 
-/// 백업 해시를 사이드카 기록과 대조한다. 기록이 없으면(구버전 설치)
-/// 종전대로 진행한다. `enforce`가 거짓이면(중단 복구 경로) 불일치해도
-/// 설치본이 없는 상태를 남기지 않기 위해 경고만 하고 진행한다.
-pub(crate) fn verify_backup_hash(current: &Path, enforce: bool) -> Result<(), HelperError> {
+/// An absent sidecar is accepted only for pre-transaction installations.
+pub(crate) fn verify_backup_hash(current: &Path) -> Result<(), HelperError> {
     let sidecar = backup_hash_path_for(current);
     let expected = match std::fs::read_to_string(&sidecar) {
         Ok(text) => text.trim().to_string(),
-        Err(_) => return Ok(()),
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound && !has_pending_install(current)? =>
+        {
+            return Ok(());
+        }
+        Err(err) => {
+            return Err(HelperError::RollbackFailed(format!(
+                "cannot read backup checksum: {err}"
+            )));
+        }
     };
-    let backup = backup_path_for(current);
-    let actual = sha256_file(&backup).map_err(|err| {
-        HelperError::RollbackFailed(format!(
-            "backup hash check failed ({}): {err}",
-            backup.display()
-        ))
-    })?;
-    if actual.eq_ignore_ascii_case(&expected) {
-        return Ok(());
+    let actual = sha256_file(&backup_path_for(current))
+        .map_err(|err| HelperError::RollbackFailed(format!("cannot hash backup: {err}")))?;
+    if !actual.eq_ignore_ascii_case(&expected) {
+        return Err(HelperError::RollbackFailed(
+            "backup checksum mismatch; backup preserved".into(),
+        ));
     }
-    let message = format!(
-        "backup hash mismatch ({} may be tampered): expected {expected}, got {actual}",
-        backup.display()
-    );
-    if enforce {
-        Err(HelperError::RollbackFailed(message))
-    } else {
-        eprintln!("recover: {message} — proceeding to avoid a missing install");
-        Ok(())
+    Ok(())
+}
+
+fn pending_path(current: &Path) -> PathBuf {
+    current.with_extension("exe.update-pending")
+}
+
+pub fn has_pending_install(current: &Path) -> Result<bool, HelperError> {
+    pending_path(current).try_exists().map_err(|err| {
+        HelperError::RollbackFailed(format!("cannot check update transaction: {err}"))
+    })
+}
+
+pub(crate) fn mark_install_pending(current: &Path) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let path = pending_path(current);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(b"pending\n")?;
+    file.sync_all()
+}
+
+pub(crate) fn confirm_install(current: &Path) -> Result<(), HelperError> {
+    match std::fs::remove_file(pending_path(current)) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(HelperError::RollbackFailed(format!(
+            "cannot finish update transaction: {err}"
+        ))),
     }
 }
 
-/// 이전 실행이 두 rename 사이에서 중단된 상태 복구: `current`가 없고
-/// 백업이 있으면 백업을 되돌린다. 다음 시도가 설치 상태에서 시작한다.
+/// Roll back a pending replacement even when the new executable is present.
 pub fn recover_interrupted_swap(current: &Path) -> Result<bool, HelperError> {
     let backup = backup_path_for(current);
-    if current.exists() || !backup.exists() {
-        return Ok(false);
+    if has_pending_install(current)? {
+        super::transaction::restore_previous_version(current)?;
+    } else {
+        if current.exists() || !backup.exists() {
+            return Ok(false);
+        }
+        verify_backup_hash(current)?;
+        if std::fs::metadata(&backup).map_or(true, |meta| !meta.is_file() || meta.len() == 0) {
+            return Err(HelperError::RollbackFailed("usable backup missing".into()));
+        }
+        std::fs::rename(&backup, current).map_err(|err| {
+            HelperError::RollbackFailed(format!("interrupted update recovery failed: {err}"))
+        })?;
     }
-    // 중단 상태에서도 백업 변조는 경고한다. current가 없어 복구 자체를
-    // 막을 수는 없으므로(벽돌 방지) 경고 후 진행한다.
-    verify_backup_hash(current, false)?;
-    std::fs::rename(&backup, current).map_err(|err| {
-        HelperError::RollbackFailed(format!(
-            "interrupted update recovery failed ({} -> {}): {err}",
-            backup.display(),
-            current.display()
-        ))
-    })?;
-    eprintln!("recover: restored interrupted update {}", current.display());
+    eprintln!("recover: restored interrupted update");
     Ok(true)
 }

@@ -108,14 +108,18 @@ impl RestoreJournal {
         Self::default()
     }
 
-    /// 디스크에서 불러온다. 없거나 손상됐으면 빈 저널 + `false`.
-    /// 손상된 파일은 `.corrupt-<ts>.bak`으로 옮기고 기본값으로 자가 치유한다.
-    pub fn load(path: &std::path::Path) -> (Self, bool) {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(_) => return (Self::default(), false),
+    /// A missing journal is empty. An unreadable or damaged journal requires
+    /// a recovery decision before any caller replaces it.
+    pub fn load(path: &std::path::Path) -> std::io::Result<(Self, bool)> {
+        use std::io::ErrorKind;
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Ok((Self::default(), false));
+            }
+            Err(error) => return Err(error),
         };
-        match serde_json::from_str::<JournalFile>(&text) {
+        match serde_json::from_slice::<JournalFile>(&bytes) {
             Ok(f) if f.schema_version == JOURNAL_SCHEMA_VERSION => {
                 // 오래된 타격은 차단기를 열면 안 되므로 현재 윈도우로 정리.
                 let now = std::time::SystemTime::now()
@@ -130,19 +134,26 @@ impl RestoreJournal {
                 j.prune_respawn(now.saturating_sub(RESPAWN_WINDOW_MS));
                 j.respawn_hits_ms.sort_unstable();
                 j.respawn_hits_ms.truncate(MAX_RESPAWN_HITS);
-                (j, true)
+                Ok((j, true))
             }
-            _ => {
+            Ok(_) => Err(std::io::Error::new(
+                ErrorKind::InvalidData,
+                "unsupported restore journal schema",
+            )),
+            Err(_) => {
                 let bak = path.with_extension(format!(
                     "corrupt-{}.bak",
                     std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
+                        .map(|d| d.as_nanos())
                         .unwrap_or(0)
                 ));
-                let _ = std::fs::rename(path, bak);
+                std::fs::rename(path, bak)?;
                 prune_corrupt_backups(path);
-                (Self::default(), false)
+                Err(std::io::Error::new(
+                    ErrorKind::InvalidData,
+                    "restore journal is damaged or unsupported and was quarantined",
+                ))
             }
         }
     }

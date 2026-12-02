@@ -54,7 +54,6 @@ pub fn run_update(cli: &Cli) {
     let result = (|| {
         // 새 버전이 있을 때만 상주 감시기를 멈춘다: 최신이면 아무것도 끄지 않는다.
         let manifest = update::check_for_update()?;
-        watcher_stopped = acquire_instance_for_update();
         if cli.json {
             println!(
                 "{}",
@@ -69,7 +68,21 @@ pub fn run_update(cli: &Cli) {
         }
         // 실행 중이던 상주 감시기를 멈췄을 때만 교체 후 다시 실행한다.
         // 상주가 없던 콘솔 `--update`는 "업데이트만" 하고 끝난다.
-        update::apply_update(&manifest, watcher_stopped)?;
+        let mut staged = update::prepare_update(&manifest, false)?;
+        watcher_stopped = match acquire_instance_for_update() {
+            Ok(stopped) => stopped,
+            Err(error) => {
+                update::discard_staged(&staged);
+                eprintln!("error: {error}");
+                notify_without_console(&error);
+                exit_code_for(6);
+            }
+        };
+        staged.relaunch = watcher_stopped;
+        if let Err(error) = update::launch_helper(&staged) {
+            update::discard_staged(&staged);
+            return Err(error);
+        }
         Ok::<_, update::UpdateError>(manifest.version)
     })();
     update::end_update();
@@ -101,7 +114,7 @@ pub fn run_update(cli: &Cli) {
             notify_without_console(&format!(
                 "업데이트 실패: {err}{}",
                 if resumed {
-                    "\n이전 버전으로 차단을 이어갑니다."
+                    "\n이전 버전의 다시 시작을 요청했습니다."
                 } else {
                     ""
                 }
@@ -151,12 +164,17 @@ fn notify_without_console(message: &str) {
 /// 교체 전 단일 인스턴스 확보. 상주 감시기(트레이)가 실행 중이면 복원 후
 /// 종료를 요청하고 기다린다. 업데이트 헬퍼가 교체 뒤 앱을 다시 실행하므로
 /// 상주는 새 버전으로 이어진다. 반환값: 실행 중이던 감시기를 멈췄는가.
-fn acquire_instance_for_update() -> bool {
+fn acquire_instance_for_update() -> Result<bool, String> {
     #[cfg(windows)]
     {
         use crate::runtime::instance::{StopOutcome, stop_running_watcher};
         match stop_running_watcher(super::stop::STOP_WAIT, true) {
-            Ok(StopOutcome::NotRunning) => false,
+            Ok(StopOutcome::NotRunning { reflow_pending }) => {
+                if reflow_pending {
+                    eprintln!("update: 이전 레이아웃의 복원을 확인하지 못했습니다");
+                }
+                Ok(false)
+            }
             Ok(StopOutcome::Stopped { restored }) => {
                 if !restored {
                     // 교체는 계속한다: 새 버전 상주가 시작 시 잔재를 감지·정리한다.
@@ -170,25 +188,18 @@ fn acquire_instance_for_update() -> bool {
                         "update: 상주 감시기를 복원·종료했습니다 (업데이트 후 다시 시작됩니다)"
                     );
                 }
-                true
+                Ok(true)
             }
-            Ok(StopOutcome::TimedOut) => {
-                let message =
-                    "상주 감시기가 종료되지 않았습니다. 트레이 [복원 후 종료] 후 다시 실행하세요";
-                eprintln!("error: {message}");
-                notify_without_console(message);
-                exit_code_for(6);
-            }
-            Err(error) => {
-                eprintln!("error: 상주 감시기 중지 요청 실패: {error}");
-                notify_without_console(&format!("상주 감시기 중지 요청 실패: {error}"));
-                exit_code_for(6);
-            }
+            Ok(StopOutcome::TimedOut) => Err(
+                "상주 감시기가 종료되지 않았습니다. 트레이 [복원 후 종료] 후 다시 실행하세요"
+                    .into(),
+            ),
+            Err(error) => Err(format!("상주 감시기 중지 요청 실패: {error}")),
         }
     }
     #[cfg(not(windows))]
     {
         crate::runtime::guard_single_instance();
-        false
+        Ok(false)
     }
 }

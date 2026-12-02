@@ -103,16 +103,30 @@ fn stage_embedded_bytes(bytes: &[u8]) -> Result<PathBuf, UpdateError> {
     Ok(dest)
 }
 
-/// 업데이트 헬퍼를 스테이징한다: 옆 폴더 사본 우선, 없으면 내장 사본.
-/// 내장 사본도 없으면 옆 폴더 탐색 실패(복구 안내 포함)를 그대로 돌려준다.
-/// 호환성은 호출자의 프로토콜 프로브(`verify_helper_protocol`)가 보증한다.
+/// Stage a compatible adjacent helper, or try the bundled helper if it fails.
 pub fn ensure_staged_helper(current_exe: &Path) -> Result<PathBuf, UpdateError> {
-    match resolve_helper(current_exe) {
-        Ok(helper) => stage_helper(&helper),
-        Err(first_err) => match stage_embedded_bytes(UPDATER_BYTES) {
-            Ok(staged) => Ok(staged),
-            Err(_) => Err(first_err),
-        },
+    stage_compatible_helper(current_exe, UPDATER_BYTES, verify_helper_protocol)
+}
+
+fn stage_compatible_helper(
+    current_exe: &Path,
+    embedded: &[u8],
+    verify: impl Fn(&Path) -> Result<(), UpdateError>,
+) -> Result<PathBuf, UpdateError> {
+    let verified = |path: PathBuf| match verify(&path) {
+        Ok(()) => Ok(path),
+        Err(error) => {
+            let _ = std::fs::remove_file(&path);
+            Err(error)
+        }
+    };
+    let adjacent = resolve_helper(current_exe)
+        .and_then(|path| stage_helper(&path))
+        .and_then(&verified);
+    match adjacent {
+        Ok(path) => Ok(path),
+        Err(error) if embedded.len() < 2 => Err(error),
+        Err(_) => stage_embedded_bytes(embedded).and_then(verified),
     }
 }
 
@@ -281,7 +295,7 @@ mod tests {
             UpdaterSource::Missing
         };
         assert_eq!(helper_source(&app), expected);
-        match ensure_staged_helper(&app) {
+        match stage_compatible_helper(&app, UPDATER_BYTES, |_| Ok(())) {
             Ok(staged) => {
                 assert!(embedded_updater_available());
                 assert!(staged.exists());
@@ -292,6 +306,28 @@ mod tests {
                 assert!(err.to_string().contains("qt6-updater.exe"), "{err}");
             }
         }
+    }
+
+    #[test]
+    fn incompatible_adjacent_helper_falls_back_to_verified_embedded_bytes() {
+        let folder =
+            std::env::temp_dir().join(format!("qt6adb-helper-fallback-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let adjacent = folder.join(HELPER_FILE_NAME);
+        std::fs::write(&adjacent, b"MZ-old").unwrap();
+        let destination = stage_compatible_helper(&folder.join("app.exe"), b"MZ-current", |path| {
+            if std::fs::read(path).unwrap() == b"MZ-current" {
+                Ok(())
+            } else {
+                Err(UpdateError::Message("obsolete helper".into()))
+            }
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"MZ-current");
+        assert_eq!(std::fs::read(&adjacent).unwrap(), b"MZ-old");
+        std::fs::remove_file(destination).unwrap();
+        std::fs::remove_file(adjacent).unwrap();
+        std::fs::remove_dir(folder).unwrap();
     }
 
     #[test]

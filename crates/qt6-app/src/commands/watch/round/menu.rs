@@ -126,10 +126,9 @@ pub fn handle_menu_restore(session: &mut WatchSession) {
 fn restore_blocking_with(session: &mut WatchSession, backend: &mut impl qt6_win32::Win32Backend) {
     set_blocking_intent(session, false);
     let layout_was_active = session.reflow.is_holding();
-    session.layout_error = session.stop_reflow().err().or_else(|| {
-        qt6_app::reflow::detect_unclean_shutdown(&session.paths.appdata_dir)
-            .map(|_| "레이아웃 제어 파일에 미복원 상태가 남았습니다".to_string())
-    });
+    let stop_result = session.stop_reflow();
+    session.layout_error =
+        qt6_app::reflow::confirm_restore(&session.paths.appdata_dir, stop_result).err();
     session.reflow_retry.reset();
     session.retired.extend(
         session

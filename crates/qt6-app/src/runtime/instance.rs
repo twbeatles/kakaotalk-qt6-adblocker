@@ -9,22 +9,41 @@ use super::exit::exit_code_for;
 /// 앱 로그에도 거부 흔적을 남긴다.
 pub fn guard_single_instance() {
     #[cfg(windows)]
-    {
-        match acquire_instance(resume_wait()) {
-            Ok((_guard, scope)) => {
-                // Global 확보 실패 시 세션 범위로만 보호되므로 기록한다.
-                if scope == qt6_win32::MutexScope::Local {
-                    qt6_app::log::log_event(
-                        &qt6_app::config::runtime_paths().log_file,
-                        "single instance: Global namespace unavailable; session-local guard only",
-                    );
-                }
-                // 프로세스 종료까지 유지해야 하므로 의도적으로 해제하지 않는다.
-                std::mem::forget(_guard);
+    guard_instance(false);
+}
+
+#[cfg(windows)]
+pub fn guard_watcher_instance() {
+    guard_instance(true);
+}
+
+#[cfg(windows)]
+fn guard_instance(watcher: bool) {
+    let paths = qt6_app::config::runtime_paths();
+    match acquire_instance(&paths, resume_wait(), watcher) {
+        Ok((_guard, scope)) => {
+            // Global 확보 실패 시 세션 범위로만 보호되므로 기록한다.
+            if scope == qt6_win32::MutexScope::Local {
+                qt6_app::log::log_event(
+                    &qt6_app::config::runtime_paths().log_file,
+                    "single instance: Local mutex and a shared app-data file lock",
+                );
             }
-            Err(_) => {
-                reject_second_instance(super::console::ensure_console());
+            // 프로세스 종료까지 유지해야 하므로 의도적으로 해제하지 않는다.
+            std::mem::forget(_guard);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            reject_second_instance(super::console::ensure_console());
+        }
+        Err(error) => {
+            let message = format!("상주 상태 파일의 사용 권한을 확인하세요: {error}");
+            qt6_app::log::log_event(&paths.log_file, &message);
+            if super::console::ensure_console() {
+                eprintln!("{message}");
+            } else {
+                qt6_win32::show_message_box("카카오톡 Qt6 광고 차단기", &message, true);
             }
+            exit_code_for(6);
         }
     }
 }
@@ -46,15 +65,96 @@ fn resume_wait() -> std::time::Duration {
 /// 상주가 보유한 가드(Global 우선)와 같은 네임스페이스를 확인한다.
 #[cfg(windows)]
 fn acquire_instance(
+    paths: &qt6_app::config::RuntimePaths,
     wait: std::time::Duration,
-) -> Result<(qt6_win32::InstanceMutex, qt6_win32::MutexScope), qt6_win32::AlreadyRunning> {
+    watcher: bool,
+) -> std::io::Result<(RuntimeGuard, qt6_win32::MutexScope)> {
     let deadline = std::time::Instant::now() + wait;
     loop {
-        match qt6_win32::InstanceMutex::acquire_cross_session() {
-            Ok(pair) => return Ok(pair),
-            Err(busy) if std::time::Instant::now() >= deadline => return Err(busy),
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(200)),
+        let result = (|| {
+            let _signal = if watcher {
+                Some(lock_stop_signal(paths)?)
+            } else {
+                None
+            };
+            let pair = acquire_runtime_guard(paths)?.ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::WouldBlock, "instance already running")
+            })?;
+            if watcher {
+                remove_stop_request(paths)?;
+            }
+            Ok(pair)
+        })();
+        if result.is_ok() || std::time::Instant::now() >= deadline {
+            return result;
         }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+#[cfg(windows)]
+struct RuntimeGuard {
+    _mutex: qt6_win32::InstanceMutex,
+    _shared: std::fs::File,
+}
+
+#[cfg(windows)]
+fn acquire_runtime_guard(
+    paths: &qt6_app::config::RuntimePaths,
+) -> std::io::Result<Option<(RuntimeGuard, qt6_win32::MutexScope)>> {
+    let Ok((mutex, scope)) = qt6_win32::InstanceMutex::acquire_cross_session() else {
+        return Ok(None);
+    };
+    match exclusive_file(&paths.appdata_dir, "watch-instance.lock") {
+        Ok(file) => Ok(Some((
+            RuntimeGuard {
+                _mutex: mutex,
+                _shared: file,
+            },
+            scope,
+        ))),
+        Err(error) if sharing_violation(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(windows)]
+fn exclusive_file(root: &std::path::Path, name: &str) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::create_dir_all(root)?;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(root.join(name))
+}
+
+#[cfg(windows)]
+fn sharing_violation(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(32 | 33))
+}
+
+#[cfg(windows)]
+fn lock_stop_signal(paths: &qt6_app::config::RuntimePaths) -> std::io::Result<std::fs::File> {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match exclusive_file(&paths.appdata_dir, "watch-signal.lock") {
+            Err(error) if sharing_violation(&error) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn remove_stop_request(paths: &qt6_app::config::RuntimePaths) -> std::io::Result<()> {
+    match std::fs::remove_file(paths.watch_stop_request()) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 
@@ -99,7 +199,7 @@ fn reject_second_instance(has_console: bool) -> ! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopOutcome {
     /// 실행 중인 인스턴스가 없었다 (요청 파일을 남기지 않는다).
-    NotRunning,
+    NotRunning { reflow_pending: bool },
     /// 요청 후 인스턴스가 종료했다.
     Stopped { restored: bool },
     /// 요청은 남겼지만 대기 시간 안에 종료를 확인하지 못했다.
@@ -111,34 +211,46 @@ pub enum StopOutcome {
 /// 유지한다 (이어서 변경 작업을 하는 `--update` 등).
 #[cfg(windows)]
 pub fn stop_running_watcher(wait: std::time::Duration, hold: bool) -> std::io::Result<StopOutcome> {
-    stop_running_watcher_with(&qt6_app::config::runtime_paths(), wait, hold, || {
-        qt6_win32::InstanceMutex::acquire_cross_session()
-            .ok()
-            .map(|(guard, _)| guard)
+    let paths = qt6_app::config::runtime_paths();
+    stop_running_watcher_with(&paths, wait, hold, || {
+        acquire_runtime_guard(&paths).map(|guard| guard.map(|(guard, _)| guard))
     })
 }
 
 #[cfg(windows)]
-fn stop_running_watcher_with(
+fn stop_running_watcher_with<G>(
     paths: &qt6_app::config::RuntimePaths,
     wait: std::time::Duration,
     hold: bool,
-    acquire: impl Fn() -> Option<qt6_win32::InstanceMutex>,
+    acquire: impl Fn() -> std::io::Result<Option<G>>,
 ) -> std::io::Result<StopOutcome> {
-    let keep = |guard: qt6_win32::InstanceMutex| {
+    let keep = |guard: G| {
         if hold {
             std::mem::forget(guard);
         }
     };
-    if let Some(guard) = acquire() {
-        keep(guard);
-        return Ok(StopOutcome::NotRunning);
-    }
-    let request = qt6_app::exit_report::write_stop_request(&paths.watch_stop_request())?;
+    let request = {
+        let _signal = lock_stop_signal(paths)?;
+        if let Some(guard) = acquire()? {
+            remove_stop_request(paths)?;
+            let mut reflow_pending =
+                qt6_app::reflow::detect_unclean_shutdown(&paths.appdata_dir).is_some();
+            if reflow_pending {
+                let live = qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE);
+                if qt6_app::reflow::prune_superseded_stale_state(&paths.appdata_dir, live.as_ref())
+                {
+                    reflow_pending = false;
+                }
+            }
+            keep(guard);
+            return Ok(StopOutcome::NotRunning { reflow_pending });
+        }
+        qt6_app::exit_report::write_stop_request(&paths.watch_stop_request())?
+    };
     let deadline = std::time::Instant::now() + wait;
     loop {
         std::thread::sleep(std::time::Duration::from_millis(250));
-        if let Some(guard) = acquire() {
+        if let Some(guard) = acquire()? {
             let restored =
                 qt6_app::exit_report::read_exit_result(&paths.watch_exit_result(), &request)
                     == Some(true);
@@ -162,7 +274,24 @@ mod tests {
     }
 
     #[test]
-    fn stop_distinguishes_no_watcher_confirmed_and_missing_results() {
+    fn independent_local_guards_cannot_share_runtime_files_concurrently() {
+        let dir = std::env::temp_dir().join(format!("qt6adb-runtime-lock-{}", std::process::id()));
+        let name = "watch-instance.lock";
+        let first = exclusive_file(&dir, name).unwrap();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| assert!(sharing_violation(&exclusive_file(&dir, name).unwrap_err())))
+                .join()
+                .unwrap();
+        });
+        drop(first);
+        drop(exclusive_file(&dir, name).unwrap());
+        std::fs::remove_file(dir.join(name)).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_stop_callers_share_the_current_watcher_result() {
         use qt6_app::{config::RuntimePaths, exit_report};
         use std::time::{Duration, Instant};
         let stamp = std::time::SystemTime::now()
@@ -180,21 +309,33 @@ mod tests {
             journal_file: folder.join("journal.json"),
         };
         let name: Vec<u16> = format!("Local\\{leaf}").encode_utf16().chain([0]).collect();
-        let acquire =
-            || qt6_win32::InstanceMutex::acquire_named(windows::core::PCWSTR(name.as_ptr())).ok();
+        let acquire = || {
+            Ok(qt6_win32::InstanceMutex::acquire_named(windows::core::PCWSTR(name.as_ptr())).ok())
+        };
         let wait = Duration::from_secs(3);
         assert_eq!(
             stop_running_watcher_with(&paths, wait, false, acquire).unwrap(),
-            StopOutcome::NotRunning,
+            StopOutcome::NotRunning {
+                reflow_pending: false
+            },
         );
         assert!(!paths.watch_stop_request().exists());
         for confirm in [true, false] {
+            let clients = std::sync::Barrier::new(3);
             std::thread::scope(|scope| {
                 let (ready, waiting) = std::sync::mpsc::channel();
+                let clients_ref = &clients;
+                let (busy, both_busy) = std::sync::mpsc::channel();
                 let worker_paths = &paths;
                 scope.spawn(move || {
-                    let _guard = acquire().unwrap();
+                    let _signal = lock_stop_signal(worker_paths).unwrap();
+                    let _guard = acquire().unwrap().unwrap();
+                    remove_stop_request(worker_paths).unwrap();
+                    drop(_signal);
                     ready.send(()).unwrap();
+                    both_busy.recv_timeout(wait).unwrap();
+                    both_busy.recv_timeout(wait).unwrap();
+                    let _signal = lock_stop_signal(worker_paths).unwrap();
                     let deadline = Instant::now() + wait;
                     loop {
                         if let Some(request) =
@@ -216,13 +357,36 @@ mod tests {
                     }
                 });
                 waiting.recv().unwrap();
-                assert_eq!(
-                    stop_running_watcher_with(&paths, wait, false, acquire).unwrap(),
-                    StopOutcome::Stopped { restored: confirm },
-                );
+                let mut callers = Vec::new();
+                for _ in 0..2 {
+                    let busy = busy.clone();
+                    let paths = &paths;
+                    callers.push(scope.spawn(move || {
+                        let first = std::cell::Cell::new(true);
+                        clients_ref.wait();
+                        stop_running_watcher_with(paths, wait, false, || {
+                            let guard = acquire()?;
+                            if first.replace(false) {
+                                assert!(guard.is_none());
+                                busy.send(()).unwrap();
+                            }
+                            Ok(guard)
+                        })
+                        .unwrap()
+                    }));
+                }
+                clients.wait();
+                for caller in callers {
+                    assert_eq!(
+                        caller.join().unwrap(),
+                        StopOutcome::Stopped { restored: confirm }
+                    );
+                }
             });
         }
         std::fs::remove_file(paths.watch_exit_result()).unwrap();
+        std::fs::remove_file(paths.watch_stop_request()).unwrap();
+        std::fs::remove_file(folder.join("watch-signal.lock")).unwrap();
         std::fs::remove_dir(folder).unwrap();
     }
 }

@@ -62,7 +62,10 @@ pub fn run_apply(profile: &LayoutProfile, cli: &Cli) {
                 "apply: config guard is session-local only (Global unavailable)",
             );
         }
-        engine.load_journal(&paths.journal_file);
+        if let Err(error) = engine.load_journal(&paths.journal_file) {
+            eprintln!("error: could not read the restore journal: {error}");
+            exit_code_for(5);
+        }
         // 구세대 정리: 이전 프로세스가 남긴 미복원 항목을 적용 전에 닫는다.
         // 정리하지 않으면 PID·HWND 재사용 시 현 세대의 은닉이 구세대 항목에
         // 묶여 이후 복원이 영구히 건너뛰어진다.

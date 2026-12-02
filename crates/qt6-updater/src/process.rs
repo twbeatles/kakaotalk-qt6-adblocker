@@ -59,7 +59,10 @@ pub fn wait_for_process_exit(pid: u32, timeout: Duration) -> Result<(), HelperEr
 /// 실패한 업데이트 후 이전 버전을 다시 시작해야 하는지.
 /// 대기 시간 초과는 앱이 아직 실행 중이므로 복사본을 띄우면 안 된다.
 pub fn should_relaunch_previous(err: &HelperError) -> bool {
-    !matches!(err, HelperError::WaitTimeout(_))
+    !matches!(
+        err,
+        HelperError::WaitTimeout(_) | HelperError::RollbackFailed(_)
+    )
 }
 
 /// 프로세스가 살아있는지 (종료 확인용).
@@ -111,7 +114,7 @@ pub fn relaunch_previous(current: &Path, args: &[String]) -> bool {
         return false;
     }
     let mut cmd = Command::new(current);
-    cmd.args(args);
+    cmd.args(args).stdin(std::process::Stdio::null());
     sanitize_command_env(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(child) => child,

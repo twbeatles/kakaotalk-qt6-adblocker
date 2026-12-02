@@ -33,11 +33,13 @@ mod transaction;
 
 pub use transaction::{PreparedInstall, restore_previous_version};
 
-pub const HELPER_PROTOCOL: &str = "qt6-adblocker-updater-protocol-2";
+pub const HELPER_PROTOCOL: &str = "qt6-adblocker-updater-protocol-3";
 /// 헬퍼↔앱 준비 handshake 파일 경로를 전달하는 환경변수 (독립 이름).
 pub const READY_FILE_ENV: &str = "QT6ADB_UPDATE_READY_FILE";
 
-pub use backup::{backup_hash_path_for, backup_path_for, recover_interrupted_swap};
+pub use backup::{
+    backup_hash_path_for, backup_path_for, has_pending_install, recover_interrupted_swap,
+};
 pub(crate) use backup::{record_backup_hash, verify_backup_hash};
 pub use env::{sanitize_command_env, should_strip_env_var};
 pub use error::HelperError;

@@ -290,7 +290,9 @@ fn dispatch_menu_routes_open_and_reset_flags() {
 }
 
 fn persisted_intent(session: &WatchSession) -> bool {
-    qt6_app::settings::AppSettings::load(&session.paths.settings_file).blocking_enabled
+    qt6_app::settings::AppSettings::load(&session.paths.settings_file)
+        .unwrap()
+        .blocking_enabled
 }
 
 #[test]

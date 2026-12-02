@@ -73,21 +73,22 @@ fn write_ahead_failure_prevents_hide_and_recovery_requires_the_owned_hidden_wind
     let mut engine = Engine::new();
 
     let blocked_path = dir.join("destination-directory");
+    assert!(!engine.load_journal(&blocked_path).unwrap());
     std::fs::create_dir(&blocked_path).unwrap();
-    assert!(!engine.load_journal(&blocked_path));
+    assert!(Engine::new().load_journal(&blocked_path).is_err());
     let rejected = engine.apply(&mut fake, 5708, 12345, true);
     assert!(rejected.journal_error.is_some());
     assert_eq!(fake.hide_calls, 0);
     assert!(engine.journal.is_empty());
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
 
-    assert!(!engine.load_journal(&path));
+    assert!(!engine.load_journal(&path).unwrap());
     let applied = engine.apply(&mut fake, 5708, 12345, true);
     assert_eq!(applied.mutations, 1);
     assert!(fake.is_hidden(hwnd));
     let restart = |fake: &mut FakeWin32| {
         let mut restarted = Engine::new();
-        assert!(restarted.load_journal(&path));
+        assert!(restarted.load_journal(&path).unwrap());
         restarted.prepare_generation(5708, 12345, None);
         restarted.restore(fake, 5708, 12345)
     };
@@ -505,6 +506,66 @@ fn unknown_process_generation_does_not_retire_recovery_records() {
     assert_eq!(journal.retire_stale_generations(43, 124).len(), 1);
 }
 
+#[cfg(windows)]
+#[test]
+fn temporarily_unreadable_journal_preserves_the_owned_window_for_retry() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = std::env::temp_dir().join(format!("qt6adb-journal-locked-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("journal.json");
+    let mut fake = backend_with_banner();
+    let mut original = Engine::new();
+    original.load_journal(&path).unwrap();
+    original.prepare_generation(5708, 12345, None);
+    assert_eq!(original.apply(&mut fake, 5708, 12345, true).mutations, 1);
+    let before = std::fs::read(&path).unwrap();
+
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    let mut recovered = Engine::new();
+    assert!(recovered.load_journal(&path).is_err());
+    assert!(fake.is_hidden(banner().hwnd));
+    drop(lock);
+
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(recovered.load_journal(&path).unwrap());
+    recovered.prepare_generation(5708, 12345, None);
+    assert_eq!(
+        recovered.restore(&mut fake, 5708, 12345)[0].status,
+        RestoreStatus::Restored
+    );
+    assert_eq!(fake.show_calls, 1);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn non_utf8_journal_is_not_replaced_with_an_empty_success() {
+    use qt6_engine::RestoreJournal;
+    let dir = std::env::temp_dir().join(format!("qt6adb-journal-encoding-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("journal.json");
+    let bytes = [0xff, 0xfe, 0x00];
+    std::fs::write(&path, bytes).unwrap();
+    assert_eq!(
+        RestoreJournal::load(&path).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    assert!(!path.exists());
+    let backup = std::fs::read_dir(&dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(std::fs::read(&backup).unwrap(), bytes);
+    std::fs::remove_file(backup).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
 #[test]
 fn corrupt_journal_backups_are_capped() {
     use qt6_engine::RestoreJournal;
@@ -522,8 +583,10 @@ fn corrupt_journal_backups_are_capped() {
     }
     let path = dir.join("j.json");
     std::fs::write(&path, b"{not json").unwrap();
-    let (_j, ok) = RestoreJournal::load(&path);
-    assert!(!ok);
+    assert_eq!(
+        RestoreJournal::load(&path).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
     let baks: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .filter_map(|e| e.ok())
@@ -591,7 +654,7 @@ fn concurrent_saves_never_corrupt_journal() {
         }
     });
     // 최종 파일은 항상 유효한 저널이어야 한다 (찢김 없음).
-    let (loaded, ok) = RestoreJournal::load(&path);
+    let (loaded, ok) = RestoreJournal::load(&path).unwrap();
     assert!(ok, "concurrent saves must leave a parseable journal");
     assert_eq!(loaded.len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
@@ -637,7 +700,7 @@ fn restored_entries_are_not_persisted() {
     let records = j.restore_all(&mut fake, 5708, 12345);
     assert_eq!(records.len(), 1001);
     j.save(&path).unwrap();
-    let (loaded, ok) = RestoreJournal::load(&path);
+    let (loaded, ok) = RestoreJournal::load(&path).unwrap();
     assert!(ok);
     assert_eq!(loaded.len(), 1, "only the unrestored entry survives");
     assert_eq!(loaded.pending()[0].hwnd, 77);

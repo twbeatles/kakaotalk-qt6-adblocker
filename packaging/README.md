@@ -4,13 +4,12 @@
 > 진행한다. 비밀키는 `%USERPROFILE%\.qt6adb\update_signing.key`에만 두고
 > 커밋하지 않는다. 진입점: `scripts/new_release.ps1 -Version x.y.z` (기본 드라이런).
 
-릴리스 ZIP 한 개에 아래 산출물을 함께 넣는다. 헬퍼 프로토콜이 맞지 않으면
-`--update`가 거부되므로 두 바이너리는 항상 같은 릴리스에서 빌드한다.
+릴리스 ZIP 한 개에 아래 산출물을 함께 넣는다. 두 바이너리는 같은 릴리스에서 빌드한다. 본체는 인접 업데이터의 프로토콜이 다르면 내장 업데이터를 사용한다. 본체를 실행할 수 없는 상태의 수동 복구에는 ZIP에 포함된 독립 업데이터가 필요하다.
 
 ```text
-kakaotalk-qt6-adblocker-vX.Y.Z.zip
+kakaotalk-qt6-adblocker-windows-x64.zip
 ├─ kakaotalk-qt6-adblocker.exe   # CLI 본체
-├─ qt6-updater.exe               # 셀프 업데이트 헬퍼 (같은 폴더 필수)
+├─ qt6-updater.exe               # 셀프 업데이트 헬퍼와 수동 복구 진입점
 ├─ profiles/
 │  └─ beta-26.9.2.447.json      # 검증된 프로파일
 └─ update.json                   # 서명 매니페스트 (릴리스 절차는 README 참조)
@@ -25,7 +24,8 @@ kakaotalk-qt6-adblocker-vX.Y.Z.zip
 
 ```powershell
 .\scripts\build_native_reflow.ps1
-cargo build --release -p qt6-app -p qt6-updater
+cargo build --release --locked -p qt6-updater
+cargo build --release --locked -p qt6-app
 ```
 
 레이아웃 제거 실행기는 C로 직접 작성한 네이티브 단일 EXE다
@@ -49,17 +49,11 @@ SHA-256 대조, GUI 마샬 수명(`native/reflow/marshal_selftest.c`, 약 15초 
 ## 릴리스 체크리스트
 
 1. `Cargo.toml`의 `[workspace.package] version` 상향 (`Cargo.lock` 갱신 포함).
-2. `.\scriptsuild_native_reflow.ps1` → `.\scripts\dev_check.ps1` (fmt, clippy, test 전부 통과).
-3. `cargo build --release -p qt6-app -p qt6-updater`.
-4. 코드 커밋을 `main`에 푸시한다 (CI가 같은 게이트를 돌린다).
-5. 로컬에서 만든 EXE의 SHA-256·크기로 `update.json` 페이로드를 작성하고 비밀키로 서명한다.
-   `expires_at`은 게시일로부터 1년 이내로 둔다.
-6. `gh release create vX.Y.Z`에 `kakaotalk-qt6-adblocker.exe`, `qt6-updater.exe`,
-   `update.json` 3종을 **함께** 첨부한다. 클라이언트는
-   `releases/latest/download/update.json`을 읽으므로, `update.json`이 없는 릴리스를
-   최신(Latest)으로 두면 모든 설치본의 업데이트 확인이 실패한다.
-7. 서명된 `update.json`을 저장소에 커밋한다 ("Release record" 커밋).
-8. 게시된 EXE로 `--check-update`를 실행해 서명·버전 판정을 확인한다.
+2. `.\scripts\build_native_reflow.ps1`과 Rust 포맷·Clippy·테스트를 실행한다. 독립 업데이터를 먼저 빌드한 뒤 본체를 빌드한다.
+3. 본체 EXE의 SHA-256과 크기로 `update.json`을 만들고 기존 키로 서명한다. `expires_at`은 게시일로부터 1년 이내로 둔다.
+4. 코드·문서·서명된 매니페스트와 버전 변경을 함께 커밋하고 `main`에 푸시한다.
+5. 릴리스 초안에 본체 EXE, 독립 업데이터 EXE, `update.json`, ZIP을 첨부한다. 태그와 자산 해시를 확인한 후 최신 릴리스로 게시한다. 클라이언트는 `releases/latest/download/update.json`을 읽는다.
+6. 배포 URL의 본체 해시를 매니페스트와 비교한다. 이전 릴리스의 본체를 별도 경로에서 `--check-update`로 실행하면 새 버전 안내와 기존 서명키 호환을 확인할 수 있다.
 
 ## 서명 매니페스트 (`update.json`)
 

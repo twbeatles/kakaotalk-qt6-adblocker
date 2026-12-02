@@ -1,8 +1,5 @@
 //! 앱 설정 저장소: 원자적 저장 + 손상 시 자가 치유.
-//!
-//! 저장 실패·손상은 조용히 기본값으로 복구하고, 원본 손상본은
-//! `.corrupt-<ts>.bak`으로 보존한다 (관찰 도구의 설정이 광고 판정을
-//! 망가뜨리지 않는다).
+//! Read errors are explicit. Damaged bytes are quarantined before edits can resume.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -51,7 +48,7 @@ pub struct AppSettings {
     /// 로그인 자동 시작을 원하는가 (사용자 의도의 사본).
     /// 등록 여부 표시의 기준은 레지스트리(`HKCU\...\Run`)다. 이 값은 상주
     /// 시작 때 깨진 등록(Missing·Stale)을 자가 복구할지 정하는 데만 쓴다.
-    /// 등록·해제·`--startup-status` 때 레지스트리에 맞춰 갱신된다.
+    /// 등록과 해제에서 갱신된다. 상태 조회는 읽기 전용이다.
     pub watch_on_startup: bool,
     /// 트레이 상주의 차단 의도 (트레이 [차단 켜기/끄기]의 영속값).
     /// 로그인 자동 시작·업데이트 후 재실행·더블클릭 모두 이 값으로 시작해
@@ -88,8 +85,10 @@ impl AppSettings {
         edit: impl FnOnce(&mut Self) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
         #[cfg(windows)]
-        return Self::update_with_guard(path, edit, || {
-            qt6_win32::ConfigMutex::acquire_cross_session().map(|(guard, _)| guard)
+        return Self::with_lock(path, || {
+            let mut settings = Self::load(path)?;
+            edit(&mut settings)?;
+            settings.save(path)
         });
         #[cfg(not(windows))]
         Self::update_with_guard(path, edit, || Ok(()))
@@ -119,68 +118,142 @@ impl AppSettings {
         edit: impl FnOnce(&mut Self) -> std::io::Result<()>,
         lock: impl FnOnce() -> std::io::Result<G>,
     ) -> std::io::Result<()> {
+        Self::with_guard(lock, || {
+            let mut settings = Self::load(path)?;
+            edit(&mut settings)?;
+            settings.save(path)
+        })
+    }
+
+    #[cfg(windows)]
+    pub fn with_lock<T>(
+        path: &Path,
+        action: impl FnOnce() -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        Self::with_guard(
+            || qt6_win32::ConfigMutex::acquire_cross_session().map(|(guard, _)| guard),
+            || {
+                let _file_lock = settings_file_lock(path)?;
+                action()
+            },
+        )
+    }
+
+    fn with_guard<T, G>(
+        lock: impl FnOnce() -> std::io::Result<G>,
+        action: impl FnOnce() -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _local = LOCK
             .lock()
             .map_err(|_| std::io::Error::other("settings lock poisoned"))?;
         let _process = lock()?;
-        // Never overwrite unreadable existing settings with defaults.
-        match std::fs::read(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-        let mut settings = Self::load(path);
-        edit(&mut settings)?;
-        settings.save(path)
+        action()
     }
 
-    /// 불러오기. 없거나 손상됐으면 기본값 (+ 손상본 백업).
-    pub fn load(path: &Path) -> Self {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(_) => return Self::default(),
-        };
-        match serde_json::from_str::<Self>(&text) {
-            Ok(s) if s.schema_version == SETTINGS_SCHEMA_VERSION => s,
-            _ => {
-                let bak = path.with_extension(format!(
-                    "corrupt-{}.bak",
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0)
-                ));
-                let _ = std::fs::rename(path, bak);
-                prune_corrupt_backups(path);
-                Self::default()
-            }
+    pub fn load(path: &Path) -> std::io::Result<Self> {
+        match Self::load_existing(path)? {
+            Some(settings) => Ok(settings),
+            None => Ok(Self::missing_defaults(path)),
         }
+    }
+
+    pub fn missing_defaults(path: &Path) -> Self {
+        Self {
+            blocking_enabled: !has_corrupt_backup(path),
+            ..Self::default()
+        }
+    }
+
+    pub fn load_existing(path: &Path) -> std::io::Result<Option<Self>> {
+        use std::io::ErrorKind;
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if let Ok(settings) = serde_json::from_slice::<Self>(&bytes) {
+            if settings.schema_version == SETTINGS_SCHEMA_VERSION {
+                return Ok(Some(settings));
+            }
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidData,
+                "unsupported settings schema",
+            ));
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::fs::rename(path, path.with_extension(format!("corrupt-{stamp}.bak")))?;
+        prune_corrupt_backups(path);
+        Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "settings are damaged or unsupported and were quarantined",
+        ))
     }
 
     /// 원자적 저장: 임시파일 + rename.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let text =
-            serde_json::to_string_pretty(self).map_err(|e| std::io::Error::other(e.to_string()))?;
-        let tmp = unique_tmp(path);
-        let result = (|| {
-            use std::io::Write;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&tmp, path)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        result
+        save_json(path, self)
     }
+}
+
+#[doc(hidden)]
+pub fn save_json(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    let tmp = unique_tmp(path);
+    let result = (|| {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(&text)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn has_corrupt_backup(path: &Path) -> bool {
+    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    let prefix = format!("{stem}.corrupt-");
+    path.parent()
+        .and_then(|parent| std::fs::read_dir(parent).ok())
+        .is_some_and(|entries| {
+            entries.filter_map(Result::ok).any(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".bak"))
+            })
+        })
+}
+
+#[cfg(windows)]
+fn settings_file_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let path = path.with_extension("lock");
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(path)
 }
 
 #[cfg(test)]
@@ -227,7 +300,7 @@ mod tests {
             scope.spawn(|| update_fixture(&path, |s| s.blocking_enabled = false).unwrap());
             scope.spawn(|| update_fixture(&path, |s| s.watch_on_startup = true).unwrap());
         });
-        let settings = AppSettings::load(&path);
+        let settings = AppSettings::load(&path).unwrap();
         assert!(!settings.blocking_enabled);
         assert!(settings.watch_on_startup);
         std::fs::remove_file(path).unwrap();
@@ -272,7 +345,7 @@ mod tests {
         let mut startup = spawn("startup");
         assert!(blocking.wait().unwrap().success());
         assert!(startup.wait().unwrap().success());
-        let settings = AppSettings::load(&path);
+        let settings = AppSettings::load(&path).unwrap();
         assert!(!settings.blocking_enabled);
         assert!(settings.watch_on_startup);
         std::fs::remove_file(path).unwrap();
@@ -324,13 +397,19 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_settings_self_heal() {
+    fn corrupt_settings_are_quarantined_and_default_to_observation() {
         let dir = std::env::temp_dir().join(format!("qt6adb-settings-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("s.json");
-        std::fs::write(&path, b"{not json").unwrap();
-        let s = AppSettings::load(&path);
-        assert!(!s.watch_on_startup);
+        let bytes = [0xff, 0xfe, 0x00];
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            AppSettings::load(&path).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        let settings = AppSettings::load(&path).unwrap();
+        assert!(!settings.watch_on_startup);
+        assert!(!settings.blocking_enabled);
         // 손상 백업이 남고 기본값 저장이 동작한다.
         let bak_exists = std::fs::read_dir(&dir)
             .unwrap()
@@ -343,7 +422,7 @@ mod tests {
         }
         .save(&path)
         .unwrap();
-        assert!(AppSettings::load(&path).watch_on_startup);
+        assert!(AppSettings::load(&path).unwrap().watch_on_startup);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -355,7 +434,7 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("s.json");
         std::fs::write(&path, br#"{"schema_version":1,"watch_on_startup":true}"#).unwrap();
-        let s = AppSettings::load(&path);
+        let s = AppSettings::load(&path).unwrap();
         assert!(s.watch_on_startup);
         assert!(s.blocking_enabled);
         AppSettings {
@@ -364,7 +443,7 @@ mod tests {
         }
         .save(&path)
         .unwrap();
-        assert!(!AppSettings::load(&path).blocking_enabled);
+        assert!(!AppSettings::load(&path).unwrap().blocking_enabled);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -388,7 +467,7 @@ mod tests {
             }
         });
         // 최종 파일은 항상 파싱 가능한 설정이어야 한다 (찢김 없음).
-        let loaded = AppSettings::load(&path);
+        let loaded = AppSettings::load(&path).unwrap();
         assert!(loaded.watch_on_startup);
         let _ = std::fs::remove_dir_all(&dir);
     }

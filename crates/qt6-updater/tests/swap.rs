@@ -25,7 +25,7 @@ fn tmp_case(name: &str) -> PathBuf {
 
 #[test]
 fn protocol_token_is_independent() {
-    assert_eq!(HELPER_PROTOCOL, "qt6-adblocker-updater-protocol-2");
+    assert_eq!(HELPER_PROTOCOL, "qt6-adblocker-updater-protocol-3");
 }
 
 #[cfg(windows)]
@@ -137,6 +137,31 @@ fn updater_cli_installs_with_handoff_and_recovers_when_the_default_path_is_missi
         .unwrap();
     run(recover);
     assert_eq!(std::fs::read(&current).unwrap(), b"next");
+
+    // Interrupted readiness leaves a default executable plus a pending marker.
+    std::fs::write(&current, b"not ready").unwrap();
+    std::fs::write(
+        qt6_updater::backup_hash_path_for(&current),
+        hex::encode(Sha256::digest(b"next")),
+    )
+    .unwrap();
+    let pending = current.with_extension("exe.update-pending");
+    std::fs::write(&pending, b"pending\n").unwrap();
+    let recover = helper()
+        .args([
+            "--recover",
+            "--no-relaunch",
+            "--inherited-update-lock",
+            "--current",
+        ])
+        .arg(&current)
+        .stdin(qt6_updater::acquire_install_lock(&current).unwrap())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    run(recover);
+    assert_eq!(std::fs::read(&current).unwrap(), b"next");
+    assert!(!pending.exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -373,15 +398,16 @@ fn rollback_accepts_matching_backup() {
 }
 
 #[test]
-fn recover_with_tampered_backup_warns_but_restores() {
-    // 중단 복구는 벽돌 방지를 위해 경고 후 진행한다 (강제 거부 없음).
+fn interrupted_recovery_rejects_a_mismatched_backup_without_consuming_it() {
+    // A damaged backup must remain available for diagnosis.
     let dir = tmp_case("recover-tamper");
     let current = dir.join("app.exe");
     let backup = backup_path_for(&current);
     std::fs::write(&backup, b"BAD").unwrap();
     std::fs::write(backup_hash_path_for(&current), "0".repeat(64)).unwrap();
-    assert!(recover_interrupted_swap(&current).unwrap());
-    assert_eq!(std::fs::read(&current).unwrap(), b"BAD");
+    assert!(recover_interrupted_swap(&current).is_err());
+    assert!(!current.exists());
+    assert_eq!(std::fs::read(backup_path_for(&current)).unwrap(), b"BAD");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

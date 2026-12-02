@@ -171,8 +171,8 @@ try {
     Write-Host "  git commit -m `"release: $tag`""
     Write-Host "  git tag $tag"
     Write-Host "  git push $Remote $Branch $tag"
-    Write-Host "  gh release create $tag --title $tag --generate-notes"
-    Write-Host "  gh release upload $tag target/release/kakaotalk-qt6-adblocker.exe target/release/qt6-updater.exe update.json kakaotalk-qt6-adblocker-windows-x64.zip --clobber"
+    Write-Host "  gh release create $tag target/release/kakaotalk-qt6-adblocker.exe target/release/qt6-updater.exe update.json kakaotalk-qt6-adblocker-windows-x64.zip --verify-tag --draft --title $tag --generate-notes"
+    Write-Host "  gh release edit $tag --draft=false --latest"
 
     if ($Publish) {
         # Recheck after signing/preparation: no tag may point to stale source.
@@ -182,10 +182,10 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "git tag failed (이미 존재하면 수동 확인)" }
         & git push $Remote $Branch $tag
         if ($LASTEXITCODE -ne 0) { throw 'git push failed' }
-        & gh release create $tag --title $tag --generate-notes
-        if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
-        & gh release upload $tag target/release/kakaotalk-qt6-adblocker.exe target/release/qt6-updater.exe update.json kakaotalk-qt6-adblocker-windows-x64.zip --clobber
-        if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed' }
+        & gh release create $tag $exe $helper $prevJson $zip --verify-tag --draft --title $tag --generate-notes
+        if ($LASTEXITCODE -ne 0) { throw 'Creating draft and staging release assets failed' }
+        & gh release edit $tag --draft=false --latest
+        if ($LASTEXITCODE -ne 0) { throw 'Publishing the prepared release draft failed' }
         Write-Host "published $tag"
     } else {
         Write-Host '(드라이런: -Publish 없이 게시하지 않았습니다.)'

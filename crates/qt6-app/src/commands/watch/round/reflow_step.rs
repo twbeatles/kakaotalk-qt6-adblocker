@@ -47,6 +47,18 @@ pub fn run_reflow_step(session: &mut WatchSession, menu_round: bool) {
         }
         return;
     }
+    if !session.reflow.is_holding()
+        && qt6_app::reflow::detect_unclean_shutdown(&session.paths.appdata_dir).is_some()
+    {
+        let live = qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE);
+        if !qt6_app::reflow::prune_superseded_stale_state(&session.paths.appdata_dir, live.as_ref())
+        {
+            session.last_status =
+                "이전 레이아웃 복원을 확인하지 못했습니다. 카카오톡을 재시작하세요.".to_string();
+            return;
+        }
+    }
+    let was_holding = session.reflow.is_holding();
     let conflicts = qt6_win32::find_conflicting_mutators(std::process::id());
     let result = if conflicts.is_empty() {
         // 헬퍼 초기화 대기(최대 30초) 중에도 트레이를 펌프하고,
@@ -82,6 +94,12 @@ pub fn run_reflow_step(session: &mut WatchSession, menu_round: bool) {
             session.reflow_retry.on_success(now);
             session.layout_error = None;
             session.last_status = "하단 광고 영역 제거 · 채팅 목록 확장 중".to_string();
+            if !was_holding {
+                qt6_app::log::log_event(
+                    &session.paths.log_file,
+                    "reflow: layout verified by helper",
+                );
+            }
             if recovered {
                 qt6_app::log::log_event(&session.paths.log_file, "레이아웃 정리 재시도 성공");
                 // 실패 풍선을 띄웠다면 회복도 알린다 (실패만 보고 끝나지 않게).

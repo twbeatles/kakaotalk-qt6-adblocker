@@ -59,7 +59,7 @@ cargo run -p qt6-app --example sign_update -- --key-file $env:USERPROFILE\.qt6ad
 4. EXE의 sha256/size로 `update.json` 페이로드 생성 후 비밀키로 서명
    (`cargo run -p qt6-app --example sign_update` 사용, canonical JSON은 코드와 바이트 동일)
 5. 저장소 루트 `update.json` 갱신 + `cargo test committed_update_json` 수준 검증
-6. `dist/` 조립 + ZIP 생성 (CI와 동일 레이아웃)
+6. `dist/` 조립 + 서명 매니페스트가 포함된 배포 ZIP 생성
 7. 다음 `gh` 명령어를 출력 (기본은 게시하지 않는다)
 
 기본은 드라이런 성격이다. 실제 태그·푸시·릴리스는 `-Publish`를 붙였을 때만 수행한다.
@@ -82,7 +82,7 @@ cargo test --workspace
 
 ### 업데이트 락이 걸렸을 때
 
-프로토콜 2는 설치 폴더의 락 파일에 대한 배타적 핸들로 업데이트를 직렬화한다.
+프로토콜 3은 설치 폴더의 락 파일에 대한 배타적 핸들을 인계하고 준비 승인 전 교체를 복구한다.
 업데이트 프로세스와 헬퍼가 모두 종료되면 핸들이 해제되고 다시 시도할 수 있다.
 락 파일은 남겨 두며, 설치 폴더 쓰기 권한이 없으면 업데이트 오류를 보고한다.
 
@@ -101,12 +101,11 @@ cargo test --workspace
 
 - `git tag v0.1.4` 생성 (이미 있으면 재사용하지 않고 중단)
 - `git push origin main v0.1.4` (원격·브랜치가 다르면 인자로 지정)
-- `gh release create v0.1.4` + 에셋 업로드:
-  `kakaotalk-qt6-adblocker.exe`, `qt6-updater.exe`, `update.json`, ZIP
-- CI `release.yml`은 이미 존재하는 에셋을 덮어쓰지 않는다
-  (릴리스 EXE는 타임스탬프가 박히므로 CI 바이트와 다를 수 있다. maintainer 산출물이 우선이다)
+- `gh release create v0.1.4 --draft`로 초안을 만들고 `kakaotalk-qt6-adblocker.exe`, `qt6-updater.exe`, `update.json`, ZIP을 함께 첨부한다.
+- `gh release edit v0.1.4 --draft=false --latest`로 공개한다.
+- CI `release.yml`은 별도 빌드 산출물을 보관하고, 공개 릴리스의 본체 해시와 크기를 커밋된 매니페스트에 대조한다. 배포 자산은 서명된 매니페스트를 만든 빌드에서 게시한다.
 
-수동으로 하려면 스크립트가 출력한 `gh` 명령을 그대로 실행한다.
+수동 게시 시 네 자산을 초안에 먼저 첨부한다. `main`에 푸시한 커밋을 태그로 지정하고, 초안에서 본체 EXE의 SHA-256과 크기를 서명 매니페스트와 비교한다. 검증이 끝나면 `gh release edit <tag> --draft=false --latest`로 공개한다. 게시 후 공개 다운로드에서 같은 검증을 반복한다.
 
 ## 6. 롤백·복구
 
@@ -114,13 +113,12 @@ cargo test --workspace
 - `expires_at`이 지난 매니페스트는 클라이언트가 거부한다. 만료 전 다음 릴리스를 게시한다.
 - 키 분실 시: 새 키 발급 → 공개키 반영 릴리스를 수동 설치본으로 배포
   (자동 업데이트로는 구 키 서명만 신뢰되므로 자동 마이그레이션 불가).
-- 업데이터 프로토콜 2는 설치 경로별 배타 락을 스테이징부터 헬퍼 종료까지
+- 업데이터 프로토콜 3은 설치 경로별 배타 락을 스테이징부터 헬퍼 종료까지
   유지한다. 이전 EXE의 백업과 해시를 저장한 후 단일 이동으로 교체를 시도한다.
   실행 이미지 잠금 때문에 두 번의 이동이 필요한 경우 두 번째 이동 실패 시
   즉시 기존 EXE를 되돌린다.
-- 프로토콜이 변경된 릴리스는 새 ZIP으로 앱과 `qt6-updater.exe`를 함께 갱신한다.
-  두 이동 사이 업데이터가 강제 종료돼 기본 EXE가 없으면 같은 폴더의
-  `qt6-updater.exe --recover`로 백업을 복구할 수 있다. 백업이 없으면 해당 사실을 안내한다.
+- 인접 헬퍼가 없거나 호환되지 않으면 내장 헬퍼를 검증해 사용한다. 본체를 실행할 수 없으면 최신 ZIP의 독립 헬퍼를 원래 설치 폴더에서 `--recover`로 실행한다.
+- 교체 전 백업과 해시를 만든 후 `.exe.update-pending`을 기록한다. 이 표시가 남아 있으면 본체가 존재해도 이전 EXE를 복구한다. 새 상주 프로세스의 준비 확인은 이벤트 루프 준비를 뜻한다. 실제 카카오톡 레이아웃 적용 여부는 별도 로그로 확인한다.
 
 ## 7. 파일·경로 규칙 (다른 PC 호환)
 

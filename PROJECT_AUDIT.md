@@ -1,156 +1,241 @@
 # Project Audit
 
-감사 기준은 2026-12-02의 `main` (`c8693ee`, v0.1.11)이다. 이전 감사의 이슈 번호와 조치 이력은 §10에 이어서 기록했다.
+2026-12-02 KST · Windows x64 · workspace 0.1.12 · 기준 리비전 `f4953fa`
 
 ## 1. Executive Summary
 
-**전체 위험도는 Needs Work다.** 기본 트레이 경로에는 대상 검증, 적용 범위 제한, 실패 시 관찰 모드 전환, 세션별 복원 확인이 있다. 확인된 결함은 업데이트 인계, 비정상 종료, 레거시 복원 기록처럼 상태가 둘 이상의 프로세스나 저장 지점에 걸쳐 바뀌는 구간에 집중된다.
+**전체 위험도 High.** 기본 리플로우, 레거시 HWND 경로와 자체 업데이트에는 대상 검증, 복원 소유권 확인, 백업 및 잠금이 구현돼 있다. 현재 남은 위험은 상태 변경 직전·직후에 프로세스가 중단되거나 저장소 읽기가 실패할 때 복구에 필요한 정보가 사라지거나 종료 결과가 성공으로 기록된다는 점이다.
 
-1. **ISSUE-006 · High** — 업데이트 락 획득과 인계에서 배타성이 깨져 두 업데이터가 겹칠 수 있다.
-2. **ISSUE-008 · High** — 업데이트 중 두 번째 파일 이동이 실패하면 기본 실행 파일 경로가 비어, 수동 복구 전까지 앱과 자동 시작이 동작하지 않을 수 있다.
-3. **ISSUE-005 · Medium** — 단발 `--apply`와 상주 `--no-reflow`에서 은닉이 디스크 저널보다 앞선다. 그 사이에 차단기가 종료되면 같은 카카오톡 세대에서 해당 창을 복원할 근거가 사라진다.
-4. **ISSUE-007 · Medium** — 종료 결과 파일이 없거나 읽을 수 없을 때 `--stop`은 0으로 끝나고 `--update`는 복원했다고 보고한다.
+| 먼저 볼 문제 | 사용자 영향 |
+| --- | --- |
+| [ISSUE-016](#issue-016-읽을-수-없는-복원-저널을-빈-저널로-덮어쓴다) | 읽기 오류 뒤 복원 증거를 덮어써 기존 숨김을 풀지 못할 수 있다. |
+| [ISSUE-017](#issue-017-네이티브-리플로우가-복구-흔적보다-먼저-화면을-변경한다) | 초기 적용 중 헬퍼가 중단되면 변경된 화면이 남고 다음 실행에서 잔재를 놓칠 수 있다. |
+| [ISSUE-018](#issue-018-상주-종료가-이미-알려진-리플로우-미복원을-성공으로-보고한다) | 트레이 종료와 `--stop`이 미복원 상태에서도 성공을 보고할 수 있다. |
+| [ISSUE-020](#issue-020-시작프로그램-등록과-사용자-설정이-부분-성공한다) | 해제 실패 뒤 다음 실행에서 자동 등록이 되살아나거나, 관찰 모드 등록이 차단 모드로 동작할 수 있다. |
+| [ISSUE-022](#issue-022-교체-후-준비-확인-전에-업데이터가-중단되면-롤백을-재개하지-않는다) | 새 EXE의 정상 기동이 확인되기 전에 중단되면 다음 실행에서 교체를 미완료로 판단할 근거가 없다. |
 
-5. **ISSUE-009 · Medium** — 상주 감시 중 시작프로그램 상태 조회는 정상 상태를 출력한 뒤 설정 락 때문에 오류로 끝난다.
-
-카카오톡 채팅·계정·설치 파일의 손상이나 유실은 감사 범위에서 확인되지 않았다. 유실 가능성이 확인된 데이터는 **차단기의 창 복원 기록**이다. 업데이트 실패 시에는 백업이 남아도 메인 실행 파일이 일시적으로 빠질 수 있다. 먼저 업데이트 락과 파일 교체 복구를 고치고, 이어 레거시 은닉과 복원 기록을 함께 복구할 수 있도록 보완한다.
+데이터 유실 가능성은 **도구가 소유한 복원 저널, 설정 및 설치 상태**에서 확인했다. 대상 앱의 채팅·계정 데이터를 저장하거나 변경하는 사용자 기능은 검토한 경로에서 발견하지 않았다. 우선 순위는 복원 저널의 읽기 오류 보존, 네이티브 변경 전 복구 상태 기록, 종료 시 미복원 상태 전파 순이다.
 
 ## 2. Project Understanding
 
-Windows 10/11 64비트용 포터블 도구다. 기본 모드는 카카오톡 Qt6 하단 광고 영역을 접고 목록 영역을 확장하는 상주 트레이다. 레거시 `--apply`와 `--no-reflow`는 독립 광고 HWND 은닉을 사용한다. 관찰, 복원, 시작프로그램, 업데이트는 별도 명령으로 진입한다.
+Windows 10/11 x64에서 `KakaoTalkUI.exe`의 하단 광고 영역을 정리하는 포터블 도구다. 기본 경로는 QML Loader 가시성을 바꿔 채팅 목록을 확장한다. `--apply` 단발 및 `--no-reflow` 상주는 확인된 HWND를 숨기는 레거시 경로를 사용한다.
 
-| 기능 | 입력 → 검증 → 상태 변경 → 결과 |
+- `qt6-app`은 CLI, 트레이, 대상 검증, 설정·중지 신호 및 업데이트 요청을 담당한다. `qt6-core`는 프로파일·정책 모델, `qt6-engine`은 적용 게이트·복원 저널, `qt6-win32`는 창·프로세스·서명·레지스트리·뮤텍스를 맡는다. `qt6-updater`는 설치 트랜잭션과 재실행을 담당한다. `native/reflow`는 C 헬퍼와 Qt 대상에서 동작하는 페이로드를 제공한다.
+- 로컬 상태는 `%APPDATA%/KakaoTalkQt6AdBlocker/` 아래의 `qt6_settings.json`, `restore_journal.json`, 로그, 중지·결과 파일과 리플로우 상태다. 자동 시작은 HKCU `Run`과 `StartupApproved`를 사용한다. 설치 폴더에는 업데이트 잠금·백업·해시 사이드카가 생긴다. DB, SQL, DB 마이그레이션과 서버 측 캐시는 해당 제품 경로에 없다.
+- 런타임 외부 의존성은 Win32/Authenticode, 대상 Qt6 DLL과 QML 구조, GitHub Releases다. Rust 의존성의 대표 경계는 `clap`, `serde_json`, `windows`, `ureq`, `sha2`, `ed25519-dalek`이다. 빌드·패키징은 Cargo, MSVC 및 GitHub Actions를 사용한다. [빌드 설정](Cargo.toml) · [툴체인](rust-toolchain.toml) · [CI](.github/workflows/ci.yml) · [릴리스 절차](docs/RELEASE.md)
+
+| 사용자 흐름 | 실행 경로와 결과 |
 | --- | --- |
-| 트레이 / `--watch` | [main](crates/qt6-app/src/main.rs#L25) → CLI·프로파일 → [WatchSession::begin](crates/qt6-app/src/commands/watch/session/begin.rs#L18)의 인스턴스 가드, 저장된 의도, 대상 탐색·검증 → [run_watch](crates/qt6-app/src/commands/watch/mod.rs#L14)의 WinEvent·주기 라운드 → 트레이 및 로그 |
-| 기본 레이아웃 적용 | [run_reflow_step](crates/qt6-app/src/commands/watch/round/reflow_step.rs#L38) → 메인 창·경쟁 프로세스 확인 → [ReflowRuntime](crates/qt6-app/src/reflow/runtime.rs#L66)의 대상·이미지 핀·프로토콜 확인 → C 헬퍼 및 Qt GUI 스레드의 구조·기하 검증과 적용 → 세션이 일치하는 상태 파일 또는 재시도 백오프 |
-| 레거시 적용·복원 | [run_apply](crates/qt6-app/src/commands/apply.rs#L8) / [run_legacy_apply_step](crates/qt6-app/src/commands/watch/round/legacy.rs#L14) → 검증·창 스냅샷·변경 게이트 → [Engine::apply](crates/qt6-engine/src/state.rs#L278) → Win32 은닉 및 저널 저장. `--off` / `--restore-and-exit` → 세대 정리 → [restore_all](crates/qt6-engine/src/journal.rs#L332)의 PID·시작 시각·HWND·스탬프·클래스·owner 확인 → 복원 결과와 저널 저장 |
-| 종료·재실행 | `--stop` → [stop_running_watcher](crates/qt6-app/src/runtime/instance.rs#L113)의 요청 파일·인스턴스 가드 → [teardown](crates/qt6-app/src/commands/watch/mod.rs#L103)의 저널 복원·헬퍼 정지 → 결과 파일·로그·종료 코드. 다음 상주 실행은 리플로우 상태의 잔재 확인·정리를 시도한다. |
-| 시작프로그램 | CLI 또는 트레이 → [startup.rs](crates/qt6-app/src/commands/startup.rs#L74)의 등록·해제 및 상태 확인 → HKCU Run/StartupApproved와 설정 → 다음 로그인에서 트레이 구동. 등록 경로 이동 감지 및 사용자가 비활성화한 항목의 처리 분기가 있다. |
-| 업데이트 | CLI 또는 트레이 → [HTTP 조회](crates/qt6-app/src/update/http.rs#L151)와 [매니페스트 검증](crates/qt6-app/src/update/manifest.rs#L32) → 상주 정지·[스테이징](crates/qt6-app/src/update/staging/launch.rs#L43) → [업데이터](crates/qt6-updater/src/install.rs#L43)의 부모 종료 대기, 해시 재검증, 백업·교체 및 선택적 재실행 확인 → 성공 또는 오류·복구 |
-
-`qt6-core`는 모델과 판정, `qt6-win32`는 Windows API 및 FakeWin32, `qt6-engine`은 대상 검증·안전 게이트·저널, `qt6-app`은 CLI·세션·설정·업데이트 조정, `qt6-updater`는 EXE 교체와 복구를 맡는다. `native/reflow`는 기본 레이아웃의 구조 판정과 적용·복원을 수행한다. 빌드와 패키징은 [CI](.github/workflows/ci.yml), [릴리스 워크플로](.github/workflows/release.yml), [Rust 빌드 스크립트](crates/qt6-app/build.rs), [MSVC 빌드 스크립트](scripts/build_native_reflow.ps1)를 참고했다.
-
-데이터는 `%APPDATA%/KakaoTalkQt6AdBlocker/`의 JSON 설정·저널, 요청/결과 파일, 로그 및 리플로우 제어 디렉터리에 저장된다. 설정·저널은 임시 파일을 동기화한 뒤 이름을 바꾸고, 손상된 JSON은 개수 제한이 있는 백업으로 격리한다. 업데이트에는 `%TEMP%` 락·스테이징과 설치 폴더의 이전 EXE 백업이 쓰인다. DB나 DB 마이그레이션은 없다. 외부 의존성은 Win32/Authenticode, 카카오톡 Qt6 런타임, GitHub Releases HTTPS 채널이며, 업데이트는 Ed25519 서명·버전·URL 검증과 크기·SHA-256 대조를 거친다. HTTP에는 연결·수신·시도별 총시간 제한과 일시 오류 재시도가 있다.
+| 기본 실행·`--watch`·`--tray` | `main → normalize_default_mode → run_watch → WatchSession::begin` → 인스턴스·설정 락, 프로파일, PID·대상 검증 → 트레이/WinEventHook와 주기 재평가 → `run_reflow_step → ensure_running` → 헬퍼 프로토콜, EXE·DLL 핀, 대상 락 및 QML 구조·기하 검증 → 적용·유지·복원 상태 파일과 트레이 결과. 대상 없음은 트레이에서 대기로, 미검증 대상은 관찰로 이동한다. [진입점](crates/qt6-app/src/main.rs) · [상주 루프](crates/qt6-app/src/commands/watch/mod.rs) · [헬퍼](native/reflow/injector.c) |
+| 단발/레거시 적용 | `run_apply` 또는 `run_legacy_apply_step → Engine::apply` → 대상 세대·스냅샷·변경 게이트 → 창 표식 및 원래 가시 상태를 저널에 기록 → Win32 숨김 → 결과 출력 또는 트레이 상태. 저널 쓰기 실패 시 새 은닉을 중단한다. [단발 적용](crates/qt6-app/src/commands/apply.rs) · [엔진](crates/qt6-engine/src/state.rs#L285) |
+| 중지·복원 | `--stop → stop_running_watcher → watch-stop.request → teardown → watch-exit.result`. 트레이에서 차단 끄기와 수동 복원은 `restore_blocking_with`를 공유한다. `--off` 및 `--restore-and-exit → run_restore`는 독립 실행에서 리플로우 잔재와 저널을 점검한다. HWND 복원은 PID·생성 시각·창 표식·소유자 조건을 확인한다. [중지](crates/qt6-app/src/runtime/instance.rs#L113) · [독립 복원](crates/qt6-app/src/commands/restore.rs#L8) |
+| 시작프로그램 및 설정 | 트레이 또는 CLI → 등록/해제·`--startup-status` → 설정 트랜잭션과 HKCU 상태 조회·변경 → 로그인 시 트레이 실행 및 저장된 차단 의도 적용. 상태 조회는 레지스트리를 읽고 설정을 쓰지 않는다. [시작프로그램](crates/qt6-app/src/commands/startup.rs) |
+| 업데이트 | 트레이 확인 워커 또는 CLI → 제한 시간·재시도가 있는 HTTP → 서명, 만료, 버전, 아티팩트 경로·크기·해시 검증 → 설치별 배타 핸들 획득 및 스테이징 → 핸들을 받은 업데이터가 이전 프로세스 종료 대기, 백업, EXE 교체 → 상주가 있었으면 새 프로세스 준비 확인, 실패 반환 시 롤백. [HTTP](crates/qt6-app/src/update/http.rs) · [매니페스트](crates/qt6-app/src/update/manifest.rs) · [교체](crates/qt6-updater/src/install.rs) |
+| 진단 | `--inspect`, `--dump-tree`, `--shadow`, `--self-check` → 대상/프로파일/상태 조회 → 텍스트·JSON 또는 트레이 상태. 창 제목은 기본적으로 가리고 `--no-redact`로 명시 해제할 수 있다. [덤프](crates/qt6-app/src/commands/dump_tree.rs) · [정제](crates/qt6-app/src/runtime/redact.rs) |
 
 ## 3. Audit Coverage & Limitations
 
-- [README](README.md), [CLAUDE](CLAUDE.md), [AGENTS](AGENTS.md), [품질 게이트](QT6_QUALITY_GATES.md), 워크스페이스·락파일·툴체인·프로파일·빌드 구성을 확인했다. CodeGraph MCP로 `main → run_watch → teardown → prepare_generation`, `run_stop → stop_running_watcher → clear_exit_result`, `Engine::apply/restore`의 호출자 및 Win32 백엔드 연결, `prepare_update / launch_helper → update_executable_with → recover_interrupted_swap` 구간을 조사했다. 후자의 프로세스 경계는 명령 인자와 헬퍼 진입점을 대조해 이어 붙였다.
-- CodeGraph 결과의 소스 생략 구간, OS 콜백, C/Rust 경계, 조건부 컴파일, 스크립트와 파일 IPC는 직접 확인했다. 그래프의 심볼 동명 후보와 실험용 스크립트 참조를 릴리스 경로의 근거에서 제외했다. 정적 근거로 실패 분기를 확정한 항목도 실제 환경의 발생 빈도는 알 수 없다.
-- Windows x64 호스트(빌드 26300), Rust/Cargo 1.100.1에서 테스트 프로세스의 `TEMP`, `TMP`, `APPDATA`를 격리했다. 실제 차단기 프로세스가 실행 중이었으며 종료하거나 설정을 바꾸지 않았다. CLI 스모크는 자체 점검, 시작프로그램 조회(HKCU 조회 및 격리된 설정 경로), 격리된 중지 요청을 포함한다.
-- `cargo test --workspace`는 첫 테스트 바이너리에서 59건 통과, 2건 실패로 종료 코드 101을 반환했다. `settings::tests::concurrent_field_updates_preserve_both_choices`와 `settings::tests::separate_process_field_updates_are_serialized`가 `configuration is busy`로 실패했다. 테스트 파일 경로와 달리 설정 뮤텍스 이름은 실행 중인 제품과 공유된다.
-- 추가로 `cargo test --workspace --no-fail-fast`를 실행했다. 248건 통과, 7건 실패(종료 코드 101)였다. 위 설정 테스트 2건과 별도로 트레이 차단 의도 저장 3건, `startup_status_reports_registry_state`, `stop_without_running_watcher_reports_and_leaves_no_request`가 실패했다. 트레이 테스트는 동일 설정 저장 경로를 호출한다. 중지 스모크의 사전 확인은 로컬 뮤텍스만 조회했고, 실패 뒤 격리 경로에 중지 요청 파일 1개가 남았다. `--startup-status`를 격리된 경로에서 별도로 실행해 상태 출력과 함께 설정 락 오류 및 종료 코드 5를 확인했다 (ISSUE-009).
-- `cargo fmt --all -- --check` 및 `cargo clippy --workspace --all-targets -- -D warnings`는 종료 코드 0. 빌드는 업데이터 내장용 스테이징 파일이 없다는 경고를 냈다. `cargo test -p qt6-app --example sign_update`는 4건 통과했다.
-- 실제 카카오톡의 광고 노출·적용·복원, Windows 10 실기, 로그오프·종료·멀티 세션 실측, 로그인 후 실제 자동 시작, MSVC 네이티브 재빌드 및 독립 실행 `--protocol-version` / `--test-gates`, 배포 ZIP과 운영 GitHub 업데이트는 **NOT_RUN**이다. 테스트 픽스처에서 확인한 결과에 실기 `SUPPORTED_SPOT`이나 제품 `PASS`를 부여하지 않았다. Linux/macOS는 제품 지원 범위 밖이며 변경 명령의 플랫폼 가드는 소스로 확인했다.
+- [README](README.md), [CLAUDE](CLAUDE.md), [AGENTS](AGENTS.md), [품질 게이트](QT6_QUALITY_GATES.md), [기존 네이티브 감사](NATIVE_AUDIT.md), Cargo·CI·빌드·릴리스 설정을 대조했다. §10~11의 기존 조치 이력을 유지하고 이 리비전의 이슈 번호를 ISSUE-016부터 부여했다.
+- CodeGraph MCP에서 `run_watch → run_reflow_step → ensure_running → stop_with`, `register_login_startup_with_mode → AppSettings::try_update → update_with_guard → load` 호출 사슬을 확인했다. 호출자와 테스트 영향 범위를 조회해 `Engine::apply/restore/prepare_generation`, `run_restore → RestoreJournal::load/save`, `teardown → stop_with_budget/summarize_exit`, `update_executable_with → PreparedInstall::commit/launch_verified/recover_interrupted_swap`을 추적했다.
+- 그래프에서 생략된 소스와 Rust↔헬퍼 CLI↔C/Qt, 파일 기반 IPC, Win32 반환값 및 CI 설정은 관련 분기를 직접 읽어 보완했다. 실기 타이밍·권한·파일 시스템 장애는 그래프에서 증명할 수 없다. 아래 Confirmed에는 제어 흐름으로 확인한 경우가 포함되며 재현 수준을 각 근거에 명시했다.
+- Windows x64 MSVC·Rust 1.100.1에서 `cargo test --workspace` **268건 통과**, `cargo fmt --all -- --check`와 `cargo clippy --workspace --all-targets -- -D warnings` 통과. 임시 APPDATA를 사용했으며 FakeWin32, 분리 프로세스, 루프백 HTTP, 업데이터 교체·잠금 인계 및 복구 테스트를 포함한다. `cargo test -p qt6-app --example sign_update` 4건 통과.
+- 기존 네이티브 산출물에서 `--protocol-version` 결과 `qt6-reflow/3`, `--test-gates` 결과 `valid_candidate_accepted=true`, `qt_property_writes=0`을 확인했다. 기존 산출물의 합성 검증이며 이번 감사에서 네이티브를 다시 빌드하지 않았다.
+- 실제 카카오톡 광고 적용·재등장·복원·강제 종료, 실사용 HKCU/Explorer 로그인, Windows 10·다중 세션, 운영 GitHub 릴리스 다운로드·교체는 **NOT_RUN**이다. 합성 픽스처 근거로 실기 `PASS` 또는 `SUPPORTED_SPOT`을 부여하지 않았다. Linux/macOS는 제품 지원 대상에서 제외되며 비Windows 변경 명령의 종료 코드 2 분기를 소스로 확인했다.
 
 ## 4. High-Risk Issues
 
-### [ISSUE-005] 레거시 은닉 직후 중단되면 복원 저널이 남지 않는다
+### [ISSUE-016] 읽을 수 없는 복원 저널을 빈 저널로 덮어쓴다
 
-- **위치** — [Engine::apply](crates/qt6-engine/src/state.rs#L323), [run_apply](crates/qt6-app/src/commands/apply.rs#L103), [run_legacy_apply_step](crates/qt6-app/src/commands/watch/round/legacy.rs#L37)
-- **우선순위 · 신뢰도** — Medium · Confirmed (코드 흐름)
-- **문제·발생 조건** — 유효한 독립 광고 HWND를 처음 숨길 때 `hide_window`가 먼저 실행되고 그 다음 메모리 저널이 갱신된다. 호출자가 디스크에 저장하기 전 차단기만 비정상 종료되면, 같은 카카오톡 프로세스에 숨은 창이 남아도 새 저널 항목은 없다.
-- **영향·근거** — 후속 적용은 이미 숨겨진 창을 건너뛰고, 복원은 저널 소유분만 순회한다. 이 조건에서는 `--off`로 해당 창을 되돌릴 수 없으며 카카오톡 자체가 창을 재생성하거나 프로세스를 재시작해야 원상태로 돌아갈 수 있다.
-- **반증 확인** — 뮤텍스, 세대 격리, 스탬프와 원자 저장은 각각 경쟁 실행, 잘못된 창 복원, 부분 파일을 막는다. 은닉과 저장 사이의 프로세스 중단은 처리하지 못한다. 두 호출자 모두 저널 저장 오류가 반환되면 롤백을 시도하나 프로세스가 먼저 종료되면 실행되지 않는다. 기본 네이티브 레이아웃에는 별도 복원 경로가 있다.
-- **호출·영향 범위** — CodeGraph에서 단발 및 레거시 상주 호출자 → `Engine::apply`, `Engine::restore → restore_all`을 확인했다. 파일 저장은 각 앱 호출자가 담당한다.
-- **권장 수정 방향·회귀 테스트** — 앞선 소유권과 가시성 증거를 복구 가능한 형태로 영속화한 뒤 변경하고, 다음 실행은 적용 전후 상태를 스탬프와 함께 대조한다. FakeWin32에서 의도 저장 직후, 은닉 직후, 커밋 직후를 각각 중단시켜 기존에 보였던 동일 창만 복원되며, 스탬프가 달라진 창과 원래 숨겨진 창에는 호출이 없음을 확인한다.
+- **위치:** `RestoreJournal::load/save`, `Engine::load_journal`, `run_restore`. [저널 읽기](crates/qt6-engine/src/journal.rs#L113) · [저널 쓰기](crates/qt6-engine/src/journal.rs#L174) · [복원 종료 판정](crates/qt6-app/src/commands/restore.rs#L54)
+- **우선순위:** High
+- **신뢰도:** Confirmed
+- **문제:** `read_to_string` 오류는 파일 부재와 동일한 빈 저널로 바뀐다. `run_restore`는 `journal_loaded=false`여도 빈 상태로 복원·저장을 진행하고, 저장이 성공하면 종료 코드 0으로 끝날 수 있다.
+- **발생 조건:** 기존 복원 항목이 있는 저널이 잠깐 읽히지 않은 뒤 저장 시점에 다시 쓰기 가능해지거나, 바이트가 유효하지 않은 UTF-8이 된 경우.
+- **영향:** 남아 있던 복원 기록 또는 진단에 필요한 원본이 사라진다. 같은 대상 세대에서 남은 숨김은 저널 기반 복원으로 풀지 못할 수 있다.
+- **근거:** 코드 흐름 확인. 읽기 실패는 JSON 파싱 오류의 격리 분기에도 들어가지 않는다. 단발·상주 역시 로드 실패를 별도 상태로 유지하지 않는다.
+- **반증 확인:** 원자 저장은 완전한 JSON으로 교체하는 데 유효하다. 잘못 읽은 빈 상태의 저장도 성공한다. `prepare_generation`과 소유권 펜스는 로드된 기록에만 적용된다. 독립 복원에는 `loaded`를 종료 실패로 반영하는 분기가 없다.
+- **호출/영향 범위:** CodeGraph에서 `run_restore → RestoreJournal::load`, `run_apply/WatchSession::begin → Engine::load_journal`, `run_restore → Engine::save_journal`을 확인했다.
+- **권장 수정 방향:** 파일 없음, 파싱/인코딩 손상, 일시 읽기 오류를 구분한다. 일시 오류에서는 해당 저널 저장과 새 HWND 변경을 보류하고, 손상 원본의 격리 성공 여부와 복원 미확인을 보고한다.
+- **필요한 회귀 테스트:** FakeWin32 소유 창이 숨겨진 상태에서 첫 읽기만 실패하게 한다. 복원 결과가 미확인이고 파일 바이트가 보존되며, 읽기 정상화 후 같은 세대에서 복원되는지 확인한다. 비 UTF-8 파일은 원본 격리와 종료 코드 5를 확인한다.
 
-### [ISSUE-006] 업데이트 락이 획득 경쟁과 업데이터 인계를 보호하지 못한다
+### [ISSUE-017] 네이티브 리플로우가 복구 흔적보다 먼저 화면을 변경한다
 
-- **위치** — [acquire_update_lock / UpdateLock](crates/qt6-app/src/update/staging/lock.rs#L71), [prepare_update / launch_helper](crates/qt6-app/src/update/staging/launch.rs#L43), [업데이터 main](crates/qt6-updater/src/main.rs#L150)
-- **우선순위 · 신뢰도** — High · Confirmed (코드 흐름과 경쟁 순서)
-- **문제·발생 조건** — 락 파일이 없다고 판단한 두 호출자가 겹치면, 뒤 호출자의 무조건 `remove_file`이 앞 호출자가 이미 `create_new`로 만든 락까지 지울 수 있다. 정상 인계에서도 파일에는 스테이징을 시작한 부모 PID가 계속 남는다. 업데이터가 작업하는 동안 부모가 종료되면, 새 호출자는 살아 있는 업데이터의 락을 고아 락으로 판단할 수 있다.
-- **영향·근거** — 획득자가 둘이 되거나 업데이터 실행 중 락이 재획득돼 같은 설치 경로의 백업·교체·재실행 확인이 겹칠 수 있다. 스테이징 가드와 업데이터 모두 파일 경로 기준으로 정리하므로 앞 작업이 나중 작업의 락을 지울 수 있다. 실제 동시 교체는 실행하지 않았다.
-- **반증 확인** — `create_new`는 파일이 남아 있을 때만 배타적이다. 프로세스 내부 단일 비행은 독립 프로세스에 적용되지 않는다. 앱의 인스턴스 가드는 부모와 함께 풀리며, 업데이터 쪽 인계는 락 경로 전달이다. 서명·해시 대조는 각 다운로드를 검증하며 두 교체의 순서는 보장하지 않는다.
-- **호출·영향 범위** — CodeGraph에서 `acquire_update_lock`의 스테이징 호출자와 `update_executable_with`의 업데이터 진입점을 확인했다. `lock.leak()`, 자식 인자, 새 프로세스의 삭제 분기로 연결을 검증했다.
-- **권장 수정 방향·회귀 테스트** — 설치 경로별 배타성을 업데이터의 교체·복구 종료까지 유지하는 소유권 인계를 정의한다. 독립 프로세스 두 개를 각각 새 락 생성 직전과 부모 종료 직후에 경합시키고, 업데이터 완료 전 두 번째 진입이 거부되며 락 정리는 현재 소유자만 수행하는지 검증한다.
+- **위치:** `injector.c::wmain`, `payload.c`의 적용 작업, `ReflowRuntime::stop_with_budget/Drop`, `unclean_shutdown_info`. [첫 적용](native/reflow/injector.c#L928) · [적용 상태 기록](native/reflow/injector.c#L1010) · [상태 판정](crates/qt6-app/src/reflow/state.rs#L23)
+- **우선순위:** High
+- **신뢰도:** Likely
+- **문제:** `OP_APPLY`가 Loader를 숨긴 뒤 1초를 기다리고 재검사와 진단 파일 작성을 마쳐야 `APPLIED_EXPERIMENT`를 기록한다. 첫 QML 변경 전에는 이번 세션을 복구 대상으로 표시하지 않는다.
+- **발생 조건:** 첫 QML 변경 후 최초 상태 기록 전에 헬퍼가 강제 종료되고 카카오톡은 계속 살아 있다. 부모까지 함께 종료되거나 부모가 헬퍼를 강제 종료하는 경우를 포함한다.
+- **영향:** 앱 시작 시 잔재 감지가 빠질 수 있다. 다음 헬퍼는 소유권 없는 숨겨진 Loader를 인수하지 않으므로 카카오톡 재시작 전까지 자동 복원이 제한된다.
+- **근거:** `OP_APPLY → Sleep → OP_INSPECT → write_state` 순서를 소스로 확인했다. 실제 GUI에서 중단 타이밍을 재현하지 않았다.
+- **반증 확인:** 정상 오류 분기의 `restore_tail`, 부모 종료 감시 및 대상 락을 확인했다. 부모 감시는 홀드 루프 안에서 실행된다. 헬퍼가 해당 구간에서 강제 종료되면 복원 꼬리도 실행되지 않는다. 이전 상태가 정상 종료이거나 파일이 없으면 현재 파서는 깨끗한 상태로 취급한다.
+- **호출/영향 범위:** CodeGraph의 `run_watch → run_reflow_step → ReflowRuntime::ensure_running` 뒤 CLI 경계를 대조했다. 시작 복구 `WatchSession::begin` 및 독립 복원 `run_restore`가 상태 파일을 사용한다.
+- **권장 수정 방향:** 최초 QML 변경 전 세션·대상 세대가 포함된 미확인 상태를 기록하고, 소유권 확인된 복원 또는 확인된 대상 종료 시 해제한다.
+- **필요한 회귀 테스트:** 격리 QML 픽스처에서 적용 전, 첫 변경 직후, 최종 적용 상태 직후 각각 중단한다. 첫 변경 직후에는 복원 또는 미확인이 보고되고, 다음 세션이 소유권 없이 기존 Loader를 인수하지 않는지 확인한다.
 
-### [ISSUE-007] 복원 결과가 없을 때 종료와 복원 확인이 섞인다
+### [ISSUE-018] 상주 종료가 이미 알려진 리플로우 미복원을 성공으로 보고한다
 
-- **위치** — [teardown](crates/qt6-app/src/commands/watch/mod.rs#L122), [last_exit_restored](crates/qt6-app/src/runtime/instance.rs#L141), [run_stop](crates/qt6-app/src/commands/stop.rs#L15), [acquire_instance_for_update](crates/qt6-app/src/commands/update_cmd.rs#L150)
-- **우선순위 · 신뢰도** — Medium · Confirmed (코드 흐름)
-- **문제·발생 조건** — 감시기가 종료돼 인스턴스 가드가 풀렸지만 파일 기록 전 중단, 결과 파일 쓰기 오류 또는 읽기·파싱 오류가 나면 결과는 `None`이다. `--stop`은 기록 없음 문구를 출력하고 0으로 종료한다. `--update`는 `Some(false)`만 경고하므로 `None`에서 복원했다고 출력한다.
-- **영향·근거** — 자동화가 종료 코드 0을 복원 성공으로 처리할 수 있고, 업데이트 사용자는 확인되지 않은 복원을 완료로 안내받는다. 강제 종료 경로에도 조기 결과 기록이 없어 리플로우 대기 중 중단 시 이 상태가 생길 수 있다.
-- **반증 확인** — 가드 해제는 감시기 종료만 증명한다. 리플로우의 완료 상태 확인과 복원 실패 보고는 최종 결과 파일이 정상 기록돼 읽힌 경우에는 동작한다. `teardown`은 저널을 먼저 저장하지만 최종 결과 파일은 리플로우 대기 뒤에 쓰고 쓰기 오류는 무시한다. 다음 실행의 잔재 확인으로 이전 CLI 결과를 정정할 수 없다.
-- **호출·영향 범위** — CodeGraph의 `run_stop → stop_running_watcher → clear_exit_result`와 `last_exit_restored`의 두 호출자 확인 후, 파일을 쓰는 `teardown`과 읽는 `exit_report`를 대조했다.
-- **권장 수정 방향·회귀 테스트** — 요청별 식별자와 잠정 미확인·최종 확인 상태를 기록하고, 결과 없음도 미확인으로 전달한다. 임시 경로에서 결과 없음·잘린 파일·쓰기 실패·정상 완료를 주입하고, `--stop`의 미확인 코드 5 및 `--update`의 정확한 안내를 검증한다.
+- **위치:** `teardown`, `ReflowRuntime::stop_with_budget`, `restore_blocking_with`. [종료 판정](crates/qt6-app/src/commands/watch/mod.rs#L136) · [헬퍼 상태 소거](crates/qt6-app/src/reflow/runtime.rs#L205) · [트레이 복원 판정](crates/qt6-app/src/commands/watch/round/menu.rs#L126)
+- **우선순위:** High
+- **신뢰도:** Confirmed
+- **문제:** 헬퍼 복원에 실패해도 런타임이 자식 핸들을 비운다. 이후 `teardown`은 자식이 없으면 현재 호출의 `Ok(())`만 반영하며, 남아 있는 네이티브 상태 파일 또는 앞선 실패를 확인하지 않는다.
+- **발생 조건:** 차단 끄기, 수동 복원 또는 자동 재시도 정리에서 `RESTORE_FAILED`가 남고 헬퍼는 종료된 뒤 사용자가 상주를 종료한다. 레거시 복원과 저널 저장은 성공한다.
+- **영향:** 카카오톡 레이아웃이 미복원인 상태에서 완료 결과 및 종료 코드 0이 남는다. 해당 요청과 ID가 일치하면 `--stop` 역시 복원 후 종료로 보고한다.
+- **근거:** 종료된 자식을 정리한 뒤 미확인 상태에 대해 오류를 반환하는 첫 호출과, 자식이 없어서 성공을 반환하는 두 번째 호출의 코드 흐름을 확인했다.
+- **반증 확인:** 트레이 수동 복원에는 잔재 파일 확인이 있고, 중지 요청 ID 확인은 오래된 완료 파일을 배제한다. 상주 종료가 새로 쓰는 결과 자체가 잘못 판정되므로 요청 ID 확인으로는 해결되지 않는다.
+- **호출/영향 범위:** CodeGraph의 `teardown → stop_with_budget / summarize_exit`, `run_stop → stop_running_watcher`를 상태 파일·종료 코드와 대조했다. `--update`도 종료 결과를 읽는다.
+- **권장 수정 방향:** 트레이·상주 종료·독립 복원의 네이티브 미확인 판정을 공유한다. 확인된 복원 전까지 미확인 상태를 세션에 유지한다.
+- **필요한 회귀 테스트:** 종료된 헬퍼의 `RESTORE_FAILED` 상태를 주고 트레이 복원 → `--stop`을 실행한다. 두 경로에서 미확인, 최종 종료 코드 5 및 요청 ID가 일치하는 미확인 결과를 기대한다.
 
-### [ISSUE-008] 업데이트 두 번째 이동 실패 후 자동으로 이전 EXE를 되돌리지 못한다
+### [ISSUE-019] 읽기 오류가 저장된 차단 끄기 의도를 기본값으로 바꾼다
 
-- **위치** — [PreparedInstall::commit](crates/qt6-updater/src/transaction.rs#L157), [update_executable_with](crates/qt6-updater/src/install.rs#L96), [relaunch_previous](crates/qt6-updater/src/process.rs#L109)
-- **우선순위 · 신뢰도** — High · Confirmed (코드 흐름)
-- **문제·발생 조건** — 기존 EXE를 백업으로 옮긴 뒤 새 EXE를 기본 경로로 옮기는 동작이 재시도 후에도 실패하면 바로 오류를 반환한다. 두 동작 사이에 업데이터가 비정상 종료되는 경우에도 기본 경로는 비어 있다.
-- **영향·근거** — 이전 버전 재실행은 기본 경로가 파일일 때만 진행한다. 그래서 해당 파일을 가리키는 바로가기·로그인 등록·CLI가 함께 동작하지 않는다. 기존 바이트는 보통 백업에 남고, 배포 ZIP의 옆 폴더 `qt6-updater.exe`를 통한 수동 복구 경로는 있다.
-- **반증 확인** — 준비 파일은 같은 디렉터리에 복사·동기화하고 해시를 확인하며, 이동은 잠금 관련 오류를 재시도한다. 이 보호는 두 이동을 한 번에 커밋하지 않는다. 새 프로세스 준비 실패에 대한 롤백은 교체 성공 이후에만 실행된다. `recover_interrupted_swap`은 다음 업데이터 설치 작업의 앞부분에 있지만 사용자가 기본 EXE를 더블클릭할 때 업데이터를 호출하는 진입점은 없다.
-- **호출·영향 범위** — CodeGraph의 `update_executable_with`, `PreparedInstall`, `recover_interrupted_swap`, `relaunch_previous` 연결과 업데이터 실패 분기를 확인했다. CLI·트레이가 같은 교체 경로를 사용한다.
-- **권장 수정 방향·회귀 테스트** — 가능한 경우 OS 교체 원시 연산으로 기본 경로 공백을 제거하고, 실패가 반환되는 경로에는 백업 즉시 복구와 재실행을 연결한다. 비정상 종료를 처리할 독립 복구 진입점도 배포 방식에 맞게 검증한다. 임시 설치본의 두 번째 이동에 실패를 주입해 기본 경로에 이전 바이트가 돌아오는지 확인하고, 별도 프로세스 중단 케이스에서도 복구 후 기본 경로가 다시 실행되는지 확인한다.
+- **위치:** `AppSettings::load/update_with_guard`, `WatchSession::begin`. [설정 읽기](crates/qt6-app/src/settings.rs#L117) · [차단 의도 적용](crates/qt6-app/src/commands/watch/session/begin.rs#L60)
+- **우선순위:** Medium
+- **신뢰도:** Confirmed
+- **문제:** 설정 읽기 오류는 기본값 `blocking_enabled=true`가 된다. 저장 경로는 바이트 읽기 성공을 검사한 뒤 파일을 다시 열어 파싱한다. 첫 읽기에 성공하는 비 UTF-8 파일도 두 번째 읽기에서 기본값이 되며 격리 없이 교체될 수 있다.
+- **발생 조건:** 저장된 꺼짐 설정을 일시적으로 읽을 수 없음, 비 UTF-8 손상, 또는 첫 읽기 직후 두 번째 읽기 실패.
+- **영향:** 로그인·더블클릭 시 이미 꺼둔 차단이 다시 시작할 수 있다. 별개 설정을 갱신하는 작업에서 기존 의도와 손상 원본이 함께 소실될 수 있다.
+- **근거:** 코드 흐름 확인. 손상본 격리는 유효한 UTF-8에서 JSON 파싱이나 스키마 검증이 실패했을 때만 수행한다.
+- **반증 확인:** 뮤텍스는 협조하는 쓰기 호출을 직렬화한다. 저장 전 검사도 첫 파일 읽기가 실패하면 콜백을 보호한다. 협조하지 않는 외부 파일 잠금이나 유효하지 않은 인코딩은 처리하지 못한다.
+- **호출/영향 범위:** CodeGraph의 `begin → load`, `register_login_startup_with_mode → try_update → update_with_guard → load`. 트레이 차단 의도 저장과 로그인 자동 복구도 영향을 받는다.
+- **권장 수정 방향:** 한 번 읽은 바이트를 해석하고 파일 부재와 읽기 실패를 구분한다. 기존 의도를 확인할 수 없으면 상주를 관찰로 시작하고 파일을 보존한다.
+- **필요한 회귀 테스트:** 저장값이 `false`인 상태의 일시 읽기 실패와 비 UTF-8 설정을 각각 주입한다. 새 변경은 실행되지 않고, 갱신 오류와 원본 보존 또는 격리가 확인되어야 한다.
 
-### [ISSUE-009] 상주 실행 중 시작프로그램 상태 조회가 오류로 끝난다
+### [ISSUE-020] 시작프로그램 등록과 사용자 설정이 부분 성공한다
 
-- **위치** — [run_startup](crates/qt6-app/src/commands/startup.rs#L204), [AppSettings::update](crates/qt6-app/src/settings.rs#L79), [WatchSession::begin](crates/qt6-app/src/commands/watch/session/begin.rs#L18)
-- **우선순위 · 신뢰도** — Medium · Confirmed (격리 경로 CLI 실행)
-- **문제·발생 조건** — `--startup-status`는 레지스트리 상태를 출력하고 설정 파일의 사본도 갱신하려 한다. 상주 감시기가 설정 뮤텍스를 실행 내내 점유하는 경우 별도 CLI 프로세스의 갱신은 실패한다.
-- **영향·근거** — 상주 감시기가 실행된 상태에서 임시 `APPDATA`로 명령을 실행했다. 시작프로그램 상태는 출력됐고, 설정 락 오류 뒤 종료 코드 5가 반환됐다. 자동화에서는 유효한 조회가 실패로 처리된다.
-- **반증 확인** — 레지스트리 조회 자체는 성공한다. 원자 저장과 설정 트랜잭션은 경쟁 쓰기를 막지만 조회 성공 여부를 설정 쓰기 결과와 분리하지 않는다. 트레이의 상태 조회 함수는 이 CLI 분기를 거치지 않는다.
-- **호출·영향 범위** — CodeGraph에서 `run_startup → AppSettings::update → ConfigMutex::acquire_cross_session`을 확인했다. 상주 시작 코드의 락 수명과 비교했다. 문제가 관찰된 진입점은 별도 `--startup-status` 프로세스다.
-- **권장 수정 방향·회귀 테스트** — 조회 명령은 레지스트리에서 읽은 상태를 반환하고, 설정 사본 동기화는 등록·해제 또는 상주 갱신 경로에서 처리한다. 테스트 전용 뮤텍스가 점유된 상태에서도 조회 결과와 종료 코드 0이 나오고 파일은 바뀌지 않아야 한다.
+- **위치:** `register_login_startup_with_mode`, `unregister_login_startup`, `heal_login_startup_if_wanted`, `AppSettings::update_with_guard`. [등록·해제](crates/qt6-app/src/commands/startup.rs#L108) · [자가 복구](crates/qt6-app/src/commands/startup.rs#L185) · [설정 커밋](crates/qt6-app/src/settings.rs#L117)
+- **우선순위:** Medium
+- **신뢰도:** Confirmed
+- **문제:** `Run`·`StartupApproved` 변경이 먼저 일어나고 JSON 저장은 나중에 실행된다. 후속 실패 시 이미 성공한 레지스트리 변경을 되돌리지 않으며, 다음 실행의 자가 복구는 이전 JSON 의도를 사용한다.
+- **발생 조건:** `Run` 제거 성공 후 JSON 저장 실패, 또는 `--register-startup --shadow`에서 레지스트리 등록 성공 후 JSON 저장 실패. `Run` 쓰기 성공 후 승인 처리 실패도 같은 경계에 있다.
+- **영향:** 등록을 해제했어도 다음 앱 실행 때 예전 의도로 다시 등록될 수 있다. 관찰 모드 등록 실패 뒤 실제 로그인에서는 예전 차단 의도가 적용될 수 있다.
+- **근거:** 콜백 호출 → 설정 편집 → `save` 순서와 자가 복구 조건을 확인했다. §11에서도 HKCU와 파일 사이의 원자성은 남은 문제로 기록되어 있다.
+- **반증 확인:** 조치된 ISSUE-011/015는 락 획득 실패 시 외부 변경을 막고 레지스트리 실패 시 새 설정을 저장하지 않는다. 뒤쪽 저장의 실패를 복구하거나 앞선 레지스트리 변경을 취소하는 코드는 없다.
+- **호출/영향 범위:** CodeGraph의 `run_startup/트레이 → register_login_startup_with_mode 또는 unregister_login_startup → try_update`와 `begin → heal_login_startup_if_wanted → register_login_startup`.
+- **권장 수정 방향:** 변경 전의 레지스트리 값과 의도를 보존하고 후속 실패 시 원상복구한다. 중단 시 재개할 수 있는 기록을 두고 자가 복구에서 미완료 작업을 먼저 해석한다.
+- **필요한 회귀 테스트:** 레지스트리 대역에서 `Run` 변경 직후 승인 쓰기 또는 JSON rename을 실패시킨다. 재실행 후 등록 상태와 저장 의도가 모두 이전 값이거나 일관된 최종 값이어야 한다.
+
+### [ISSUE-021] 동시에 보낸 중지 요청의 결과를 일부 호출자만 확인한다
+
+- **위치:** `stop_running_watcher_with`, `write_stop_request/take_stop_request`, `teardown`. [중지 대기](crates/qt6-app/src/runtime/instance.rs#L122) · [중지 신호](crates/qt6-app/src/exit_report.rs#L120) · [결과 파일](crates/qt6-app/src/exit_report.rs#L152)
+- **우선순위:** Medium
+- **신뢰도:** Confirmed
+- **문제:** 여러 호출자가 하나의 `watch-stop.request` 파일을 각자의 ID로 교체한다. 감시기는 ID 하나만 소비해 완료 상태를 쓰므로 나머지는 실제로 복원된 경우에도 미확인으로 끝날 수 있다.
+- **발생 조건:** `--stop` 두 번, 또는 `--stop`과 별도의 `--update`가 시간차를 두고 들어오며 감시기가 두 요청 사이에 종료 처리를 시작하지 못한다. 이미 첫 ID를 소비한 뒤 두 번째 ID가 도착해도 결과는 하나뿐이다.
+- **영향:** 종료 코드 5가 실제 복원 결과와 달라진다. 업데이트는 미확인 경고를 남기고 교체를 계속할 수 있다.
+- **근거:** 단일 파일 교체와 요청별 정확 일치 판정의 코드 흐름을 확인했다.
+- **반증 확인:** 원자 교체는 쓰기 중간값을 막고 이전 요청의 결과 오인을 막아 준다. 두 호출자는 처음 뮤텍스 획득에 실패한 뒤 각자의 요청을 쓰므로 감시기 쪽 뮤텍스가 이 경쟁을 없애지 않는다.
+- **호출/영향 범위:** CodeGraph의 `run_stop/acquire_instance_for_update → stop_running_watcher → write_stop_request`와 `run_watch → take_stop_request → teardown → write_exit_result`.
+- **권장 수정 방향:** 감시 세대별로 진행 중인 중지 요청과 결과에 여러 호출자가 합류하도록 하거나, 요청별 응답을 유지한다.
+- **필요한 회귀 테스트:** 동일한 가짜 감시기에 두 호출자를 붙이고 감시기 읽기 전과 읽기 직후에 각각 두 번째 쓰기를 실행한다. 같은 세대의 실제 복원 결과를 두 호출자가 확인해야 한다.
+
+### [ISSUE-022] 교체 후 준비 확인 전에 업데이터가 중단되면 롤백을 재개하지 않는다
+
+- **위치:** `update_executable_with`, `launch_verified`, `recover_interrupted_swap`. [교체 이후 준비 확인](crates/qt6-updater/src/install.rs#L97) · [준비 신호](crates/qt6-updater/src/readiness.rs#L43) · [중단 복구 조건](crates/qt6-updater/src/backup.rs#L70)
+- **우선순위:** Medium
+- **신뢰도:** Confirmed
+- **문제:** EXE 교체가 끝난 뒤에 새 프로세스 준비를 확인한다. 그 사이 강제 종료되면 기본 경로가 존재하므로 이후 중단 복구는 완료 여부를 판정하지 않는다.
+- **발생 조건:** 상주를 재실행하는 업데이트에서 교체 성공 후 새 버전 준비 승인이 끝나기 전에 업데이터가 중단된다. 새 버전에 기동 오류가 있을 때 사용자 영향이 커진다.
+- **영향:** 검증되지 않은 새 본체가 기본 경로에 남고 상주 감시가 재개되지 않을 수 있다. 백업이 남아 있으면 독립 업데이터의 수동 복구가 가능하다.
+- **근거:** 코드 흐름 확인. 기존 `--recover` 픽스처는 기본 EXE 부재 복구를 검증한다. 이 감사에서 교체 후 강제 종료 타이밍은 별도로 재현하지 않았다.
+- **반증 확인:** 락과 백업은 동시 교체를 막고 정상 오류 반환 시 롤백한다. 새 프로세스가 오류를 반환하더라도 업데이터가 이미 종료된 경우 해당 롤백 분기는 실행할 수 없다.
+- **호출/영향 범위:** CodeGraph의 `qt6-updater::main → update_executable_with → PreparedInstall::commit/launch_verified` 및 `recover_interrupted_swap`. 로그인·트레이의 다음 실행은 기본 EXE를 사용한다.
+- **권장 수정 방향:** 설치 트랜잭션의 교체·준비 확인 단계를 지속 기록하고, 복구 진입점이 기본 경로가 존재해도 미완료 단계를 처리하도록 한다.
+- **필요한 회귀 테스트:** 임시 설치 폴더에서 교체 직후와 준비 신호 직후에 헬퍼를 각각 중단한다. 기동 실패하는 새 EXE는 이전 EXE로 돌아가고, 승인 완료된 새 EXE는 그대로 유지되어야 한다.
+
+### [ISSUE-023] 중단 복구의 한 경로가 해시 불일치 백업을 기본 EXE로 복원한다
+
+- **위치:** `recover_interrupted_swap`, `verify_backup_hash`, `restore_previous_version`. [중단 복구](crates/qt6-updater/src/backup.rs#L37) · [롤백 검증](crates/qt6-updater/src/transaction.rs#L205) · [기존 픽스처](crates/qt6-updater/tests/swap.rs)
+- **우선순위:** Medium
+- **신뢰도:** Confirmed
+- **문제:** 설치 진입 시 기본 EXE가 비어 있는 경우의 중단 복구는 백업 해시 불일치를 경고로 처리하고 백업을 기본 경로로 이동한다. 해시 파일 읽기 실패도 파일이 없는 구버전과 같은 방식으로 통과한다.
+- **발생 조건:** 교체 중단으로 기본 EXE가 없고 백업이 손상됐거나 해시 파일을 읽을 수 없는 상태에서 교체 경로가 다시 시작된다.
+- **영향:** 손상된 복구 사본이 기본 경로에 놓이고, 후속 스테이징 검증이 실패하면 그 상태가 남는다.
+- **근거:** `recover_with_tampered_backup_warns_but_restores`가 불일치 백업 채택을 기대하고, 전체 워크스페이스 실행에서 통과했다.
+- **반증 확인:** 독립 `--recover`와 기동 롤백은 일반적으로 해시 불일치를 거부한다. 설치의 선행 복구는 `enforce=false`이며 정상 업데이트의 서명·해시 검증은 신규 아티팩트에 적용된다.
+- **호출/영향 범위:** CodeGraph의 `update_executable_with → recover_interrupted_swap → verify_backup_hash`와 독립 복구 분기를 대조했다.
+- **권장 수정 방향:** 일치, 불일치, 구버전 기록 부재, 읽기 오류를 구분한다. 손상 가능성이 있는 사본은 보존하고 복구 실패를 보고한다.
+- **필요한 회귀 테스트:** 기본 경로가 없을 때 해시 일치, 불일치, 파일 없음, 읽기 거부를 각각 주입한다. 정책을 만족한 사본만 기본 경로로 이동하고 불일치·읽기 거부에서는 백업을 보존해야 한다.
 
 ## 5. Potential Functional Gaps
 
-- **Confirmed Gap — 테스트의 제품 뮤텍스 의존성.** 임시 경로를 쓰는 설정 동시성 테스트도 제품의 `ConfigMutex::acquire_cross_session`을 호출한다. 실행 중인 차단기와 분리되지 않아 감사 환경에서 실패했다. 중지 스모크는 `Local` 범위의 `InstanceMutex::acquire`로 실행 여부를 판정하지만 제품은 `Global` 우선이다. 테스트용 이름을 부모·자식 모두에 전달할 수 있으면 제품 실행 여부와 무관하게 경합과 중지 동작을 확인할 수 있다. [설정 테스트](crates/qt6-app/src/settings.rs#L150) · [중지 스모크](crates/qt6-app/tests/profile_cli.rs#L24)
-- **Confirmed Gap — 진단 출력의 경로 정제.** 창 제목에는 기본 마스킹이 있지만 레거시 적용 JSON은 `journal`에 전체 경로를 넣고 `--stop` 실패 문구는 로그 경로를 표시한다. 로컬 출력이 공유 지원 자료로 복사될 때 사용자 디렉터리를 포함할 수 있다. 진단 출력에 경로가 필요하면 파일명이나 정제된 상대 경로를 사용하도록 계약을 정하는 편이 적절하다. [적용 JSON](crates/qt6-app/src/commands/apply.rs#L119) · [종료 안내](crates/qt6-app/src/commands/stop.rs#L19)
-- **Likely Gap — OS 종료 전체 시간 예산 검증.** 현재 테스트는 4초 선택을 검증한다. 이벤트 수신, 트레이 콜백, 기존 작업 종료, 저널 복원, 헬퍼 대기, 결과 기록까지 합친 시간의 증거가 없다. 문서에 고지된 강제 종료 제한을 재분류하지 않았다. [제어 처리기와 테스트](crates/qt6-app/src/runtime/suspend.rs#L27) · [세션 종료 콜백](crates/qt6-app/src/commands/watch/session/policy.rs#L64)
+| 판정 | 확인 내용 |
+| --- | --- |
+| Confirmed Gap | **상주 종료 뒤 `--stop`의 복구 상태 조회.** 인스턴스 락을 즉시 획득하면 `NotRunning`으로 끝난다. 이전 비정상 종료의 잔재 조회는 별도 복원 명령에 있다. 자동화가 중지 여부와 기존 잔재 여부를 함께 확인할 수 있는 결과가 있으면 상태 해석이 명확해진다. [중지 분기](crates/qt6-app/src/runtime/instance.rs#L133) · [별도 복원](crates/qt6-app/src/commands/restore.rs#L23) |
+| Confirmed Gap | **실제 레이아웃 확인을 포함하는 업데이트 검증.** 준비 신호는 세션 초기화와 짧은 생존만 확인한다. KakaoTalk 미실행 중에도 로그인 상주를 승인해야 하므로 이 계약은 합리적이다. 변경 실패를 사후 진단하려면 초기화 준비와 레이아웃 검증 결과를 별도로 기록할 필요가 있다. [준비 신호](crates/qt6-updater/src/readiness.rs#L13) |
+| Likely Gap | **`Local` 폴백과 공유 제어 파일 범위.** 세션별 중지 토큰은 다른 ID에 반응하지 않도록 한다. 같은 APPDATA에 두 상주가 접근하면 상태 JSON, 중지 파일, 저널 경로까지 분리되지는 않는다. 대상별 네이티브 락은 동일 PID 작업을 직렬화한다. 서로 다른 대상과 `Local` 폴백이 함께 열리는 Windows 다중 세션은 NOT_RUN이다. [경로 생성](crates/qt6-app/src/config.rs#L52) · [헬퍼 제어 경로](crates/qt6-app/src/reflow/runtime.rs#L94) · [중지 토큰](crates/qt6-app/src/reflow/state.rs#L95) |
+| Likely Gap | **대상 교체와 동시 실행 구분.** 시작 시 잔재 PID와 현재 선택된 PID가 다르면 파일을 지운다. 두 프로세스가 모두 살아 있고 다른 대상이 선택된 경우 기존 기록을 보존해야 할 수 있다. 실제 다중 인스턴스는 NOT_RUN이다. [잔재 정리](crates/qt6-app/src/reflow/state.rs#L72) |
+| Confirmed Gap | **호환되지 않는 인접 업데이터의 폴백.** 인접 파일이 없거나 형식 검사에 실패하면 내장 사본을 쓴다. 인접 파일을 스테이징한 뒤 프로토콜 검사에서 실패하면 안내와 함께 중단한다. 현재 릴리스 정책에 맞는 동작이며 자동 복구 범위를 넓힐 때의 후보다. [업데이터 선택](crates/qt6-app/src/update/staging/helper.rs#L106) · [프로토콜 확인](crates/qt6-app/src/update/staging/launch.rs#L58) |
 
 ## 6. Documentation Mismatches
 
-- README의 `--stop` 설명은 복원 미확인 시 5를 약속한다. 감시기가 종료됐으나 결과 파일이 없는 분기는 0을 반환한다. ISSUE-007 참조. [README](README.md#L197) · [run_stop](crates/qt6-app/src/commands/stop.rs#L19)
-- CLAUDE의 런타임 메모는 강제 종료 시 결과 파일을 먼저 남긴다고 설명한다. 실제로 먼저 처리하는 것은 레거시 저널이며, 종료 결과 파일은 리플로우 대기 뒤 기록한다. [CLAUDE](CLAUDE.md#L50) · [teardown](crates/qt6-app/src/commands/watch/mod.rs#L122)
-- CLAUDE의 안전 게이트 불변조건은 레거시 HWND 변경에 적용된다. 기본 리플로우에는 Rust의 대상 검증과 네이티브의 구조·기하·복원 검증이 별도로 있다. 같은 문단의 저널 정리 규칙도 생명주기 `release_target`이 `prune_dead_entries`를 직접 호출하는 현재 구현과 차이가 있다. 직접 호출로 인한 별도의 기능 고장은 확인되지 않았다. [CLAUDE](CLAUDE.md#L39) · [레이아웃 호출](crates/qt6-app/src/commands/watch/round/reflow_step.rs#L50) · [release_target](crates/qt6-app/src/commands/watch/session/lifecycle.rs#L193)
-- AGENTS의 경로 PII 제한과 일부 CLI·오류 출력 간 차이가 있다. §5의 진단 출력 항목 참조. README의 최신 카카오톡 호환성·성능 실측 문구는 이번 감사로 새로 검증하지 않았다.
+- **설정 파일명.** CLAUDE의 `qt_settings.json`은 실제 `qt6_settings.json`과 다르다. [CLAUDE 상태 파일](CLAUDE.md#L54) · [상수](crates/qt6-app/src/config.rs#L13)
+- **서명 승인 조건.** README는 `Kakao Corp.` 서명을 필수 조건으로 설명한다. 구현은 OS 검증을 통과한 내장 서명을 요구하고, 그 위에서 프로파일 해시 핀 일치 또는 프로파일 신뢰 서명자 일치를 허용한다. 기본 핀의 실제 서명자가 다르다는 의미는 아니며, 승인 논리가 문서보다 구체적이다. [README](README.md#L84) · [검증기](crates/qt6-engine/src/verifier.rs#L53)
+- **자체 업데이트 후 호환.** README의 서명 유효 시 차단이 계속된다는 문구에 실제 전제 조건을 붙여야 한다. EXE·Qt DLL 핀 생성과 네이티브 구조·기하 검사가 통과해야 하며, README의 다른 항목은 구조 변경 시 거부한다고 설명한다. [지원 안내](README.md#L51) · [핀 생성](crates/qt6-app/src/runtime/target.rs#L155) · [기하 조건](native/reflow/injector.c#L941)
+- **중단 복구와 내장 업데이터.** README가 설명하는 기본 EXE 부재 시 복구는 인접 독립 헬퍼가 있어야 가능하다. 인접 헬퍼가 없는 상태에서 내장본으로 업데이트를 시작할 수 있으므로, 이 조건과 ZIP에서 헬퍼를 다시 확보하는 절차를 안내할 필요가 있다. [사용 안내](README.md#L98) · [내장 폴백](crates/qt6-app/src/update/staging/helper.rs#L106) · [릴리스 빌드](docs/RELEASE.md#L58)
 
 ## 7. Recommended Fix Plan
 
 ### Phase 1 — Immediate
 
-1. ISSUE-006의 락 소유권을 업데이터까지 연결해 교체·복구에 동시에 진입하지 못하도록 한다.
-2. ISSUE-008의 교체 실패 시 기본 실행 경로를 즉시 복구한다. 업데이터 자체 중단 시에도 접근할 수 있는 복구 진입점을 검증한다.
-3. ISSUE-005의 레거시 은닉을 복원 가능한 영속 기록과 연결한다. 기존 세대·스탬프 검사는 유지한다.
+1. 저널 로드를 오류 타입이 있는 결과로 바꾸고 읽기 실패 시 복원 정보 덮어쓰기와 새 레거시 변경을 막는다. ISSUE-016.
+2. 첫 네이티브 변경 전에 복원 미확인 상태를 남기고 상주 종료까지 동일한 복원 판정을 쓴다. ISSUE-017·018.
+3. 업데이트 교체와 준비 승인을 기록하는 단계, 그리고 일관된 백업 검증 정책을 추가한다. ISSUE-022·023.
 
 ### Phase 2 — Stability
 
-1. ISSUE-007의 복원 확인 결과를 요청별로 전달하고, 강제 종료 경로에 잠정 결과와 전체 시간 예산을 적용한다. README와 CLAUDE를 실제 코드 및 결과에 맞춘다.
-2. ISSUE-009의 조회를 설정 쓰기와 분리한다. 설정·중지 테스트가 양쪽 프로세스에서 동일한 테스트 전용 뮤텍스를 사용하도록 하고, 진단 출력의 경로 정제를 검증한다.
+1. 설정 파일을 한 번 읽고 사용자 의도를 확인할 수 없으면 관찰로 시작한다. HKCU와 설정의 부분 성공에 보상·재시도 절차를 추가한다. ISSUE-019·020.
+2. 같은 감시기에 도착한 동시 중지 요청이 종료 결과를 공유하도록 한다. ISSUE-021.
+3. Windows 다중 세션에서 제어 파일의 범위, 서로 다른 대상, 네트워크 장애·복구 및 인접 헬퍼 유무를 격리 환경에서 검증한다. 실제 정책과 일치하도록 README·CLAUDE를 갱신한다.
 
 ### Phase 3 — Structural
 
-1. 파일 교체·저널·종료 IPC에 실패를 주입할 수 있는 경계를 마련해 프로덕션과 같은 호출 경로에서 테스트한다.
-2. 합성 Win32/Qt 픽스처와 통제된 실기 증거를 품질 게이트의 상태로 별도 기록한다. 운영 릴리스는 서명된 스테이징 산출물과 호환 업데이터를 사용하는 패키징 검증을 이어간다.
+1. 헬퍼와 Rust가 공통으로 해석하는 복원 상태 전이 및 대상 세대 식별 계약을 정의한다.
+2. 설정·저널·업데이터에 읽기 오류, 파일 교체 실패, 관찰 가능 중단 지점을 주입할 수 있는 경계를 둔다. CI에 장애 시나리오를 추가하고 실기 증거와 합성 결과를 구분해 기록한다.
 
 ## 8. Test Recommendations
 
-| 유형 | 입력과 기대 결과 |
-| --- | --- |
-| Unit | 종료 결과 파일 없음·빈 파일·잘린 값·성공 값으로 판정한다. 현재 요청에 대응하는 정상 성공 값만 복원 확인으로 보고한다 (ISSUE-007). |
-| Integration | 임시 디렉터리와 FakeWin32에서 동일 PID·시작 시각·창 스탬프를 유지한 채 은닉 직후 차단기를 재시작한다. 해당 창을 복원하고 다른 세대 및 원래 숨겨진 창은 그대로 유지한다 (ISSUE-005). |
-| End-to-End | 폐쇄형 Windows Qt 픽스처에 광고와 일반 패널을 동시에 표시한다. 트레이 ON → 목록 확장 확인 → OFF/종료 → 원래 기하 확인 → 재시작 → 의도 재적용을 검증한다. 미검증 구조에서는 두 패널 모두 유지돼야 한다. |
-| Concurrency | 동일 임시 설치 경로에서 독립 프로세스 두 개가 같은 시점에 락을 요청하고 첫 부모 종료 후에도 다시 경합한다. 정상 소유권 인계 동안 교체는 한 건만 실행되고 뒤 작업의 락을 앞 작업이 제거하지 못한다 (ISSUE-006). |
-| Regression | 두 번째 파일 이동 실패, 이동 사이 프로세스 중단, 새 버전 준비 신호 없음 세 조건을 구분한다. 각 경로의 복구 시점에 이전 EXE가 정상 기본 경로에 존재하고 다음 실행이 가능해야 한다 (ISSUE-008). |
-| Platform-specific | Windows 10/11 x64 VM에서 콘솔 닫기·로그오프·셸 재시작, 동일 사용자 멀티 세션과 다른 사용자 세션, 한글·공백 경로를 검증한다. 제한 시간 안의 결과는 실제 복원 판정과 일치하고, 권한·잠금 실패는 명시적으로 보고하며, 다른 세션의 상태 파일을 오인하지 않아야 한다. |
-| Network / Integration | 로컬 서버가 503 뒤 성공, 404, 본문 중간 종료, 잘못된 크기·해시를 반환한다. 일시 오류만 유한 재시도하고 미검증 파일은 설치하지 않으며, 기존 설치를 유지한다. |
+| 유형 | 입력·조건 | 기대 결과 |
+| --- | --- | --- |
+| Unit | 저널·설정에 부재, 접근 거부, 깨진 UTF-8, 미래 스키마를 각각 제공한다. | 각 오류 상태가 구분되고 일시 오류에서 원본과 의도가 보존된다. ISSUE-016·019. |
+| Integration | FakeWin32 창과 소유권 표식을 둔 상태에서 저널의 첫 읽기를 실패시키고 다음 읽기를 성공시킨다. | 첫 명령은 미확인으로 끝나고 새 숨김이 없으며, 재시도는 소유 창만 복원한다. ISSUE-016. |
+| End-to-End | 격리된 Windows·QML 픽스처에서 적용 후와 복원 중 헬퍼를 각각 중단하고 앱을 재시작한다. | 복원되거나 재시작 안내가 포함된 미확인 상태가 남는다. 트레이·CLI·결과 파일의 판정이 일치한다. ISSUE-017·018. |
+| Concurrency | 임시 앱 데이터와 테스트 전용 뮤텍스로 두 중지 호출을 읽기 전후 각각 겹치게 한다. | 두 호출자는 같은 감시 세대 결과를 받고 다른 세대의 오래된 성공을 읽지 않는다. ISSUE-021. |
+| Regression | 레지스트리 대역에서 등록·해제 성공 직후 설정 저장을 실패시키고 자가 복구를 실행한다. | 실패한 등록은 의도치 않게 실행되지 않고 해제 요청이 예전 설정 때문에 되살아나지 않는다. ISSUE-020. |
+| Platform-specific | Windows 10/11의 격리 설치 두 곳에서 비ASCII 경로, 실행 이미지 잠금, 준비 신호 전후 헬퍼 중단, 백업 해시 불일치와 읽기 거부를 적용한다. | 설치별 잠금이 독립이고 이전 EXE를 복구하거나 실패를 명시한다. 손상된 백업은 기본 경로로 옮기지 않는다. ISSUE-022·023. |
+| Network / E2E | 루프백 서버에서 지연·503·연결 중단·틀린 크기·틀린 서명을 순서별로 반환한다. | 제한된 재시도 뒤 명확히 실패하고 부분 다운로드가 제거된다. 설치 EXE는 유지되며 먼저 멈춘 상주는 기동 확인까지 검증한다. |
+| Platform-specific | Windows 격리 세션에서 로그인·Explorer 늦은 시작, Global 획득 실패, 공유 APPDATA 및 서로 다른 대상 PID를 조합한다. | 트레이가 재등록되고 특정 세션을 중지해도 다른 세션의 대상·복원 기록이 유지된다. |
 
 ## 9. Final Assessment
 
 | 항목 | 평가 | 근거 |
 | --- | --- | --- |
-| Functional Correctness | Needs Work | 기본 실행에 검증과 폴백이 있으나 종료 결과와 업데이트 복구에서 사용자 계약이 어긋난다. |
-| Runtime Stability | Needs Work | 기본 경로의 가드와 백오프를 확인했다. 독립 업데이터의 동시 실행과 교체 중단에 취약하다. |
-| Data Integrity | Needs Work | JSON 저장에는 무결성 보호가 있다. 레거시 은닉의 복원 근거와 업데이트 기본 경로는 중단 시 유실될 수 있다. |
-| Error Resilience | Needs Work | 네트워크 재시도, 복원 펜스, 수동 복구가 있다. 두 번째 이동 실패 후 자동 복구와 미확인 결과 전달이 부족하다. |
-| Cross-platform Robustness | Acceptable | Windows 전용 범위와 비지원 경로의 가드가 명시돼 있다. Windows 10/11 빌드·세션 행렬의 실기 동작은 미검증이다. |
-| Test Confidence | Needs Work | 포맷·Clippy 및 서명 예제는 통과했다. 워크스페이스 테스트 7건이 설정 저장·상태 조회·중지 경로에서 실패했고, 실제 Qt 광고 E2E는 미실행이다. |
+| Functional Correctness | Needs Work | 기본 흐름과 변경 게이트는 마련되어 있다. 일부 정상 사용자 명령에서 복원 결과와 실제 상태가 어긋난다. |
+| Runtime Stability | Needs Work | 드리프트 보류, 후크 폴백, 백오프가 있다. 헬퍼 강제 중단 시 복구 상태가 빠지는 구간이 남는다. |
+| Data Integrity | High Risk | 복원 저널이 읽기 오류 후 비워질 수 있고, 업데이트 복구 경로 간 백업 검증 정책이 다르다. |
+| Error Resilience | Needs Work | 네트워크 오류의 제한 시간·재시도·부분 정리는 구현됐다. 파일과 레지스트리의 부분 성공 및 중단 뒤 상태 결정이 미흡하다. |
+| Cross-platform Robustness | Acceptable | 제품 범위는 Windows x64이며 다른 OS의 변경 명령을 거부하는 분기가 있다. Windows 10·다중 세션 실기는 이번에 확인하지 못했다. |
+| Test Confidence | Acceptable | 워크스페이스 268건과 린트·포맷 검사가 통과했다. 실제 광고가 노출된 UI와 장애 주입·복구 검증이 더 필요하다. |
 
-실제로 먼저 수정할 세 문제는 **업데이트 락 획득·인계(ISSUE-006)**, **교체 실패 시 기본 EXE 복구(ISSUE-008)**, **강제 중단에 견디는 레거시 복원 기록(ISSUE-005)**이다.
+실제로 먼저 수정할 세 문제는 **복원 저널 오류 시 기록 보존(ISSUE-016)**, **네이티브 최초 변경 전 복구 상태 기록(ISSUE-017)**, **상주 종료 시 리플로우 미복원 결과 전파(ISSUE-018)**다.
 
 ## 10. Remediation Status
+
+§1~9는 수정 전 기준 리비전의 감사 기록이다. 아래는 후속 작업 트리에 반영한 변경이다.
+
+| 이슈 | 후속 조치와 회귀 검증 |
+| --- | --- |
+| ISSUE-016 | 수정. 파일 부재와 읽기 실패를 구분한다. 일시적 읽기 오류에서는 저널을 쓰지 않고 종료 코드 5로 보고한다. 인코딩 손상 원본을 격리하고, 지원하지 않는 스키마는 원래 위치에 보존한다. Windows 파일 잠금을 해제한 뒤 FakeWin32 소유 창을 복원하는 테스트를 추가했다. |
+| ISSUE-017 | 수정. 헬퍼가 첫 QML 변경 전에 대상 PID·생성 시각과 `APPLY_PENDING`을 동기화해 기록한다. 시작 취소도 첫 변경 전에 확인한다. Rust 픽스처는 잔재가 남은 세대와 종료된 세대를 구분한다. |
+| ISSUE-018 | 수정. 트레이 복원과 상주 종료가 같은 미복원 판정을 사용한다. 자식 핸들이 사라져도 남은 제어 상태를 판정에 반영하고, `--stop`은 감시기 없이도 리플로우 잔재를 알려준다. |
+| ISSUE-019 | 수정. 설정을 한 번 읽어 검증하고, 손상 바이트를 격리한다. 저장된 설정을 확인하지 못한 트레이는 관찰 모드로 시작한다. 잘못된 UTF-8을 사용한 픽스처를 추가했다. |
+| ISSUE-020 | 수정. 시작프로그램 저장 전에 HKCU 두 값과 설정의 이전 상태를 기록한다. 레지스트리 변경 또는 설정 저장이 실패하면 되돌리고, 중단된 복구는 다음 상주 시작이나 설정 변경에서 다시 시도한다. 저장 실패와 복구 재시도는 레지스트리 대역에서 검증한다. |
+| ISSUE-021 | 수정. 같은 감시기에 보낸 중지 요청은 식별자를 공유한다. 새 감시기의 요청 초기화와 호출자의 새 요청 발행을 직렬화한다. 테스트 전용 뮤텍스를 사용해 두 호출자의 완료·미확인 결과를 확인한다. |
+| ISSUE-022 | 수정. EXE 교체부터 준비 승인까지 설치 기록을 유지한다. 중단되면 기본 EXE가 있어도 다음 상주 시작이나 최신 독립 헬퍼에서 이전 버전을 복구할 수 있다. 준비 전후의 디스크 상태 및 실제 업데이터 CLI의 락 인계 복구를 검증한다. |
+| ISSUE-023 | 수정. 복구 경로가 같은 백업 해시 정책을 사용한다. 불일치와 읽기 오류에서는 사본을 보존하고 중단한다. 해시 파일이 없는 구형 설치는 새 트랜잭션 기록이 없는 경우에만 호환 처리한다. |
+
+공유 APPDATA에서는 `Local` 뮤텍스 폴백에도 배타 파일 핸들을 유지한다. 대상 종료는 선택된 PID 대신 기록된 세대와 전체 열거 결과로 판정한다. 업데이터 프로토콜을 3으로 올리고, 인접 헬퍼가 호환되지 않으면 내장 사본을 검증한다. 다운로드·검증은 상주 종료 전에 수행하고, 상주 준비와 레이아웃 적용은 별도 로그에 남긴다. 실제 카카오톡 UI·실사용 레지스트리·Windows 10·다중 로그인 세션·운영 업데이터 검증은 **NOT_RUN**이다.
+
+후속 검증은 Windows x64에서 수행했다. 워크스페이스 테스트 276건, 포맷 검사, 경고를 오류로 처리하는 Clippy가 통과했다. MSVC 네이티브 빌드와 자체 테스트, 네이티브 `qt6-reflow/3`, `--test-gates`, updater-first 잠금 릴리스 빌드와 업데이터 프로토콜 3, 격리 릴리스 사전 검증을 확인했다. 네이티브 게이트는 Qt 속성 쓰기 0건을 보고한 합성 검증이다.
 
 | 이전 이슈 | 현재 리비전에서 재확인한 상태 |
 | --- | --- |
@@ -159,7 +244,7 @@ Windows 10/11 64비트용 포터블 도구다. 기본 모드는 카카오톡 Qt6
 | ISSUE-003 | 완화 유지. 인스턴스와 설정 모두 `Global` 우선 및 `Local` 폴백을 사용한다. 폴백 시 보호는 세션 범위이며 공유 파일 경로는 그대로다. 실제 다중 세션은 NOT_RUN이다. |
 | ISSUE-004 | 부분 조치. 죽은 PID의 락을 즉시 회수하는 코드가 있다. 업데이터 인계 뒤 부모 PID가 죽었을 때의 판단과 기존 락 회수 경쟁은 ISSUE-006에 기록했다. |
 
-§1~9는 기준 리비전의 감사 결과다. 아래는 후속 작업 트리의 조치 상태다.
+아래 표와 §11은 이전 감사의 후속 조치 이력이다. 이번 감사에서 확인한 새 이슈(ISSUE-016~023)는 §4에 기록했다.
 
 | 후속 이슈 | 조치 및 확인 범위 |
 | --- | --- |

@@ -5,7 +5,7 @@
 
 use super::super::error::UpdateError;
 use super::super::model::{StagedUpdate, UpdateManifest};
-use super::helper::{relaunch_args_from, verify_helper_protocol};
+use super::helper::relaunch_args_from;
 use super::sweep::{sweep_stale_install_temps, sweep_stale_staging};
 
 /// 자식에게 새면 안 되는 마커: 헬퍼 handshake + PyInstaller 잔재.
@@ -56,10 +56,6 @@ pub fn prepare_update(
     // 옆 폴더 사본 우선, 없으면 앱 내장 사본으로 복구한다.
     // 호환성은 아래 프로토콜 프로브가 보증한다.
     let helper = super::helper::ensure_staged_helper(&current_exe)?;
-    if let Err(err) = verify_helper_protocol(&helper) {
-        let _ = std::fs::remove_file(&helper);
-        return Err(err);
-    }
     let replacement =
         super::helper::unique_staging_path("kakaotalk-qt6-adblocker-update", &manifest.version);
     if let Err(err) = download_and_verify(manifest, &replacement) {
@@ -130,6 +126,45 @@ pub fn launch_helper(staged: &StagedUpdate) -> Result<(), UpdateError> {
     cmd.spawn()
         .map_err(|e| UpdateError::Message(format!("업데이트 헬퍼 실행 실패: {e}")))?;
     Ok(())
+}
+
+/// On a regular launch, finish rollback before the app begins a watch session.
+#[cfg(windows)]
+pub fn launch_pending_recovery() -> Result<bool, UpdateError> {
+    use std::os::windows::process::CommandExt as _;
+    if std::env::var_os(qt6_updater::READY_FILE_ENV).is_some() {
+        return Ok(false);
+    }
+    let current =
+        std::env::current_exe().map_err(|error| UpdateError::Message(error.to_string()))?;
+    let pending = qt6_updater::has_pending_install(&current)
+        .map_err(|error| UpdateError::Message(error.to_string()))?;
+    if !pending {
+        return Ok(false);
+    }
+    let lock = qt6_updater::acquire_install_lock(&current)
+        .map_err(|error| UpdateError::Message(error.to_string()))?;
+    if !qt6_updater::has_pending_install(&current)
+        .map_err(|error| UpdateError::Message(error.to_string()))?
+    {
+        return Ok(false);
+    }
+    let helper = super::helper::ensure_staged_helper(&current)?;
+    let mut command = std::process::Command::new(&helper);
+    sanitize_child_command(&mut command);
+    let launch = command
+        .creation_flags(0x0800_0000)
+        .stdin(lock)
+        .args(["--recover", "--inherited-update-lock", "--pid"])
+        .arg(std::process::id().to_string())
+        .arg("--current")
+        .arg(&current)
+        .spawn();
+    if let Err(error) = launch {
+        let _ = std::fs::remove_file(helper);
+        return Err(UpdateError::Message(error.to_string()));
+    }
+    Ok(true)
 }
 
 pub fn apply_update(manifest: &UpdateManifest, relaunch: bool) -> Result<(), UpdateError> {

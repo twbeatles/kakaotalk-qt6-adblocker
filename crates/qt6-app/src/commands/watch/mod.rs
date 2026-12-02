@@ -22,7 +22,12 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
     {
         let mut session = session::WatchSession::begin(profile, cli);
         // The event loop is ready even if KakaoTalk is not running yet.
-        let _ = qt6_updater::signal_update_readiness_if_requested();
+        if qt6_updater::signal_update_readiness_if_requested() {
+            qt6_app::log::log_event(
+                &session.paths.log_file,
+                "update: watch loop ready; target layout is reported separately",
+            );
+        }
         // 대기 틱에서 수집된 클릭을 모아 다음 유효 라운드에서 처리한다.
         // 과거에는 유효 라운드가 아닐 때 받은 메뉴가 버려져 클릭이 씹혔다.
         let mut pending = round::MenuFlags::default();
@@ -137,18 +142,21 @@ fn teardown(mut session: session::WatchSession, stop_request: Option<&str>) {
     // 복원 응답을 기다리는 동안에도 트레이가 응답하게 한다.
     let tray = &session.tray;
     let layout_active = session.reflow.is_holding();
-    let layout_error = session
-        .reflow
-        .stop_with_budget(
-            crate::runtime::remaining_teardown_wait(),
-            || {
-                if let Some((t, _)) = tray {
-                    t.pump();
-                }
-            },
-            crate::runtime::remaining_teardown_wait,
-        )
-        .err();
+    let stop_result = session.reflow.stop_with_budget(
+        crate::runtime::remaining_teardown_wait(),
+        || {
+            if let Some((t, _)) = tray {
+                t.pump();
+            }
+        },
+        crate::runtime::remaining_teardown_wait,
+    );
+    if qt6_app::reflow::detect_unclean_shutdown(&session.paths.appdata_dir).is_some() {
+        let live = qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE);
+        qt6_app::reflow::prune_superseded_stale_state(&session.paths.appdata_dir, live.as_ref());
+    }
+    let layout_error =
+        qt6_app::reflow::confirm_restore(&session.paths.appdata_dir, stop_result).err();
     let layout_restore_failed = layout_error.is_some();
     let failed = records
         .iter()

@@ -18,7 +18,22 @@ impl WatchSession {
     pub fn begin(profile: &LayoutProfile, cli: &Cli) -> Self {
         use crossbeam_channel::bounded;
 
-        crate::runtime::guard_single_instance();
+        crate::runtime::instance::guard_watcher_instance();
+        match qt6_app::update::launch_pending_recovery() {
+            Ok(true) => crate::runtime::exit_code_for(0),
+            Err(error) => {
+                let message = format!(
+                    "완료되지 않은 업데이트를 복구하지 못했습니다: {error}. 최신 ZIP의 업데이터로 다시 시도하세요."
+                );
+                if crate::runtime::ensure_console() {
+                    eprintln!("{message}");
+                } else {
+                    qt6_win32::show_message_box("카카오톡 Qt6 광고 차단기", &message, true);
+                }
+                crate::runtime::exit_code_for(5);
+            }
+            Ok(false) => {}
+        }
         let (_config_guard, _config_scope) = match qt6_win32::ConfigMutex::acquire_cross_session() {
             Ok(pair) => pair,
             Err(_) => {
@@ -44,7 +59,7 @@ impl WatchSession {
         if _config_scope == qt6_win32::MutexScope::Local {
             qt6_app::log::log_event(
                 &paths.log_file,
-                "config guard: Global namespace unavailable; session-local only",
+                "config guard: Local mutex with a shared settings file lock",
             );
         }
         // 이전 실행이 남긴 중지 요청은 이번 세션(대기 포함)을 끝내면 안 된다.
@@ -57,13 +72,23 @@ impl WatchSession {
                 &format!("desktop binding unavailable: {error}"),
             ),
         }
-        let _ = std::fs::remove_file(paths.watch_stop_request());
         // 구버전이 명령줄에 고정한 관찰 모드(`--tray --shadow`)를 영속 의도로
         // 옮긴다. 이번 실행의 `--shadow`는 이 등록에서 그대로 따른다.
-        crate::commands::startup::migrate_legacy_startup_mode();
-        // 차단 의도: 트레이 상주는 영속값을 따른다 (로그인 자동 시작·업데이트
-        // 후 재실행·더블클릭이 같은 의도로 시작한다). 콘솔 실행은 CLI 그대로.
-        let persisted = qt6_app::settings::AppSettings::load(&paths.settings_file).blocking_enabled;
+        // Recover any earlier registry transaction before checking for legacy registration.
+        // Console launches keep their explicit CLI mode.
+        let persisted = match crate::commands::startup::read_startup_settings() {
+            Ok(settings) => {
+                let migrated = crate::commands::startup::migrate_legacy_startup_mode();
+                !migrated && settings.blocking_enabled
+            }
+            Err(error) => {
+                qt6_app::log::log_event(
+                    &paths.log_file,
+                    &format!("설정을 확인하지 못했습니다. 관찰 모드로 시작합니다: {error}"),
+                );
+                false
+            }
+        };
         let apply_mode = resolve_apply_mode(cli.apply, tray_mode, persisted);
         let paused_by_user = tray_mode && cli.apply && !apply_mode;
         // 로그인 자동 시작 자가 복구: 폴더 이동·재다운로드로 등록 경로가
@@ -167,10 +192,8 @@ impl WatchSession {
             let notice = "이전 실행이 비정상 종료되어 레이아웃 잔재 가능: 광고 영역이 이상하면 카카오톡 재시작";
             qt6_app::log::log_event(&paths.log_file, notice);
             println!("watch: {notice}");
-            // 카카오톡이 재시작됐으면(잔재 target_pid와 live pid가 다르면)
-            // 낡은 상태 파일을 정리해 매 시작 안내 반복을 막는다. PID가
-            // 같거나 알 수 없으면 절대 지우지 않는다.
-            if qt6_app::reflow::prune_superseded_stale_state(&paths.appdata_dir, pid) {
+            let live = qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE);
+            if qt6_app::reflow::prune_superseded_stale_state(&paths.appdata_dir, live.as_ref()) {
                 qt6_app::log::log_event(
                     &paths.log_file,
                     "stale reflow state pruned (target restarted)",
@@ -178,7 +201,17 @@ impl WatchSession {
             }
         }
         let reflow = qt6_app::reflow::ReflowRuntime::default();
-        engine.load_journal(&paths.journal_file);
+        if let Err(error) = engine.load_journal(&paths.journal_file) {
+            let message = format!("복원 기록을 읽지 못했습니다. 변경을 중단합니다: {error}");
+            qt6_app::log::log_event(&paths.log_file, &message);
+            if tray_mode {
+                qt6_win32::show_message_box("카카오톡 Qt6 광고 차단기", &message, true);
+            } else {
+                eprintln!("{message}");
+            }
+            drop(tray);
+            crate::runtime::exit_code_for(5);
+        }
         let start = qt6_win32::process_start_time(pid).unwrap_or(0);
 
         // 위에서 미리 기동한 후크 설치에 합류한다 (COM MTA + 메시지 펌프).

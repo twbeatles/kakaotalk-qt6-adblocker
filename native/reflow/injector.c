@@ -193,7 +193,7 @@ static int json_escape(const char *s, char *dst, int cap) {
 
 /* Atomic state write: tmp + replace (mirrors probe's write_state). */
 static int write_state(const wchar_t *dir, const char *session, const char *status,
-                       const char *extra) {
+                       DWORD target_pid, uint64_t target_start, const char *extra) {
     wchar_t tmp[32768], fin[32768];
     char body[4096], esc[1024];
     HANDLE f;
@@ -205,20 +205,26 @@ static int write_state(const wchar_t *dir, const char *session, const char *stat
     if (json_escape(session, esc, sizeof(esc)) < 0)
         return -1;
     n = snprintf(body, sizeof(body),
-                 "{\"status\":\"%s\",\"host_pid\":%lu,\"session_id\":\"%s\"%s}", status,
-                 GetCurrentProcessId(), esc, extra ? extra : "");
+                 "{\"status\":\"%s\",\"host_pid\":%lu,\"session_id\":\"%s\","
+                 "\"target_pid\":%lu,\"target_start\":%llu%s}",
+                 status, GetCurrentProcessId(), esc, (unsigned long)target_pid,
+                 (unsigned long long)target_start, extra ? extra : "");
     if (n < 0 || n >= (int)sizeof(body))
         return -1;
     f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE)
         return -1;
-    if (!WriteFile(f, body, (DWORD)n, &written, NULL) || written != (DWORD)n) {
+    if (!WriteFile(f, body, (DWORD)n, &written, NULL) || written != (DWORD)n
+        || !FlushFileBuffers(f)) {
         CloseHandle(f);
+        DeleteFileW(tmp);
         return -1;
     }
     CloseHandle(f);
-    if (!MoveFileExW(tmp, fin, MOVEFILE_REPLACE_EXISTING))
+    if (!MoveFileExW(tmp, fin, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp);
         return -1;
+    }
     return 0;
 }
 
@@ -758,6 +764,7 @@ int wmain(int argc, wchar_t **argv) {
     Session sess;
     HWND hwnd;
     DWORD pid;
+    uint64_t target_start = 0;
     ReflowBlock before, after, insp, app;
     int exit_code = 0;
     memset(&sess, 0, sizeof(sess));
@@ -850,7 +857,7 @@ int wmain(int argc, wchar_t **argv) {
             fprintf(stderr, "A runtime reflow experiment is already active\n");
             return 1;
         }
-        {
+        if (!stop_for_session(o.control_dir, o.session_id)) {
             wchar_t stop[32768];
             join_path_a(stop, 32767, o.control_dir, REFLOW_STOP_FILE);
             DeleteFileW(stop);
@@ -925,14 +932,33 @@ int wmain(int argc, wchar_t **argv) {
             unload_payload(&sess);
             return 1;
         }
+        {
+            FILETIME created, exited, kernel, user;
+            if (GetProcessTimes(target, &created, &exited, &kernel, &user))
+                target_start = ((uint64_t)created.dwHighDateTime << 32) | created.dwLowDateTime;
+            if (stop_for_session(o.control_dir, o.session_id)
+                || (parent != NULL && WaitForSingleObject(parent, 0) == WAIT_OBJECT_0)) {
+                if (write_state(o.control_dir, o.session_id, ST_DETACHED, pid, target_start, NULL) != 0)
+                    exit_code = 1;
+                goto detach_only;
+            }
+            if (write_state(o.control_dir, o.session_id, ST_APPLY_PENDING, pid, target_start, NULL) != 0) {
+                fprintf(stderr, "Cannot record pending reflow; no Qt properties were changed\n");
+                exit_code = 1;
+                goto detach_only;
+            }
+        }
         app.op = OP_APPLY;
         app.hwnd = (uint64_t)(uintptr_t)hwnd;
-        if (run_remote_op(&sess, &app) != RES_OK || app.status != RES_OK) {
+        int apply_rc = run_remote_op(&sess, &app);
+        if (apply_rc != RES_OK || app.status != RES_OK) {
             fprintf(stderr, "apply refused (status %d)\n", app.status);
-            if (app.loader_ptr != 0 || sess.unload_unsafe)
+            if (app.loader_ptr != 0 || sess.unload_unsafe || apply_rc < 0 || app.status != apply_rc)
                 goto restore_and_fail;
-            unload_payload(&sess);
-            return 1;
+            if (write_state(o.control_dir, o.session_id, ST_DETACHED, pid, target_start, NULL) != 0)
+                fprintf(stderr, "Could not clear pending reflow state\n");
+            exit_code = 1;
+            goto detach_only;
         }
         main_w0 = app.main_w;
         main_h0 = app.main_h;
@@ -1007,14 +1033,9 @@ int wmain(int argc, wchar_t **argv) {
             }
             printf("{\"enforcement_corrected\":true}\n");
         }
-        {
-            char extra[128];
-            snprintf(extra, sizeof(extra), ",\"target_pid\":%lu,\"geometry_verified\":true",
-                     (unsigned long)pid);
-            if (write_state(o.control_dir, o.session_id, ST_APPLIED, extra) != 0) {
-                goto restore_and_fail;
-            }
-        }
+        if (write_state(o.control_dir, o.session_id, ST_APPLIED, pid, target_start,
+                        ",\"geometry_verified\":true") != 0)
+            goto restore_and_fail;
         if (o.hold) {
             int tick = 0;
             int marshal_misses = 0;
@@ -1026,7 +1047,7 @@ int wmain(int argc, wchar_t **argv) {
                 if (parent != NULL && WaitForSingleObject(parent, 0) == WAIT_OBJECT_0)
                     break;
                 if (WaitForSingleObject(target, 0) == WAIT_OBJECT_0) {
-                    if (write_state(o.control_dir, o.session_id, ST_DETACHED, NULL) != 0)
+                    if (write_state(o.control_dir, o.session_id, ST_DETACHED, pid, target_start, NULL) != 0)
                         exit_code = 1;
                     goto detach_only;
                 }
@@ -1049,12 +1070,11 @@ int wmain(int argc, wchar_t **argv) {
                     if (op_rc != RES_OK || !m.valid) {
                         char extra[160];
                         snprintf(extra, sizeof(extra),
-                                 ",\"target_pid\":%lu,\"reason\":\"%s\"",
-                                 (unsigned long)pid,
+                                 ",\"reason\":\"%s\"",
                                  op_rc == RES_MARSHAL_TIMEOUT ? "marshal-timeout"
                                  : op_rc == RES_OK            ? "loader-invalid"
                                                               : "remote-op-failed");
-                        write_state(o.control_dir, o.session_id, ST_REIDENTIFY, extra);
+                        write_state(o.control_dir, o.session_id, ST_REIDENTIFY, pid, target_start, extra);
                         break;
                     }
                     marshal_misses = 0;
@@ -1068,7 +1088,6 @@ restore_and_fail:
         goto restore_tail;
 restore_tail: {
             ReflowBlock res, fin;
-            char extra[160];
             int res_rc;
             memset(&res, 0, sizeof(res));
             res.op = OP_RESTORE;
@@ -1081,9 +1100,8 @@ restore_tail: {
                  * race it or report its result as ours: report the restore
                  * as not done (the next launch adopts the live layout). */
                 fprintf(stderr, "Restore skipped: a remote op is still running in the target\n");
-                snprintf(extra, sizeof(extra), ",\"target_pid\":%lu,\"reason\":\"op-stuck\"",
-                         (unsigned long)pid);
-                write_state(o.control_dir, o.session_id, ST_RESTORE_FAILED, extra);
+                write_state(o.control_dir, o.session_id, ST_RESTORE_FAILED, pid, target_start,
+                            ",\"reason\":\"op-stuck\"");
                 failed = 1;
                 goto restore_cleanup;
             }
@@ -1092,13 +1110,13 @@ restore_tail: {
                 /* The validated live tree holds a different Loader: ours is
                  * gone and the new one was never hidden by us. */
                 fprintf(stderr, "Loader replaced by KakaoTalk; nothing to restore\n");
-                snprintf(extra, sizeof(extra), ",\"target_pid\":%lu", (unsigned long)pid);
-                if (write_state(o.control_dir, o.session_id, ST_REPLACED, extra) != 0)
+
+                if (write_state(o.control_dir, o.session_id, ST_REPLACED, pid, target_start, NULL) != 0)
                     failed = 1;
             } else if (res_rc != RES_OK || res.status != RES_OK) {
                 fprintf(stderr, "Restore failed; restart KakaoTalk to reset its original QML\n");
-                snprintf(extra, sizeof(extra), ",\"target_pid\":%lu", (unsigned long)pid);
-                write_state(o.control_dir, o.session_id, ST_RESTORE_FAILED, extra);
+
+                write_state(o.control_dir, o.session_id, ST_RESTORE_FAILED, pid, target_start, NULL);
                 failed = 1;
             } else {
                 Sleep(300);
@@ -1108,26 +1126,26 @@ restore_tail: {
                 if (run_remote_op(&sess, &fin) != RES_OK || fin.status != RES_OK
                     || fin.loader_ptr != app.loader_ptr || !fin.loader_visible) {
                     fprintf(stderr, "Restore postcondition not confirmed\n");
-                    write_state(o.control_dir, o.session_id, ST_RESTORE_FAILED, NULL);
+                    write_state(o.control_dir, o.session_id, ST_RESTORE_FAILED, pid, target_start, NULL);
                     failed = 1;
                 } else {
                     if (write_text_file(o.control_dir, REFLOW_RESTORED_FILE, fin.json) == 0)
                         print_block_json(&fin);
-                    snprintf(extra, sizeof(extra), ",\"target_pid\":%lu", (unsigned long)pid);
-                    if (write_state(o.control_dir, o.session_id, ST_RESTORED, extra) != 0)
+
+                    if (write_state(o.control_dir, o.session_id, ST_RESTORED, pid, target_start, NULL) != 0)
                         failed = 1;
                 }
             }
 restore_cleanup:
             unload_payload(&sess);
-            if (lock != NULL) {
-                UnlockFile(lock, 0, 0, 1, 0);
-                CloseHandle(lock);
-            }
             {
                 wchar_t stop[32768];
                 join_path_a(stop, 32767, o.control_dir, REFLOW_STOP_FILE);
                 DeleteFileW(stop);
+            }
+            if (lock != NULL) {
+                UnlockFile(lock, 0, 0, 1, 0);
+                CloseHandle(lock);
             }
             CloseHandle(target);
             if (parent != NULL)

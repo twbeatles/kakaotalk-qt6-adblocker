@@ -46,15 +46,17 @@ main.rs (CLI 분기, 종료 코드 0~6)
   `Engine::prepare_generation`을 먼저 호출한다 (호출자별 개별 정리 금지 — ISSUE-001 재발 방지).
 - `record_hide`/`bind_identity`의 중복·식별 키는 `(hwnd, pid, process_start)` 전체다.
 - 단일 인스턴스·설정 뮤텍스는 `Global\` 우선, 실패 시 `Local\` 폴백(`MutexScope` 기록).
+  공유 APPDATA에는 배타 파일 핸들을 추가로 유지한다. 복원 저널 읽기 오류와 스키마 오류는 덮어쓰기 전에 전파한다.
 - 비 Windows 타깃은 변경 명령을 종료 코드 2로 거부한다. 플랫폼 분기는 `#[cfg(windows)]`로 명시.
 
 ## 런타임 메모
 
 - 종료 코드: 0=정상, 2=미지원 OS, 3=미검증 빌드, 4=관심 오류, 5=복원 실패, 6=권한·잠금 실패.
-- 상태 파일: `%APPDATA%\KakaoTalkQt6AdBlocker\` (`qt_settings.json`, `restore_journal.json`,
+- 상태 파일: `%APPDATA%\KakaoTalkQt6AdBlocker\` (`qt6_settings.json`, `restore_journal.json`,
   `watch-stop.request`, `watch-exit.result`, `reflow-runtime/`).
-- 업데이트: GitHub Releases 고정 URL + ed25519 서명 필수. 업데이터 프로토콜 2는
-  설치 경로별 배타 락 핸들을 헬퍼에 상속한다. 구 헬퍼를 쓰던 설치는 새 ZIP이 필요하다.
+- 업데이트는 고정 GitHub Releases URL과 ed25519 서명을 사용한다. 업데이터 프로토콜 3은
+  배타 락 핸들 인계, 준비 승인 전 중단 복구, 백업 해시 검증을 적용한다.
+  인접 헬퍼의 호환 검사 실패 시 내장 헬퍼를 시도한다. 수동 복구에는 최신 ZIP의 독립 헬퍼를 쓴다.
 - 강제 종료(OS 종료·로그오프·작업 관리자) 시 복원이 중단될 수 있다:
   `teardown`은 잠정 미확인을 먼저 남긴다. 강제 종료 신호부터 계산한 남은
   시간(`FORCED_CLOSE_WAIT`) 안에서 리플로우 응답을 기다린 뒤 최종 결과를 기록한다.

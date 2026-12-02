@@ -50,19 +50,41 @@ pub fn run_restore(profile: &LayoutProfile, cli: &Cli, exit_after: bool) {
                 reflow_session = Some(session);
             }
         }
+        let live = qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE);
+        if reflow_state.is_some()
+            && qt6_app::reflow::prune_superseded_stale_state(&paths.appdata_dir, live.as_ref())
+        {
+            reflow_state = None;
+            reflow_session = None;
+        }
         let reflow_unclean = reflow_state.is_some();
-        let (journal, loaded) = {
-            let (j, ok) = qt6_engine::RestoreJournal::load(&paths.journal_file);
-            (j, ok)
+        let loaded = match engine.load_journal(&paths.journal_file) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "mode": if exit_after { "restore-and-exit" } else { "off" },
+                            "journal_loaded": false,
+                            "journal": qt6_app::config::JOURNAL_FILE,
+                            "journal_load_error": error.to_string(),
+                            "reflow_state": reflow_state,
+                            "reflow_session": reflow_session,
+                        })
+                    );
+                } else {
+                    eprintln!("restore: 복원 기록을 읽지 못했습니다: {error}");
+                }
+                exit_code_for(5);
+            }
         };
-        engine.journal = journal;
         let (current_pid, current_start) = match discover_target_pid() {
             Some(pid) => (pid, qt6_win32::process_start_time(pid).unwrap_or(0)),
             None => (0, 0),
         };
         // 죽은 소유자 항목 정리: 영원히 복원 불가하므로 복원 시도 전에
         // AlreadyGone으로 종료한다. 열거 실패(None)면 오판 방지로 건너뛴다.
-        let live = qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE);
         // 구세대 퇴역: 상주 경로와 같은 기준으로 닫아, 단발 복원 반복 시
         // 같은 NotOwned 항목이 다시 저장·재보고되며 저널이 커지는 것을 막는다.
         let mut records = engine.prepare_generation(current_pid, current_start, live.as_ref());

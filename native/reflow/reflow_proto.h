@@ -32,6 +32,7 @@
 #define REFLOW_STOP_CONTENT "restore-and-detach"
 
 /* State statuses (same vocabulary). */
+#define ST_APPLY_PENDING "APPLY_PENDING"
 #define ST_APPLIED "APPLIED_EXPERIMENT"
 #define ST_RESTORED "RESTORED"
 #define ST_DETACHED "TARGET_DETACHED"

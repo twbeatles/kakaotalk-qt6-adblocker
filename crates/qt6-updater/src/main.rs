@@ -38,7 +38,7 @@ struct Cli {
     #[arg(long, required_unless_present_any = ["recover", "protocol_version"])]
     sha256: Option<String>,
 
-    #[arg(long, conflicts_with = "recover")]
+    #[arg(long)]
     inherited_update_lock: bool,
 }
 
@@ -179,7 +179,12 @@ fn main() {
             // 감시기를 멈춘 채 남기지 않으려면 이전 버전 재시작이 필요하다.
             let target_gone = matches!(&err, qt6_updater::HelperError::WaitTimeout(pid)
                 if !qt6_updater::is_process_alive(*pid));
-            let relaunch_ok = if relaunch && (should_relaunch_previous(&err) || target_gone) {
+            let installation_confirmed =
+                qt6_updater::has_pending_install(&current).is_ok_and(|pending| !pending);
+            let relaunch_ok = if relaunch
+                && installation_confirmed
+                && (should_relaunch_previous(&err) || target_gone)
+            {
                 relaunch_previous(&current, &args.relaunch_arg)
             } else {
                 true

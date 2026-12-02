@@ -130,6 +130,12 @@ impl PreparedInstall {
     }
 
     pub fn commit(self) -> Result<(), HelperError> {
+        let current = self.current.clone();
+        self.commit_pending()?;
+        super::backup::confirm_install(&current)
+    }
+
+    pub(crate) fn commit_pending(self) -> Result<(), HelperError> {
         self.commit_with(replace_file)
     }
 
@@ -137,6 +143,11 @@ impl PreparedInstall {
         self,
         mut install: impl FnMut(&Path, &Path) -> io::Result<()>,
     ) -> Result<(), HelperError> {
+        if super::backup::has_pending_install(&self.current)? {
+            return Err(HelperError::ReplaceFailed(
+                "an earlier update must be recovered first".into(),
+            ));
+        }
         let backup = backup_path_for(&self.current);
         let backup_error = |err: io::Error| {
             HelperError::BackupFailed(format!(
@@ -151,6 +162,7 @@ impl PreparedInstall {
         let copy = synced_copy(&self.current, &backup).map_err(backup_error)?;
         replace_file(&copy.0, &backup).map_err(backup_error)?;
         crate::record_backup_hash(&self.current).map_err(backup_error)?;
+        super::backup::mark_install_pending(&self.current).map_err(backup_error)?;
         let result = install(&self.replacement.0, &self.current).or_else(|err| {
             if cfg!(windows) && is_lock_error(&err) {
                 return replace_via_rename_away(&self.current, &self.replacement.0, install);
@@ -158,10 +170,11 @@ impl PreparedInstall {
             Err(err)
         });
         result.map_err(|err| {
-            let repair_error = if !self.current.exists() {
-                restore_previous_version(&self.current).err()
-            } else {
-                None
+            let repair_error = match (sha256_file(&self.current), sha256_file(&backup)) {
+                (Ok(current), Ok(previous)) if current == previous => {
+                    super::backup::confirm_install(&self.current).err()
+                }
+                _ => restore_previous_version(&self.current).err(),
             };
             HelperError::ReplaceFailed(format!(
                 "install replacement failed: {err} (os={:?}) | {}{}",
@@ -203,6 +216,11 @@ fn replace_via_rename_away(
 ///   우회한다: 설치본을 trash 이름으로 옮기고 백업 복사본을 그 자리로
 ///   옮긴다. 백업 원본은 재시도를 위해 남긴다.
 pub fn restore_previous_version(current: &Path) -> Result<(), HelperError> {
+    restore_previous_image(current)?;
+    super::backup::confirm_install(current)
+}
+
+fn restore_previous_image(current: &Path) -> Result<(), HelperError> {
     let backup = backup_path_for(current);
     if !backup.is_file() || fs::metadata(&backup).map_or(true, |m| m.len() == 0) {
         return Err(HelperError::RollbackFailed(format!(
@@ -213,7 +231,7 @@ pub fn restore_previous_version(current: &Path) -> Result<(), HelperError> {
     }
     // 명시적 롤백: 백업 변조·부분 손상은 설치 전에 거부한다.
     // 사이드카가 없는 구버전 설치는 종전대로 진행한다.
-    crate::verify_backup_hash(current, true)?;
+    crate::verify_backup_hash(current)?;
     let local = synced_copy(&backup, current).map_err(|e| {
         HelperError::RollbackFailed(format!(
             "backup copy failed ({}): {e} (os={:?}) | {}",
@@ -279,6 +297,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recovers_published_replacement_only_until_installation_is_acknowledged() {
+        for acknowledged in [false, true] {
+            let dir = std::env::temp_dir().join(format!(
+                "qt6adb-update-transaction-{}-{acknowledged}",
+                std::process::id()
+            ));
+            fs::create_dir(&dir).unwrap();
+            let current = dir.join("app.exe");
+            let replacement = dir.join("download.exe");
+            fs::write(&current, b"previous").unwrap();
+            fs::write(&replacement, b"replacement").unwrap();
+            PreparedInstall::prepare(&current, &replacement, None)
+                .unwrap()
+                .commit_pending()
+                .unwrap();
+            assert!(crate::has_pending_install(&current).unwrap());
+            assert_eq!(fs::read(&current).unwrap(), b"replacement");
+            if acknowledged {
+                crate::backup::confirm_install(&current).unwrap();
+            }
+            assert_eq!(
+                crate::recover_interrupted_swap(&current).unwrap(),
+                !acknowledged
+            );
+            let expected: &[u8] = if acknowledged {
+                b"replacement"
+            } else {
+                b"previous"
+            };
+            assert_eq!(fs::read(&current).unwrap(), expected);
+            assert!(!crate::has_pending_install(&current).unwrap());
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn pending_update_rejects_missing_or_unreadable_backup_checksum() {
+        let dir =
+            std::env::temp_dir().join(format!("qt6adb-backup-unreadable-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let current = dir.join("app.exe");
+        let replacement = dir.join("download.exe");
+        fs::write(&current, b"previous").unwrap();
+        fs::write(&replacement, b"replacement").unwrap();
+        PreparedInstall::prepare(&current, &replacement, None)
+            .unwrap()
+            .commit_pending()
+            .unwrap();
+        let sidecar = crate::backup_hash_path_for(&current);
+        fs::remove_file(&sidecar).unwrap();
+        assert!(crate::recover_interrupted_swap(&current).is_err());
+        fs::create_dir(&sidecar).unwrap();
+        assert!(crate::recover_interrupted_swap(&current).is_err());
+        assert_eq!(fs::read(&current).unwrap(), b"replacement");
+        assert_eq!(
+            fs::read(crate::backup_path_for(&current)).unwrap(),
+            b"previous"
+        );
+        assert!(crate::has_pending_install(&current).unwrap());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn install_rename_failure_keeps_verified_backup_and_default_executable() {
         let dir =
             std::env::temp_dir().join(format!("qt6adb-commit-failure-{}", std::process::id()));
@@ -293,7 +374,7 @@ mod tests {
                 assert_eq!(fs::read(staged).unwrap(), b"next");
                 assert_eq!(fs::read(live).unwrap(), b"previous");
                 assert_eq!(fs::read(backup_path_for(live)).unwrap(), b"previous");
-                crate::verify_backup_hash(live, true).unwrap();
+                crate::verify_backup_hash(live).unwrap();
                 Err(io::Error::from(io::ErrorKind::PermissionDenied))
             });
         assert!(matches!(result, Err(HelperError::ReplaceFailed(_))));
@@ -323,7 +404,7 @@ mod tests {
         assert_eq!(moves, 2);
         assert!(matches!(result, Err(HelperError::ReplaceFailed(_))));
         assert_eq!(fs::read(&current).unwrap(), b"previous");
-        crate::verify_backup_hash(&current, true).unwrap();
+        crate::verify_backup_hash(&current).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 }

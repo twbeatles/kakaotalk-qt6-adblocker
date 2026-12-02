@@ -36,12 +36,7 @@ pub fn is_legacy_mode_command(command: &str) -> bool {
         && arguments.next().is_none()
 }
 
-/// 트레이 상주의 차단 의도를 영속 저장한다.
-pub fn persist_blocking_intent(enabled: bool) -> std::io::Result<()> {
-    persist_blocking_intent_to(&qt6_app::config::runtime_paths(), enabled)
-}
-
-/// [`persist_blocking_intent`]의 경로 주입판 (상주 세션·테스트용).
+/// Persist the watcher's blocking preference after reconciling interrupted startup changes.
 pub fn persist_blocking_intent_to(
     paths: &qt6_app::config::RuntimePaths,
     enabled: bool,
@@ -57,7 +52,17 @@ pub fn persist_blocking_intent_to(
         ),
         edit,
     );
-    #[cfg(not(all(test, windows)))]
+    #[cfg(all(windows, not(test)))]
+    return AppSettings::with_lock(&paths.settings_file, || {
+        recover_pending(
+            &paths.settings_file,
+            qt6_win32::startup::restore_startup_registration,
+        )?;
+        let mut settings = AppSettings::load(&paths.settings_file)?;
+        edit(&mut settings);
+        settings.save(&paths.settings_file)
+    });
+    #[cfg(not(windows))]
     AppSettings::update(&paths.settings_file, edit)
 }
 
@@ -78,10 +83,12 @@ pub fn migrate_legacy_startup_mode() -> bool {
     {
         return false;
     }
-    if persist_blocking_intent(false).is_err() {
-        return false;
-    }
-    let migrated = qt6_win32::set_run_command(&startup_command_line());
+    let replacement = startup_command_line();
+    let migrated = change_startup(
+        |settings| settings.blocking_enabled = false,
+        || qt6_win32::set_run_command(&replacement),
+    )
+    .is_ok();
     qt6_app::log::log_event(
         &qt6_app::config::runtime_paths().log_file,
         if migrated {
@@ -106,32 +113,127 @@ pub fn register_login_startup() -> Result<String, String> {
 
 #[cfg(windows)]
 fn register_login_startup_with_mode(observe_only: bool) -> Result<String, String> {
-    use qt6_app::settings::AppSettings;
-    let paths = qt6_app::config::runtime_paths();
     let command = startup_command_line();
-    AppSettings::try_update(&paths.settings_file, |settings| {
-        change_startup_settings(settings, true, observe_only, || {
-            qt6_win32::set_run_command(&command) && qt6_win32::ensure_startup_approved_enabled()
-        })
-    })
+    change_startup(
+        |settings| {
+            settings.watch_on_startup = true;
+            if observe_only {
+                settings.blocking_enabled = false;
+            }
+        },
+        || qt6_win32::set_run_command(&command),
+    )
     .map_err(|error| format!("시작프로그램 등록을 완료하지 못했습니다: {error}"))?;
-    qt6_app::log::log_event(&paths.log_file, "startup registered (tray)");
+    qt6_app::log::log_event(
+        &qt6_app::config::runtime_paths().log_file,
+        "startup registered (tray)",
+    );
     Ok(command)
 }
 
 #[cfg(windows)]
-fn change_startup_settings(
-    settings: &mut qt6_app::settings::AppSettings,
-    enabled: bool,
-    observe_only: bool,
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PendingStartupChange {
+    registry: qt6_win32::startup::StartupRegistration,
+    settings: Option<qt6_app::settings::AppSettings>,
+}
+
+#[cfg(windows)]
+fn pending_startup_path(settings: &std::path::Path) -> std::path::PathBuf {
+    settings.with_extension("startup-pending.json")
+}
+
+#[cfg(windows)]
+fn recover_pending(
+    path: &std::path::Path,
+    restore: impl FnOnce(&qt6_win32::startup::StartupRegistration) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let pending_path = pending_startup_path(path);
+    let bytes = match std::fs::read(&pending_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let pending: PendingStartupChange =
+        serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
+    restore(&pending.registry)?;
+    match pending.settings {
+        Some(settings) => settings.save(path)?,
+        None => match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        },
+    }
+    std::fs::remove_file(pending_path)
+}
+
+#[cfg(windows)]
+pub fn read_startup_settings() -> std::io::Result<qt6_app::settings::AppSettings> {
+    use qt6_app::settings::AppSettings;
+    let path = qt6_app::config::runtime_paths().settings_file;
+    AppSettings::with_lock(&path, || {
+        recover_pending(&path, qt6_win32::startup::restore_startup_registration)?;
+        AppSettings::load(&path)
+    })
+}
+
+#[cfg(windows)]
+fn change_startup(
+    edit: impl FnOnce(&mut qt6_app::settings::AppSettings),
     change_registration: impl FnOnce() -> bool,
 ) -> std::io::Result<()> {
-    if !change_registration() {
-        return Err(std::io::Error::other("시작프로그램 레지스트리 변경 실패"));
-    }
-    settings.watch_on_startup = enabled;
-    if observe_only {
-        settings.blocking_enabled = false;
+    use qt6_app::settings::AppSettings;
+    let path = qt6_app::config::runtime_paths().settings_file;
+    AppSettings::with_lock(&path, || {
+        apply_startup_change(
+            &path,
+            edit,
+            qt6_win32::startup::snapshot_startup_registration,
+            change_registration,
+            qt6_win32::startup::restore_startup_registration,
+            |settings| settings.save(&path),
+        )
+    })
+}
+
+#[cfg(windows)]
+fn apply_startup_change(
+    path: &std::path::Path,
+    edit: impl FnOnce(&mut qt6_app::settings::AppSettings),
+    snapshot: impl FnOnce() -> std::io::Result<qt6_win32::startup::StartupRegistration>,
+    change_registration: impl FnOnce() -> bool,
+    restore: impl Fn(&qt6_win32::startup::StartupRegistration) -> std::io::Result<()>,
+    save: impl FnOnce(&qt6_app::settings::AppSettings) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use qt6_app::settings::{AppSettings, save_json};
+    recover_pending(path, &restore)?;
+    let previous = AppSettings::load_existing(path)?;
+    let mut desired = match &previous {
+        Some(settings) => settings.clone(),
+        None => AppSettings::missing_defaults(path),
+    };
+    edit(&mut desired);
+    let pending = pending_startup_path(path);
+    save_json(
+        &pending,
+        &PendingStartupChange {
+            registry: snapshot()?,
+            settings: previous,
+        },
+    )?;
+    let result = if change_registration() {
+        save(&desired).and_then(|()| std::fs::remove_file(&pending))
+    } else {
+        Err(std::io::Error::other("시작프로그램 레지스트리 변경 실패"))
+    };
+    if let Err(error) = result {
+        return match recover_pending(path, restore) {
+            Ok(()) => Err(error),
+            Err(rollback) => Err(std::io::Error::other(format!(
+                "{error}. 이전 등록 복구는 다음 실행에서 다시 시도합니다: {rollback}"
+            ))),
+        };
     }
     Ok(())
 }
@@ -144,11 +246,10 @@ pub fn unregister_login_startup() -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        use qt6_app::settings::AppSettings;
-        let paths = qt6_app::config::runtime_paths();
-        AppSettings::try_update(&paths.settings_file, |settings| {
-            change_startup_settings(settings, false, false, qt6_win32::delete_run_command)
-        })
+        change_startup(
+            |settings| settings.watch_on_startup = false,
+            qt6_win32::delete_run_command,
+        )
         .map_err(|error| format!("시작프로그램 해제를 완료하지 못했습니다: {error}"))
     }
 }
@@ -185,11 +286,10 @@ pub fn login_startup_registered() -> bool {
 pub fn heal_login_startup_if_wanted() -> Option<String> {
     use qt6_app::config::runtime_paths;
     use qt6_app::log::log_event;
-    use qt6_app::settings::AppSettings;
     use qt6_win32::StartupState;
 
     let paths = runtime_paths();
-    let settings = AppSettings::load(&paths.settings_file);
+    let settings = read_startup_settings().ok()?;
     if !settings.watch_on_startup {
         return None;
     }
@@ -280,25 +380,85 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn registration_preserves_blocking_unless_shadow_is_requested_and_preserves_intent_on_failure()
-    {
-        use qt6_app::settings::AppSettings;
-        let mut settings = AppSettings {
+    fn interrupted_startup_change_can_be_retried_without_reenabling_blocking() {
+        use qt6_app::settings::{AppSettings, save_json};
+        let dir =
+            std::env::temp_dir().join(format!("qt6adb-startup-interrupted-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let previous = AppSettings {
+            watch_on_startup: true,
             blocking_enabled: false,
-            ..AppSettings::default()
+            ..Default::default()
         };
-        change_startup_settings(&mut settings, true, false, || true).unwrap();
+        let previous_registry = [Some((1, vec![1, 0])), None];
+        save_json(
+            &pending_startup_path(&path),
+            &PendingStartupChange {
+                registry: previous_registry.clone(),
+                settings: Some(previous),
+            },
+        )
+        .unwrap();
+        AppSettings::default().save(&path).unwrap();
+        assert!(
+            recover_pending(&path, |_| Err(std::io::Error::other(
+                "registry unavailable"
+            )))
+            .is_err()
+        );
+        assert!(pending_startup_path(&path).exists());
+        recover_pending(&path, |value| {
+            assert_eq!(value, &previous_registry);
+            Ok(())
+        })
+        .unwrap();
+        let restored = AppSettings::load(&path).unwrap();
+        assert!(restored.watch_on_startup);
+        assert!(!restored.blocking_enabled);
+        assert!(!pending_startup_path(&path).exists());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_startup_save_restores_registry_and_previous_intent() {
+        use qt6_app::settings::AppSettings;
+        use std::cell::RefCell;
+        let dir =
+            std::env::temp_dir().join(format!("qt6adb-startup-rollback-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let previous = AppSettings {
+            watch_on_startup: true,
+            blocking_enabled: false,
+            ..Default::default()
+        };
+        previous.save(&path).unwrap();
+        let registry = RefCell::new([Some((1, vec![1, 0])), Some((3, vec![2, 0]))]);
+        let expected = registry.borrow().clone();
+        let result = apply_startup_change(
+            &path,
+            |settings| settings.watch_on_startup = false,
+            || Ok(registry.borrow().clone()),
+            || {
+                *registry.borrow_mut() = [None, None];
+                true
+            },
+            |before| {
+                *registry.borrow_mut() = before.to_owned();
+                Ok(())
+            },
+            |_| Err(std::io::Error::other("simulated settings save failure")),
+        );
+        assert!(result.is_err());
+        assert_eq!(registry.into_inner(), expected);
+        let settings = AppSettings::load(&path).unwrap();
         assert!(settings.watch_on_startup);
         assert!(!settings.blocking_enabled);
-        change_startup_settings(&mut settings, false, false, || true).unwrap();
-        assert!(!settings.watch_on_startup);
-        assert!(!settings.blocking_enabled);
-        settings.blocking_enabled = true;
-        assert!(change_startup_settings(&mut settings, true, true, || false).is_err());
-        assert!(!settings.watch_on_startup);
-        assert!(settings.blocking_enabled);
-        change_startup_settings(&mut settings, true, true, || true).unwrap();
-        assert!(settings.watch_on_startup);
-        assert!(!settings.blocking_enabled);
+        assert!(!pending_startup_path(&path).exists());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

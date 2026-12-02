@@ -163,14 +163,13 @@ impl Engine {
         self.respawn_circuit_open = false;
     }
 
-    /// 영속 저널을 열고 적용 전 기록에 쓸 경로를 연결한다.
-    /// 파일이 없거나 손상됐으면 빈 저널로 시작한다.
-    pub fn load_journal(&mut self, path: &std::path::Path) -> bool {
-        let (journal, ok) = RestoreJournal::load(path);
+    /// Read the persisted journal before enabling write-ahead for this engine.
+    pub fn load_journal(&mut self, path: &std::path::Path) -> std::io::Result<bool> {
+        let (journal, loaded) = RestoreJournal::load(path)?;
         self.journal = journal;
         self.journal_path = Some(path.to_path_buf());
         self.refresh_respawn_circuit();
-        ok
+        Ok(loaded)
     }
 
     /// 영속 저널 저장.

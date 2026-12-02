@@ -95,14 +95,16 @@ pub fn update_executable_with(
     }
 
     // 준비·동기화 후 교체: 준비 실패는 설치본을 건드리지 않는다.
-    PreparedInstall::prepare(current, replacement, options.expected_sha256.as_deref())?.commit()?;
+    PreparedInstall::prepare(current, replacement, options.expected_sha256.as_deref())?
+        .commit_pending()?;
     let backup = backup_path_for(current);
     let _ = std::fs::remove_file(replacement);
 
     // 6. 요청 시 새 버전 실행.
     if relaunch {
         let mut cmd = std::process::Command::new(current);
-        cmd.args(&options.relaunch_args);
+        cmd.args(&options.relaunch_args)
+            .stdin(std::process::Stdio::null());
         if let Err(err) = launch_verified(&mut cmd, options.readiness_timeout) {
             eprintln!("update: new app did not become ready, rolling back: {err}");
             restore_previous_version(current)?;
@@ -110,6 +112,7 @@ pub fn update_executable_with(
         }
     }
 
+    super::backup::confirm_install(current)?;
     // 7. 백업 정리.
     let _ = std::fs::remove_file(&backup);
     let _ = std::fs::remove_file(super::backup::backup_hash_path_for(current));
