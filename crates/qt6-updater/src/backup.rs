@@ -16,7 +16,7 @@ pub fn backup_path_for(current: &Path) -> PathBuf {
 
 /// 백업 무결성 기록 (`app.exe.old` → `app.exe.old.sha256`).
 ///
-/// 교체 성공 직후 백업의 sha256을 별도 파일에 기록한다. 롤백·복구는
+/// 교체 전 백업의 sha256을 별도 파일에 기록한다. 롤백·복구는
 /// 백업 해시를 이 기록과 대조해 변조·부분 손상을 걸러낸다. 기록이 없는
 /// 구버전 설치는 종전대로 진행한다 (거부하지 않음).
 pub fn backup_hash_path_for(current: &Path) -> PathBuf {
@@ -25,18 +25,13 @@ pub fn backup_hash_path_for(current: &Path) -> PathBuf {
     PathBuf::from(sidecar)
 }
 
-/// 교체 성공 직후 백업 해시를 기록한다. 실패해도 교체 자체는 유지하고
-/// 경고만 남긴다 (기록은 차회 검증의 정확도를 높이는 부가물이다).
-pub(crate) fn record_backup_hash(current: &Path) {
-    let backup = backup_path_for(current);
-    match sha256_file(&backup) {
-        Ok(hash) => {
-            if let Err(err) = std::fs::write(backup_hash_path_for(current), format!("{hash}\n")) {
-                eprintln!("update: backup hash record failed: {err}");
-            }
-        }
-        Err(err) => eprintln!("update: backup hash record failed: {err}"),
-    }
+/// 설치 직전까지 오류를 전파해 검증 가능한 백업을 확보한다.
+pub(crate) fn record_backup_hash(current: &Path) -> std::io::Result<()> {
+    let hash = sha256_file(&backup_path_for(current))?;
+    let mut sidecar = std::fs::File::create(backup_hash_path_for(current))?;
+    use std::io::Write as _;
+    writeln!(sidecar, "{hash}")?;
+    sidecar.sync_all()
 }
 
 /// 백업 해시를 사이드카 기록과 대조한다. 기록이 없으면(구버전 설치)

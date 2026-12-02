@@ -97,7 +97,7 @@ pub struct RestoreRecord {
     pub detail: String,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct RestoreJournal {
     entries: Vec<JournalEntry>,
     respawn_hits_ms: Vec<u64>,
@@ -190,18 +190,18 @@ impl RestoreJournal {
         let tmp = unique_tmp(path);
         // rename 전 fsync: 전원 손실 시 tmp만 남고 저널이 비어 자가치유되는
         // 경우를 줄인다 (디렉터리 fsync까지는 하지 않음).
-        {
-            use std::io::Write as _;
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&tmp)?;
-            f.write_all(text.as_bytes())?;
-            f.sync_all()?;
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        let result = f.write_all(text.as_bytes()).and_then(|()| f.sync_all());
+        drop(f);
+        let result = result.and_then(|()| std::fs::rename(&tmp, path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        result
     }
 
     pub fn len(&self) -> usize {
@@ -376,17 +376,27 @@ impl RestoreJournal {
                     continue;
                 }
             }
-            let identity_ok = entry.window_stamp.is_some()
-                && backend.window_stamp(entry.hwnd) == entry.window_stamp
-                && backend.window_detail(entry.hwnd).is_some_and(|node| {
-                    node.class_name == entry.class_name && Some(node.owner) == entry.owner
-                });
-            if !identity_ok {
+            let owned = backend.window_detail(entry.hwnd).filter(|node| {
+                entry.window_stamp.is_some()
+                    && backend.window_stamp(entry.hwnd) == entry.window_stamp
+                    && node.class_name == entry.class_name
+                    && Some(node.owner) == entry.owner
+            });
+            let Some(owned) = owned else {
                 entry.restored = true;
                 out.push(RestoreRecord {
                     hwnd: entry.hwnd,
                     status: RestoreStatus::NotOwned,
                     detail: "window instance identity missing or changed; restart KakaoTalk to reset legacy layout".into(),
+                });
+                continue;
+            };
+            if owned.visible {
+                entry.restored = true;
+                out.push(RestoreRecord {
+                    hwnd: entry.hwnd,
+                    status: RestoreStatus::Restored,
+                    detail: "window already visible".to_string(),
                 });
                 continue;
             }

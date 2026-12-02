@@ -25,8 +25,5 @@ pub use helper::{
     relaunch_args_from, resolve_helper, stage_helper, unique_staging_path, unix_now,
 };
 pub use launch::{apply_update, discard_staged, launch_helper, prepare_update};
-pub use lock::{
-    UpdateLock, acquire_update_lock, end_update, try_begin_update, update_in_progress,
-    update_lock_path,
-};
+pub use lock::{end_update, try_begin_update, update_in_progress};
 pub use sweep::{sweep_stale_install_temps, sweep_stale_staging};

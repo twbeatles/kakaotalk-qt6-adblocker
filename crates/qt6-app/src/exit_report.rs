@@ -5,6 +5,9 @@
 //! 트레이 알림 문구도 같은 판정에서 만든다.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SIGNAL_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 const RESTORED: &str = "restored";
 const UNCONFIRMED: &str = "restore-unconfirmed";
@@ -31,12 +34,50 @@ pub fn summarize_exit(
     failed_windows: usize,
     journal_saved: bool,
 ) -> ExitSummary {
+    summarize_restore(
+        "종료합니다: ",
+        "종료합니다",
+        layout_active,
+        layout_error,
+        restored_windows,
+        failed_windows,
+        journal_saved,
+    )
+}
+
+pub fn summarize_pause(
+    layout_active: bool,
+    layout_error: Option<&str>,
+    restored_windows: usize,
+    failed_windows: usize,
+    journal_saved: bool,
+) -> ExitSummary {
+    summarize_restore(
+        "차단 중지 · ",
+        "차단 중지 · 관찰 유지",
+        layout_active,
+        layout_error,
+        restored_windows,
+        failed_windows,
+        journal_saved,
+    )
+}
+
+fn summarize_restore(
+    heading: &str,
+    idle: &str,
+    layout_active: bool,
+    layout_error: Option<&str>,
+    restored_windows: usize,
+    failed_windows: usize,
+    journal_saved: bool,
+) -> ExitSummary {
     const RESTART_HINT: &str = "카카오톡을 재시작하면 원래 화면으로 돌아갑니다";
     if let Some(error) = layout_error {
         return ExitSummary {
             restored_ok: false,
             message: format!(
-                "종료합니다: 광고 영역 복원을 확인하지 못했습니다 ({error}). {RESTART_HINT}"
+                "{heading}광고 영역 복원을 확인하지 못했습니다 ({error}). {RESTART_HINT}"
             ),
         };
     }
@@ -44,23 +85,22 @@ pub fn summarize_exit(
         return ExitSummary {
             restored_ok: false,
             message: format!(
-                "종료합니다: 창 {failed_windows}개를 복원하지 못했습니다. {RESTART_HINT}"
+                "{heading}창 {failed_windows}개를 복원하지 못했습니다. {RESTART_HINT}"
             ),
         };
     }
     if !journal_saved {
         return ExitSummary {
             restored_ok: false,
-            message: "종료합니다: 복원 기록을 저장하지 못했습니다 (로그 폴더를 확인하세요)"
-                .to_string(),
+            message: format!("{heading}복원 기록을 저장하지 못했습니다 (로그 폴더를 확인하세요)"),
         };
     }
     let message = if restored_windows > 0 {
-        format!("종료합니다: 원래 화면으로 복원했습니다 (창 {restored_windows}개)")
+        format!("{heading}원래 화면으로 복원했습니다 (창 {restored_windows}개)")
     } else if layout_active {
-        "종료합니다: 원래 화면으로 복원했습니다".to_string()
+        format!("{heading}원래 화면으로 복원했습니다")
     } else {
-        "종료합니다".to_string()
+        idle.to_string()
     };
     ExitSummary {
         restored_ok: true,
@@ -68,33 +108,79 @@ pub fn summarize_exit(
     }
 }
 
-/// 종료 결과를 기록한다. 첫 줄은 판정, 둘째 줄은 문구다.
-pub fn write_exit_result(path: &Path, summary: &ExitSummary) -> std::io::Result<()> {
+fn signal_id() -> String {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let sequence = SIGNAL_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{stamp}-{sequence}", std::process::id())
+}
+
+fn write_signal(path: &Path, body: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    let temp = path.with_extension(format!("signal-{}.tmp", signal_id()));
+    let result = std::fs::write(&temp, body).and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
+    result
+}
+
+pub fn write_stop_request(path: &Path) -> std::io::Result<String> {
+    let request = signal_id();
+    write_signal(path, &format!("stop-and-restore\n{request}\n"))?;
+    Ok(request)
+}
+
+/// Obtain the request before unlinking it. An old client can still request stop.
+pub fn take_stop_request(path: &Path) -> Option<String> {
+    if !path.exists() {
+        return None;
+    }
+    let received = path.with_extension(format!("received-{}.tmp", signal_id()));
+    std::fs::rename(path, &received).ok()?;
+    let body = std::fs::read_to_string(&received).unwrap_or_default();
+    let _ = std::fs::remove_file(received);
+    let mut lines = body.lines();
+    let command = lines.next()?;
+    (command == "stop-and-restore").then(|| lines.next().unwrap_or_default().to_owned())
+}
+
+/// 첫 줄은 판정, 둘째 줄은 문구, 셋째 줄은 중지 요청 ID다.
+pub fn write_exit_result(
+    path: &Path,
+    summary: &ExitSummary,
+    request: Option<&str>,
+) -> std::io::Result<()> {
     let verdict = if summary.restored_ok {
         RESTORED
     } else {
         UNCONFIRMED
     };
-    std::fs::write(path, format!("{verdict}\n{}\n", summary.message))
+    let message = summary.message.replace(['\r', '\n'], " ");
+    write_signal(
+        path,
+        &format!("{verdict}\n{message}\n{}\n", request.unwrap_or_default()),
+    )
 }
 
-/// 기록된 종료 결과를 읽는다. 없거나 알 수 없는 형식이면 `None`
-/// (구버전 상주이거나 비정상 종료로 기록하지 못한 경우).
-pub fn read_exit_result(path: &Path) -> Option<bool> {
+/// 요청 ID가 일치하는 완전한 종료 결과만 인정한다.
+pub fn read_exit_result(path: &Path, request: &str) -> Option<bool> {
     let text = std::fs::read_to_string(path).ok()?;
-    match text.lines().next()?.trim() {
+    let mut lines = text.lines();
+    let verdict = lines.next()?;
+    lines.next()?;
+    if request.is_empty() || lines.next()? != request || !text.ends_with('\n') {
+        return None;
+    }
+    match verdict {
         RESTORED => Some(true),
         UNCONFIRMED => Some(false),
         _ => None,
     }
-}
-
-/// 이전 종료 결과를 지운다 (새 중지 요청 전에 잔재를 오인하지 않게).
-pub fn clear_exit_result(path: &Path) {
-    let _ = std::fs::remove_file(path);
 }
 
 #[cfg(test)]
@@ -139,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn exit_result_round_trips_and_clears() {
+    fn exit_result_requires_a_complete_record_for_the_current_request() {
         let dir = std::env::temp_dir().join(format!(
             "qt6adb-exit-report-{}-{}",
             std::process::id(),
@@ -149,15 +235,25 @@ mod tests {
                 .unwrap_or(0)
         ));
         let path = dir.join("watch-exit.result");
-        assert_eq!(read_exit_result(&path), None);
-        write_exit_result(&path, &summarize_exit(true, None, 0, 0, true)).unwrap();
-        assert_eq!(read_exit_result(&path), Some(true));
-        write_exit_result(&path, &summarize_exit(true, Some("x"), 0, 0, true)).unwrap();
-        assert_eq!(read_exit_result(&path), Some(false));
-        std::fs::write(&path, "garbage\n").unwrap();
-        assert_eq!(read_exit_result(&path), None);
-        clear_exit_result(&path);
-        assert_eq!(read_exit_result(&path), None);
+        let request_file = dir.join("watch-stop.request");
+        let request = write_stop_request(&request_file).unwrap();
+        let other = write_stop_request(&request_file).unwrap();
+        assert_ne!(request, other);
+        assert_eq!(take_stop_request(&request_file), Some(other.clone()));
+        assert_eq!(take_stop_request(&request_file), None);
+        assert_eq!(read_exit_result(&path, &request), None);
+        write_exit_result(
+            &path,
+            &summarize_exit(true, Some("x"), 0, 0, true),
+            Some(&other),
+        )
+        .unwrap();
+        assert_eq!(read_exit_result(&path, &other), Some(false));
+        write_exit_result(&path, &summarize_exit(true, None, 0, 0, true), Some(&other)).unwrap();
+        assert_eq!(read_exit_result(&path, &other), Some(true));
+        assert_eq!(read_exit_result(&path, &request), None);
+        std::fs::write(&path, format!("restored\ncomplete\n{other}")).unwrap();
+        assert_eq!(read_exit_result(&path, &other), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

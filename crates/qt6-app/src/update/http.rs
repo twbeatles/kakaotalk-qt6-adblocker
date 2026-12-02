@@ -132,7 +132,10 @@ pub fn download_and_verify(
     manifest: &UpdateManifest,
     dest: &std::path::Path,
 ) -> Result<(), UpdateError> {
-    let (len, hex) = fetch_to_file(&manifest.artifact_url, manifest.size, dest)?;
+    let (len, hex) =
+        fetch_to_file(&manifest.artifact_url, manifest.size, dest).inspect_err(|_| {
+            let _ = std::fs::remove_file(dest);
+        })?;
     if len != manifest.size {
         let _ = std::fs::remove_file(dest);
         return Err(UpdateError::Message(
@@ -160,6 +163,17 @@ mod tests {
     fn fixture_server(
         responses: Vec<(u16, &'static str)>,
     ) -> (String, std::thread::JoinHandle<usize>) {
+        fixture_server_with_lengths(
+            responses
+                .into_iter()
+                .map(|(status, body)| (status, body, body.len()))
+                .collect(),
+        )
+    }
+
+    fn fixture_server_with_lengths(
+        responses: Vec<(u16, &'static str, usize)>,
+    ) -> (String, std::thread::JoinHandle<usize>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -167,7 +181,7 @@ mod tests {
         let thread = std::thread::spawn(move || {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             let mut served = 0;
-            for (status, body) in responses {
+            for (status, body, length) in responses {
                 let mut socket = loop {
                     if let Ok((socket, _)) = listener.accept() {
                         break socket;
@@ -193,7 +207,7 @@ mod tests {
                     }
                     assert!(used < request.len(), "fixture request too large");
                 }
-                write!(socket, "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                write!(socket, "HTTP/1.1 {status} Fixture\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}").unwrap();
                 served += 1;
             }
             served
@@ -235,6 +249,22 @@ mod tests {
             );
             assert_eq!(server.join().unwrap(), 1);
         }
+    }
+
+    #[test]
+    fn interrupted_artifact_body_cleans_partial_file() {
+        let (url, server) = fixture_server_with_lengths(vec![(200, "partial", 19)]);
+        let path = std::env::temp_dir().join(format!("qt6adb-http-partial-{}", std::process::id()));
+        let manifest = UpdateManifest {
+            version: "1.0.0".into(),
+            tag: "v1.0.0".into(),
+            artifact_url: url,
+            sha256: "0".repeat(64),
+            size: 19,
+        };
+        assert!(download_and_verify(&manifest, &path).is_err());
+        assert_eq!(server.join().unwrap(), 1);
+        assert!(!path.exists());
     }
     #[test]
     fn retries_transient_failures_but_not_invalid_requests() {

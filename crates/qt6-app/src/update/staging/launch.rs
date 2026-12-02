@@ -6,7 +6,6 @@
 use super::super::error::UpdateError;
 use super::super::model::{StagedUpdate, UpdateManifest};
 use super::helper::{relaunch_args_from, verify_helper_protocol};
-use super::lock::acquire_update_lock;
 use super::sweep::{sweep_stale_install_temps, sweep_stale_staging};
 
 /// 자식에게 새면 안 되는 마커: 헬퍼 handshake + PyInstaller 잔재.
@@ -46,25 +45,19 @@ pub fn prepare_update(
 ) -> Result<StagedUpdate, UpdateError> {
     use super::super::http::download_and_verify;
 
-    sweep_stale_staging();
-    let lock = acquire_update_lock()?;
     let current_exe = std::env::current_exe()
         .map_err(|e| UpdateError::Message(format!("현재 실행 파일 경로 확인 실패: {e}")))?;
+    let install_lock = qt6_updater::acquire_install_lock(&current_exe)
+        .map_err(|err| UpdateError::Message(format!("업데이트 락을 확보하지 못했습니다: {err}")))?;
+    sweep_stale_staging();
     if let Some(dir) = current_exe.parent() {
         sweep_stale_install_temps(dir);
     }
     // 옆 폴더 사본 우선, 없으면 앱 내장 사본으로 복구한다.
     // 호환성은 아래 프로토콜 프로브가 보증한다.
-    let helper = match super::helper::ensure_staged_helper(&current_exe) {
-        Ok(h) => h,
-        Err(e) => {
-            drop(lock);
-            return Err(e);
-        }
-    };
+    let helper = super::helper::ensure_staged_helper(&current_exe)?;
     if let Err(err) = verify_helper_protocol(&helper) {
         let _ = std::fs::remove_file(&helper);
-        drop(lock);
         return Err(err);
     }
     let replacement =
@@ -72,17 +65,14 @@ pub fn prepare_update(
     if let Err(err) = download_and_verify(manifest, &replacement) {
         let _ = std::fs::remove_file(&helper);
         let _ = std::fs::remove_file(&replacement);
-        drop(lock);
         return Err(err);
     }
-    // 락 파일은 헬퍼가 교체 완료/실패 확정 시 지운다 (--lock-file 인계).
-    let lock_path = lock.leak();
     Ok(StagedUpdate {
         helper,
         current_exe,
         replacement,
         sha256: manifest.sha256.clone(),
-        lock_path,
+        install_lock,
         relaunch,
         relaunch_args: relaunch_args_from(std::env::args().skip(1)),
     })
@@ -92,33 +82,31 @@ pub fn prepare_update(
 pub fn discard_staged(staged: &StagedUpdate) {
     let _ = std::fs::remove_file(&staged.helper);
     let _ = std::fs::remove_file(&staged.replacement);
-    let _ = std::fs::remove_file(&staged.lock_path);
 }
 
 /// 헬퍼 명령줄 인자 (`--no-relaunch` 포함). 단위 테스트가 플래그 전달을
 /// 고정한다. `qt6-updater`는 `--no-relaunch`을 받으면 교체 후 재실행하지
 /// 않는다 (`crates/qt6-updater/src/main.rs`의 `no_relaunch` 참조).
-pub(crate) fn helper_argv(staged: &StagedUpdate, pid: u32) -> Vec<String> {
+pub(crate) fn helper_argv(staged: &StagedUpdate, pid: u32) -> Vec<std::ffi::OsString> {
     let mut args = vec![
-        "--pid".to_string(),
-        pid.to_string(),
-        "--current".to_string(),
-        staged.current_exe.to_string_lossy().into_owned(),
-        "--replacement".to_string(),
-        staged.replacement.to_string_lossy().into_owned(),
-        "--lock-file".to_string(),
-        staged.lock_path.to_string_lossy().into_owned(),
+        "--pid".into(),
+        pid.to_string().into(),
+        "--current".into(),
+        staged.current_exe.as_os_str().to_owned(),
+        "--replacement".into(),
+        staged.replacement.as_os_str().to_owned(),
+        "--inherited-update-lock".into(),
     ];
     if !staged.sha256.is_empty() {
-        args.push("--sha256".to_string());
-        args.push(staged.sha256.clone());
+        args.push("--sha256".into());
+        args.push(staged.sha256.as_str().into());
     }
     if !staged.relaunch {
-        args.push("--no-relaunch".to_string());
+        args.push("--no-relaunch".into());
     }
     for arg in &staged.relaunch_args {
-        args.push("--relaunch-arg".to_string());
-        args.push(arg.clone());
+        args.push("--relaunch-arg".into());
+        args.push(arg.as_str().into());
     }
     args
 }
@@ -127,7 +115,11 @@ pub fn launch_helper(staged: &StagedUpdate) -> Result<(), UpdateError> {
     let pid = std::process::id();
     let mut cmd = std::process::Command::new(&staged.helper);
     sanitize_child_command(&mut cmd);
-    cmd.args(helper_argv(staged, pid));
+    let install_lock = staged
+        .install_lock
+        .try_clone()
+        .map_err(|e| UpdateError::Message(format!("업데이트 락 인계 실패: {e}")))?;
+    cmd.stdin(install_lock).args(helper_argv(staged, pid));
 
     #[cfg(windows)]
     {
@@ -159,7 +151,10 @@ mod tests {
             current_exe: std::path::PathBuf::from("current.exe"),
             replacement: std::path::PathBuf::from("replacement.exe"),
             sha256: "ab".repeat(32),
-            lock_path: std::path::PathBuf::from("lock"),
+            install_lock: std::fs::File::open(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
+            )
+            .unwrap(),
             relaunch,
             relaunch_args: Vec::new(),
         }
@@ -168,8 +163,16 @@ mod tests {
     #[test]
     fn no_relaunch_flag_follows_staged_relaunch() {
         // 상주가 없던 콘솔 `--update`는 헬퍼가 다시 띄우지 않는다.
-        assert!(helper_argv(&staged(false), 1).contains(&"--no-relaunch".to_string()));
+        assert!(
+            helper_argv(&staged(false), 1)
+                .iter()
+                .any(|arg| arg == "--no-relaunch")
+        );
         // 트레이·실행 중 상주 설치 경로는 종전대로 재실행한다.
-        assert!(!helper_argv(&staged(true), 1).contains(&"--no-relaunch".to_string()));
+        assert!(
+            !helper_argv(&staged(true), 1)
+                .iter()
+                .any(|arg| arg == "--no-relaunch")
+        );
     }
 }

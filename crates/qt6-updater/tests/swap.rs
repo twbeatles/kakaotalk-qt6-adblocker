@@ -25,7 +25,119 @@ fn tmp_case(name: &str) -> PathBuf {
 
 #[test]
 fn protocol_token_is_independent() {
-    assert_eq!(HELPER_PROTOCOL, "qt6-adblocker-updater-protocol-1");
+    assert_eq!(HELPER_PROTOCOL, "qt6-adblocker-updater-protocol-2");
+}
+
+#[cfg(windows)]
+#[test]
+fn independent_open_is_exclusive_and_the_child_holds_it_after_parent_drop() {
+    let dir = tmp_case("업데이트 락");
+    let current = dir.join("app.exe");
+    let gate = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let run = || {
+            let lock = qt6_updater::acquire_install_lock(&current);
+            gate.wait();
+            lock.is_ok()
+        };
+        let first = scope.spawn(run);
+        let second = scope.spawn(run);
+        assert_ne!(first.join().unwrap(), second.join().unwrap());
+    });
+
+    let lock = qt6_updater::acquire_install_lock(&current).unwrap();
+    let released = dir.join("release");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "inherited_update_lock_child"])
+        .env("QT6ADB_LOCK_FIXTURE", &current)
+        .stdin(lock.try_clone().unwrap())
+        .spawn()
+        .unwrap();
+    drop(lock);
+    let rejected_during_handoff = qt6_updater::acquire_install_lock(&current).is_err();
+    let unrelated_install = qt6_updater::acquire_install_lock(&dir.join("other.exe"));
+    std::fs::write(released, []).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(rejected_during_handoff);
+    assert!(unrelated_install.is_ok());
+    drop(unrelated_install);
+    assert!(qt6_updater::acquire_install_lock(&current).is_ok());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn inherited_update_lock_child() {
+    let Some(current) = std::env::var_os("QT6ADB_LOCK_FIXTURE").map(PathBuf::from) else {
+        return;
+    };
+    qt6_updater::verify_inherited_install_lock(&current).unwrap();
+    assert!(
+        qt6_updater::verify_inherited_install_lock(&current.with_extension("wrong.exe")).is_err()
+    );
+    let released = current.with_file_name("release");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !released.exists() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn updater_cli_installs_with_handoff_and_recovers_when_the_default_path_is_missing() {
+    use sha2::{Digest, Sha256};
+    use std::process::{Command, Stdio};
+    let dir = tmp_case("업데이터 교체");
+    let current = dir.join("app.exe");
+    let next = dir.join("download.exe");
+    let backup = backup_path_for(&current);
+    std::fs::write(&current, b"previous").unwrap();
+    std::fs::write(&next, b"next").unwrap();
+
+    let helper = || Command::new(env!("CARGO_BIN_EXE_qt6-updater"));
+    let run = |mut child: std::process::Child| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("update helper timed out");
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(child.wait().unwrap().success());
+    };
+
+    let guard = qt6_updater::acquire_install_lock(&current).unwrap();
+    let update = helper()
+        .args(["--no-relaunch", "--inherited-update-lock", "--current"])
+        .arg(&current)
+        .arg("--replacement")
+        .arg(&next)
+        .arg("--sha256")
+        .arg(hex::encode(Sha256::digest(b"next")))
+        .stdin(guard)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    run(update);
+    assert_eq!(std::fs::read(&current).unwrap(), b"next");
+    assert!(!next.exists());
+    assert!(!backup.exists());
+
+    // Simulate the on-disk state if the updater is stopped between the two
+    // fallback moves. The standalone helper works without the main EXE.
+    std::fs::rename(&current, &backup).unwrap();
+    let recover = helper()
+        .args(["--recover", "--no-relaunch", "--current"])
+        .arg(&current)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    run(recover);
+    assert_eq!(std::fs::read(&current).unwrap(), b"next");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

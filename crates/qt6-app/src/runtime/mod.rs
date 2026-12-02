@@ -13,9 +13,11 @@ pub use exit::exit_code_for;
 pub use instance::guard_single_instance;
 pub use profile::load_profile;
 pub use redact::{effective_redact, mask_title, poll_rounds};
+pub use suspend::next_suspend_state;
 #[cfg(windows)]
-pub use suspend::{WATCH_STOP, WATCH_TERMINATING, watch_ctrl_handler};
-pub use suspend::{next_suspend_state, teardown_restore_deadline};
+pub use suspend::{
+    WATCH_STOP, mark_watch_terminating, remaining_teardown_wait, watch_ctrl_handler,
+};
 pub use target::discover_target_pid;
 #[cfg(windows)]
 pub use target::{

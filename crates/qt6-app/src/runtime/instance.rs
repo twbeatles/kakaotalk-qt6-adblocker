@@ -100,8 +100,8 @@ fn reject_second_instance(has_console: bool) -> ! {
 pub enum StopOutcome {
     /// 실행 중인 인스턴스가 없었다 (요청 파일을 남기지 않는다).
     NotRunning,
-    /// 요청 후 인스턴스가 종료했다. 복원 결과는 [`last_exit_restored`]로 확인한다.
-    Stopped,
+    /// 요청 후 인스턴스가 종료했다.
+    Stopped { restored: bool },
     /// 요청은 남겼지만 대기 시간 안에 종료를 확인하지 못했다.
     TimedOut,
 }
@@ -111,37 +111,44 @@ pub enum StopOutcome {
 /// 유지한다 (이어서 변경 작업을 하는 `--update` 등).
 #[cfg(windows)]
 pub fn stop_running_watcher(wait: std::time::Duration, hold: bool) -> std::io::Result<StopOutcome> {
+    stop_running_watcher_with(&qt6_app::config::runtime_paths(), wait, hold, || {
+        qt6_win32::InstanceMutex::acquire_cross_session()
+            .ok()
+            .map(|(guard, _)| guard)
+    })
+}
+
+#[cfg(windows)]
+fn stop_running_watcher_with(
+    paths: &qt6_app::config::RuntimePaths,
+    wait: std::time::Duration,
+    hold: bool,
+    acquire: impl Fn() -> Option<qt6_win32::InstanceMutex>,
+) -> std::io::Result<StopOutcome> {
     let keep = |guard: qt6_win32::InstanceMutex| {
         if hold {
             std::mem::forget(guard);
         }
     };
-    if let Ok((guard, _)) = qt6_win32::InstanceMutex::acquire_cross_session() {
+    if let Some(guard) = acquire() {
         keep(guard);
         return Ok(StopOutcome::NotRunning);
     }
-    let paths = qt6_app::config::runtime_paths();
-    std::fs::create_dir_all(&paths.appdata_dir)?;
-    // 이전 종료가 남긴 결과를 이번 종료의 결과로 오인하지 않게 지운다.
-    qt6_app::exit_report::clear_exit_result(&paths.watch_exit_result());
-    std::fs::write(paths.watch_stop_request(), b"stop-and-restore")?;
+    let request = qt6_app::exit_report::write_stop_request(&paths.watch_stop_request())?;
     let deadline = std::time::Instant::now() + wait;
     loop {
         std::thread::sleep(std::time::Duration::from_millis(250));
-        if let Ok((guard, _)) = qt6_win32::InstanceMutex::acquire_cross_session() {
+        if let Some(guard) = acquire() {
+            let restored =
+                qt6_app::exit_report::read_exit_result(&paths.watch_exit_result(), &request)
+                    == Some(true);
             keep(guard);
-            return Ok(StopOutcome::Stopped);
+            return Ok(StopOutcome::Stopped { restored });
         }
         if std::time::Instant::now() >= deadline {
             return Ok(StopOutcome::TimedOut);
         }
     }
-}
-
-/// 방금 종료한 상주 감시기가 남긴 복원 결과.
-/// `None`: 결과 기록 없음 (구버전 상주이거나 비정상 종료).
-pub fn last_exit_restored() -> Option<bool> {
-    qt6_app::exit_report::read_exit_result(&qt6_app::config::runtime_paths().watch_exit_result())
 }
 
 #[cfg(all(test, windows))]
@@ -152,5 +159,70 @@ mod tests {
     fn rejection_channel_follows_console_presence() {
         assert_eq!(rejection_channel(true), RejectionChannel::Console);
         assert_eq!(rejection_channel(false), RejectionChannel::MessageBox);
+    }
+
+    #[test]
+    fn stop_distinguishes_no_watcher_confirmed_and_missing_results() {
+        use qt6_app::{config::RuntimePaths, exit_report};
+        use std::time::{Duration, Instant};
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let leaf = format!("qt6adb-stop-fixture-{}-{stamp}", std::process::id());
+        let folder = std::env::temp_dir().join(&leaf);
+        std::fs::create_dir(&folder).unwrap();
+        let paths = RuntimePaths {
+            appdata_dir: folder.clone(),
+            settings_file: folder.join("settings.json"),
+            profiles_file: folder.join("profiles.json"),
+            log_file: folder.join("test.log"),
+            journal_file: folder.join("journal.json"),
+        };
+        let name: Vec<u16> = format!("Local\\{leaf}").encode_utf16().chain([0]).collect();
+        let acquire =
+            || qt6_win32::InstanceMutex::acquire_named(windows::core::PCWSTR(name.as_ptr())).ok();
+        let wait = Duration::from_secs(3);
+        assert_eq!(
+            stop_running_watcher_with(&paths, wait, false, acquire).unwrap(),
+            StopOutcome::NotRunning,
+        );
+        assert!(!paths.watch_stop_request().exists());
+        for confirm in [true, false] {
+            std::thread::scope(|scope| {
+                let (ready, waiting) = std::sync::mpsc::channel();
+                let worker_paths = &paths;
+                scope.spawn(move || {
+                    let _guard = acquire().unwrap();
+                    ready.send(()).unwrap();
+                    let deadline = Instant::now() + wait;
+                    loop {
+                        if let Some(request) =
+                            exit_report::take_stop_request(&worker_paths.watch_stop_request())
+                        {
+                            if confirm {
+                                let result = exit_report::summarize_exit(true, None, 0, 0, true);
+                                exit_report::write_exit_result(
+                                    &worker_paths.watch_exit_result(),
+                                    &result,
+                                    Some(&request),
+                                )
+                                .unwrap();
+                            }
+                            return;
+                        }
+                        assert!(Instant::now() < deadline, "stop request did not arrive");
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                });
+                waiting.recv().unwrap();
+                assert_eq!(
+                    stop_running_watcher_with(&paths, wait, false, acquire).unwrap(),
+                    StopOutcome::Stopped { restored: confirm },
+                );
+            });
+        }
+        std::fs::remove_file(paths.watch_exit_result()).unwrap();
+        std::fs::remove_dir(folder).unwrap();
     }
 }

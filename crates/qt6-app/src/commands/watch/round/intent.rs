@@ -27,13 +27,18 @@ pub fn set_blocking_intent(session: &mut WatchSession, enabled: bool) {
 #[cfg(windows)]
 pub fn persist_journal(session: &mut WatchSession) -> bool {
     if let Err(error) = session.engine.save_journal(&session.paths.journal_file) {
-        let message = format!("복원 기록 저장 실패: {error}");
-        qt6_app::log::log_event(&session.paths.log_file, &message);
-        if let Some((tray, _)) = &session.tray {
-            tray.notify("복원 기록 저장 실패", &message);
-        }
-        session.persistence_error = Some(message);
+        report_journal_error(session, &error.to_string());
         return false;
     }
     true
+}
+
+#[cfg(windows)]
+pub(super) fn report_journal_error(session: &mut WatchSession, error: &str) {
+    let message = format!("복원 기록 저장 실패: {error}");
+    qt6_app::log::log_event(&session.paths.log_file, &message);
+    if let Some((tray, _)) = &session.tray {
+        tray.notify("복원 기록 저장 실패", &message);
+    }
+    session.persistence_error = Some(message);
 }

@@ -26,12 +26,14 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
         // 대기 틱에서 수집된 클릭을 모아 다음 유효 라운드에서 처리한다.
         // 과거에는 유효 라운드가 아닐 때 받은 메뉴가 버려져 클릭이 씹혔다.
         let mut pending = round::MenuFlags::default();
-        loop {
+        let stop_request = loop {
+            let request =
+                qt6_app::exit_report::take_stop_request(&session.paths.watch_stop_request());
             if crate::runtime::WATCH_STOP.load(std::sync::atomic::Ordering::SeqCst)
                 || qt6_win32::quit_requested()
-                || std::fs::remove_file(session.paths.watch_stop_request()).is_ok()
+                || request.is_some()
             {
-                break;
+                break request;
             }
             // 라운드 소요 관측 (동작 변경 없음, 진단용 최대값만 기록).
             let round_start = std::time::Instant::now();
@@ -44,7 +46,7 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
             if crate::runtime::WATCH_STOP.load(std::sync::atomic::Ordering::SeqCst)
                 || qt6_win32::quit_requested()
             {
-                break;
+                break qt6_app::exit_report::take_stop_request(&session.paths.watch_stop_request());
             }
             // 이벤트 대기 (디바운스) — 타임아웃이면 주기 재평가로 폴백.
             if pending.is_empty() && !round::wait_for_event(&session) {
@@ -55,7 +57,7 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
             }
             // PID 재확인: 프로세스 재시작 시 타깃을 다시 찾는다.
             if session.refresh_target_on_restart() {
-                break;
+                break qt6_app::exit_report::take_stop_request(&session.paths.watch_stop_request());
             }
             // I10: 주기적 드리프트 검사. 불일치 시 observe-only로 고정.
             session.check_drift();
@@ -88,25 +90,36 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
             }
             round::sync_tooltip(&mut session);
             session.max_round_ms = session.max_round_ms.max(round_start.elapsed().as_millis());
-        }
+        };
 
-        teardown(session);
+        teardown(session, stop_request.as_deref());
     }
 }
 
 /// 종료 시 복원 (R07: 소유분만). 죽은 소유자 항목은 먼저 정리한다.
 ///
 /// 순서 보장: 강제 종료(콘솔 닫기·로그오프·OS 종료)로 프로세스가 곧 죽을 수
-/// 있으므로, 레거시 저널 복원·저장·결과 파일 기록을 리플로우 대기보다 먼저
-/// 수행한다. 리플로우 대기 제한도 강제 종료 중에는 단축한다.
+/// 있으므로, 미확인 결과를 먼저 기록하고 레거시 저널 복원·저장을 수행한다.
+/// 리플로우 응답을 확인한 뒤 최종 결과를 기록한다.
 #[cfg(windows)]
-fn teardown(mut session: session::WatchSession) {
+fn teardown(mut session: session::WatchSession, stop_request: Option<&str>) {
     use qt6_win32::RealWin32;
 
     let _ = session.stop_tx.try_send(());
-    let forced = crate::runtime::WATCH_TERMINATING.load(std::sync::atomic::Ordering::SeqCst);
-    // 1. 레거시 저널 복원을 먼저 수행하고 결과 파일을 남긴다: 뒤의 리플로우
-    //    대기가 강제 종료로 중단돼도 복원 시도와 판정은 남는다.
+    let exit_result = session.paths.watch_exit_result();
+    let pending = qt6_app::exit_report::ExitSummary {
+        restored_ok: false,
+        message: "종료 중: 복원 결과를 아직 확인하지 못했습니다".into(),
+    };
+    if let Err(error) =
+        qt6_app::exit_report::write_exit_result(&exit_result, &pending, stop_request)
+    {
+        qt6_app::log::log_event(
+            &session.paths.log_file,
+            &format!("exit result write failed: {error}"),
+        );
+    }
+    // 1. 레거시 저널을 먼저 복원하고 저장한다.
     let mut backend = RealWin32::new();
     let live = qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE);
     let mut records = session
@@ -126,11 +139,15 @@ fn teardown(mut session: session::WatchSession) {
     let layout_active = session.reflow.is_holding();
     let layout_error = session
         .reflow
-        .stop_with_deadline(crate::runtime::teardown_restore_deadline(forced), || {
-            if let Some((t, _)) = tray {
-                t.pump();
-            }
-        })
+        .stop_with_budget(
+            crate::runtime::remaining_teardown_wait(),
+            || {
+                if let Some((t, _)) = tray {
+                    t.pump();
+                }
+            },
+            crate::runtime::remaining_teardown_wait,
+        )
         .err();
     let layout_restore_failed = layout_error.is_some();
     let failed = records
@@ -161,7 +178,14 @@ fn teardown(mut session: session::WatchSession) {
                 .unwrap_or_default()
         ),
     );
-    let _ = qt6_app::exit_report::write_exit_result(&session.paths.watch_exit_result(), &summary);
+    if let Err(error) =
+        qt6_app::exit_report::write_exit_result(&exit_result, &summary, stop_request)
+    {
+        qt6_app::log::log_event(
+            &session.paths.log_file,
+            &format!("exit result write failed: {error}"),
+        );
+    }
     if let Some((t, _)) = &session.tray {
         t.notify("카카오톡 Qt6 광고 차단기", &summary.message);
     }

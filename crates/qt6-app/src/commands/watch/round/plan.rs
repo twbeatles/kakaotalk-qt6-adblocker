@@ -68,13 +68,11 @@ pub(crate) fn plan_round_with(
     verify: impl FnOnce(&qt6_core::LayoutProfile, u32) -> bool,
 ) -> RoundPlan {
     let mut menu_round = false;
-    if menu_apply {
-        if session.suspended {
-            session.last_status = "검증 대기 중: 적용 보류".to_string();
-            if let Some((t, _)) = &session.tray {
-                t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
+    if menu_apply && session.pid != 0 {
+        if !verify(&session.profile, session.pid) {
+            if session.reflow.is_holding() {
+                session.layout_error = session.stop_reflow().err();
             }
-        } else if !verify(&session.profile, session.pid) {
             session.last_status = "빌드 검증 실패: 적용 보류".to_string();
             if let Some((t, _)) = &session.tray {
                 t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
@@ -83,10 +81,7 @@ pub(crate) fn plan_round_with(
             session.suspend_streak = 0;
         } else {
             // 명시적 재적용: 실패 이력·백오프·차단기 래치 없이 바로 다시 시도한다.
-            session.engine.reset_respawn_circuit();
-            set_blocking_intent(session, true);
-            session.layout_error = None;
-            session.reflow_retry.reset();
+            super::menu::enable_blocking_verified(session);
             menu_round = true;
         }
     }

@@ -41,14 +41,12 @@ pub fn run_legacy_apply_step(session: &mut WatchSession, menu_round: bool) -> bo
     session.hidden_total = session
         .hidden_total
         .saturating_add(outcome.hidden.len() as u32);
+    if let Some(error) = outcome.journal_error {
+        super::intent::report_journal_error(session, &error);
+        session.suspended = true;
+        return true;
+    }
     if outcome.mutations > 0 {
-        if !persist_journal(session) {
-            let _ = session
-                .engine
-                .restore(&mut backend, session.pid, session.start);
-            session.suspended = true;
-            return true;
-        }
         println!(
             "watch round {}: hidden={:?} denied={:?}",
             session.rounds, outcome.hidden, outcome.denied

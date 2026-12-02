@@ -77,19 +77,60 @@ impl Default for AppSettings {
 impl AppSettings {
     /// Serialize the complete read-modify-write, including across processes.
     pub fn update(path: &Path, edit: impl FnOnce(&mut Self)) -> std::io::Result<()> {
+        Self::try_update(path, |settings| {
+            edit(settings);
+            Ok(())
+        })
+    }
+
+    pub fn try_update(
+        path: &Path,
+        edit: impl FnOnce(&mut Self) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        #[cfg(windows)]
+        return Self::update_with_guard(path, edit, || {
+            qt6_win32::ConfigMutex::acquire_cross_session().map(|(guard, _)| guard)
+        });
+        #[cfg(not(windows))]
+        Self::update_with_guard(path, edit, || Ok(()))
+    }
+
+    /// Use an explicit mutex name for a settings transaction over fixture files.
+    #[cfg(windows)]
+    #[doc(hidden)]
+    pub fn update_with_named_mutex(
+        path: &Path,
+        name: &str,
+        edit: impl FnOnce(&mut Self),
+    ) -> std::io::Result<()> {
+        let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        Self::update_with_guard(
+            path,
+            |settings| {
+                edit(settings);
+                Ok(())
+            },
+            || qt6_win32::ConfigMutex::acquire_named(windows::core::PCWSTR(name.as_ptr())),
+        )
+    }
+
+    fn update_with_guard<G>(
+        path: &Path,
+        edit: impl FnOnce(&mut Self) -> std::io::Result<()>,
+        lock: impl FnOnce() -> std::io::Result<G>,
+    ) -> std::io::Result<()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _local = LOCK
             .lock()
             .map_err(|_| std::io::Error::other("settings lock poisoned"))?;
-        #[cfg(windows)]
-        let _process = qt6_win32::ConfigMutex::acquire_cross_session().map(|(guard, _)| guard)?;
+        let _process = lock()?;
         // Never overwrite unreadable existing settings with defaults.
         match std::fs::read(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
         let mut settings = Self::load(path);
-        edit(&mut settings);
+        edit(&mut settings)?;
         settings.save(path)
     }
 
@@ -147,14 +188,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn failed_settings_lock_prevents_the_external_change_callback() {
+        let path = std::env::temp_dir().join("qt6adb-unavailable-settings-lock.json");
+        let error = AppSettings::update_with_guard(
+            &path,
+            |_| panic!("the edit must be deferred until the guard is acquired"),
+            || Err::<(), _>(std::io::Error::from(std::io::ErrorKind::WouldBlock)),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    fn update_fixture(path: &Path, edit: impl FnOnce(&mut AppSettings)) -> std::io::Result<()> {
+        #[cfg(windows)]
+        return AppSettings::update_with_named_mutex(
+            path,
+            &format!(
+                "Local\\qt6adb-settings-fixture-{}",
+                path.parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+            ),
+            edit,
+        );
+        #[cfg(not(windows))]
+        AppSettings::update(path, edit)
+    }
+
+    #[test]
     fn concurrent_field_updates_preserve_both_choices() {
         let dir =
             std::env::temp_dir().join(format!("qt6adb-settings-update-{}", std::process::id()));
         let path = dir.join("settings.json");
         AppSettings::default().save(&path).unwrap();
         std::thread::scope(|scope| {
-            scope.spawn(|| AppSettings::update(&path, |s| s.blocking_enabled = false).unwrap());
-            scope.spawn(|| AppSettings::update(&path, |s| s.watch_on_startup = true).unwrap());
+            scope.spawn(|| update_fixture(&path, |s| s.blocking_enabled = false).unwrap());
+            scope.spawn(|| update_fixture(&path, |s| s.watch_on_startup = true).unwrap());
         });
         let settings = AppSettings::load(&path);
         assert!(!settings.blocking_enabled);
@@ -170,7 +241,7 @@ mod tests {
         };
         let field = std::env::var("QT6ADB_SETTINGS_FIXTURE_FIELD").unwrap();
         for _ in 0..20 {
-            AppSettings::update(Path::new(&path), |s| {
+            update_fixture(Path::new(&path), |s| {
                 if field == "blocking" {
                     s.blocking_enabled = false;
                 } else {
@@ -216,7 +287,7 @@ mod tests {
         std::fs::create_dir_all(&path).unwrap();
         assert!(AppSettings::default().save(&path).is_err());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        assert!(AppSettings::update(&path, |s| s.blocking_enabled = false).is_err());
+        assert!(update_fixture(&path, |s| s.blocking_enabled = false).is_err());
         std::fs::remove_dir(path).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }

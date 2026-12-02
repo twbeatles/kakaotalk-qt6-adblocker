@@ -101,6 +101,14 @@ pub fn write_stop_for_session(control_dir: &Path, session: &str) -> std::io::Res
     fs::write(control_dir.join("qt-reflow.stop"), content)
 }
 
+/// 로그오프 콜백에서 현재 세션의 복원만 즉시 요청한다. 응답 대기는 워치 루프가 맡는다.
+pub fn request_helper_restore(appdata: &Path) -> std::io::Result<()> {
+    if let Some(session) = detect_unclean_shutdown(appdata) {
+        write_stop_for_session(&control_dir_for(appdata), &session)?;
+    }
+    Ok(())
+}
+
 /// 잔재 헬퍼에게 복원 후 분리를 요청한다. 이전 프로세스가 죽어 자식만
 /// 고아가 됐을 수 있으므로, 최대 `wait`까지 [`CLEAN_FINAL_STATES`]를
 /// 기다린다. 응답이 없어도 호출자는 새로 시작한다.
@@ -228,6 +236,20 @@ mod tests {
             REFLOW_STOP_LEGACY
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shutdown_signal_requests_only_the_known_dirty_session() {
+        let dir = appdata_with_state("RESTORED");
+        request_helper_restore(&dir).unwrap();
+        assert!(!control_dir_for(&dir).join("qt-reflow.stop").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let dir = appdata_with_state("APPLIED_EXPERIMENT");
+        request_helper_restore(&dir).unwrap();
+        let stop = std::fs::read_to_string(control_dir_for(&dir).join("qt-reflow.stop")).unwrap();
+        assert_eq!(stop, "s-1");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -29,15 +29,15 @@ pub struct UpdateManifest {
     pub size: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct StagedUpdate {
     pub helper: PathBuf,
     pub current_exe: PathBuf,
     pub replacement: PathBuf,
     /// 다운로드 시 검증됐고 헬퍼가 교체 직전에 재확인한다.
     pub sha256: String,
-    /// 프로세스 간 업데이트 락. 헬퍼가 교체 완료/실패 확정 시 지운다.
-    pub lock_path: PathBuf,
+    /// 헬퍼가 상속하는 배타적 설치 락 핸들.
+    pub(super) install_lock: std::fs::File,
     /// 교체 후 이전 앱을 다시 실행할지. 실행 중이던 상주 감시기를 멈췄을
     /// 때만 `true`다 (상주가 없던 콘솔 `--update`는 다시 띄우지 않는다).
     pub relaunch: bool,

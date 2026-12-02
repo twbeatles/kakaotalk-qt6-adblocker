@@ -42,6 +42,10 @@ pub fn run_check_update(cli: &Cli) {
 }
 
 pub fn run_update(cli: &Cli) {
+    if !cfg!(windows) {
+        eprintln!("error: update requires Windows (Win32)");
+        exit_code_for(2);
+    }
     if !update::try_begin_update() {
         eprintln!("error: another update is already in progress");
         exit_code_for(6);
@@ -150,11 +154,11 @@ fn notify_without_console(message: &str) {
 fn acquire_instance_for_update() -> bool {
     #[cfg(windows)]
     {
-        use crate::runtime::instance::{StopOutcome, last_exit_restored, stop_running_watcher};
+        use crate::runtime::instance::{StopOutcome, stop_running_watcher};
         match stop_running_watcher(super::stop::STOP_WAIT, true) {
             Ok(StopOutcome::NotRunning) => false,
-            Ok(StopOutcome::Stopped) => {
-                if last_exit_restored() == Some(false) {
+            Ok(StopOutcome::Stopped { restored }) => {
+                if !restored {
                     // 교체는 계속한다: 새 버전 상주가 시작 시 잔재를 감지·정리한다.
                     eprintln!("update: 상주 감시기가 종료했지만 복원을 확인하지 못했습니다");
                     qt6_app::log::log_event(

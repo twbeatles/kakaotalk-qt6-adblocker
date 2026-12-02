@@ -18,7 +18,22 @@ pub fn startup_command_line() -> String {
 
 /// 구버전이 모드를 명령줄에 고정해 등록한 항목인가 (`--tray --shadow`).
 pub fn is_legacy_mode_command(command: &str) -> bool {
-    command.split_whitespace().any(|arg| arg == "--shadow")
+    let command = command.trim_start();
+    let arguments = if let Some(quoted) = command.strip_prefix('"') {
+        quoted.split_once('"').map(|(_, args)| args)
+    } else {
+        command.find(char::is_whitespace).map(|end| &command[end..])
+    };
+    let Some(arguments) = arguments else {
+        return false;
+    };
+    if !arguments.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let mut arguments = arguments.split_whitespace();
+    arguments.next() == Some("--tray")
+        && arguments.next() == Some("--shadow")
+        && arguments.next().is_none()
 }
 
 /// 트레이 상주의 차단 의도를 영속 저장한다.
@@ -32,9 +47,18 @@ pub fn persist_blocking_intent_to(
     enabled: bool,
 ) -> std::io::Result<()> {
     use qt6_app::settings::AppSettings;
-    AppSettings::update(&paths.settings_file, |settings| {
-        settings.blocking_enabled = enabled
-    })
+    let edit = |settings: &mut AppSettings| settings.blocking_enabled = enabled;
+    #[cfg(all(test, windows))]
+    return AppSettings::update_with_named_mutex(
+        &paths.settings_file,
+        &format!(
+            "Local\\qt6adb-round-fixture-{}",
+            paths.appdata_dir.file_name().unwrap().to_string_lossy()
+        ),
+        edit,
+    );
+    #[cfg(not(all(test, windows)))]
+    AppSettings::update(&paths.settings_file, edit)
 }
 
 /// 구버전 등록(`--tray --shadow`) 이전: 명령줄에 고정된 관찰 모드를 영속
@@ -77,19 +101,39 @@ pub fn register_login_startup() -> Result<String, String> {
         return Err("startup registration requires Windows (Win32)".to_string());
     }
     #[cfg(windows)]
-    {
-        use qt6_app::settings::AppSettings;
-        let paths = qt6_app::config::runtime_paths();
-        let command = startup_command_line();
-        if qt6_win32::set_run_command(&command) && qt6_win32::ensure_startup_approved_enabled() {
-            AppSettings::update(&paths.settings_file, |s| s.watch_on_startup = true)
-                .map_err(|e| format!("시작프로그램은 등록됐지만 설정 저장 실패: {e}"))?;
-            qt6_app::log::log_event(&paths.log_file, "startup registered (tray)");
-            Ok(command)
-        } else {
-            Err("failed to write startup entry".to_string())
-        }
+    register_login_startup_with_mode(false)
+}
+
+#[cfg(windows)]
+fn register_login_startup_with_mode(observe_only: bool) -> Result<String, String> {
+    use qt6_app::settings::AppSettings;
+    let paths = qt6_app::config::runtime_paths();
+    let command = startup_command_line();
+    AppSettings::try_update(&paths.settings_file, |settings| {
+        change_startup_settings(settings, true, observe_only, || {
+            qt6_win32::set_run_command(&command) && qt6_win32::ensure_startup_approved_enabled()
+        })
+    })
+    .map_err(|error| format!("시작프로그램 등록을 완료하지 못했습니다: {error}"))?;
+    qt6_app::log::log_event(&paths.log_file, "startup registered (tray)");
+    Ok(command)
+}
+
+#[cfg(windows)]
+fn change_startup_settings(
+    settings: &mut qt6_app::settings::AppSettings,
+    enabled: bool,
+    observe_only: bool,
+    change_registration: impl FnOnce() -> bool,
+) -> std::io::Result<()> {
+    if !change_registration() {
+        return Err(std::io::Error::other("시작프로그램 레지스트리 변경 실패"));
     }
+    settings.watch_on_startup = enabled;
+    if observe_only {
+        settings.blocking_enabled = false;
+    }
+    Ok(())
 }
 
 /// 로그인 자동 시작을 해제한다.
@@ -102,13 +146,10 @@ pub fn unregister_login_startup() -> Result<(), String> {
     {
         use qt6_app::settings::AppSettings;
         let paths = qt6_app::config::runtime_paths();
-        if qt6_win32::delete_run_command() {
-            AppSettings::update(&paths.settings_file, |s| s.watch_on_startup = false)
-                .map_err(|e| format!("시작프로그램은 해제됐지만 설정 저장 실패: {e}"))?;
-            Ok(())
-        } else {
-            Err("failed to remove startup entry".to_string())
-        }
+        AppSettings::try_update(&paths.settings_file, |settings| {
+            change_startup_settings(settings, false, false, qt6_win32::delete_run_command)
+        })
+        .map_err(|error| format!("시작프로그램 해제를 완료하지 못했습니다: {error}"))
     }
 }
 
@@ -187,12 +228,8 @@ pub fn run_startup(cli: &Cli) {
             return;
         }
         if cli.register_startup {
-            // `--shadow`는 이제 명령줄이 아니라 영속 의도(꺼짐)로 기록한다.
-            if let Err(error) = persist_blocking_intent(!cli.shadow) {
-                eprintln!("error: 차단 의도 저장 실패: {error}");
-                exit_code_for(5);
-            }
-            match register_login_startup() {
+            // 일반 등록은 현재 차단 설정을 유지한다.
+            match register_login_startup_with_mode(cli.shadow) {
                 Ok(command) => println!("startup: registered: {command}"),
                 Err(error) => {
                     eprintln!("error: {error}");
@@ -202,22 +239,6 @@ pub fn run_startup(cli: &Cli) {
             return;
         }
         println!("{}", qt6_win32::startup_status_line());
-        // 기록용 설정 사본을 실효 상태에 맞춘다. Stale은 복구 의도를
-        // 살리기 위해 손대지 않는다 (상주 시작 시 자가 복구가 고친다).
-        let state = qt6_win32::startup_state_for_current_exe();
-        let paths = qt6_app::config::runtime_paths();
-        if let Err(error) =
-            qt6_app::settings::AppSettings::update(&paths.settings_file, |settings| {
-                settings.watch_on_startup = match state {
-                    qt6_win32::StartupState::Current => true,
-                    qt6_win32::StartupState::Missing | qt6_win32::StartupState::Disabled => false,
-                    qt6_win32::StartupState::Stale => settings.watch_on_startup,
-                };
-            })
-        {
-            eprintln!("error: 설정 저장 실패: {error}");
-            exit_code_for(5);
-        }
     }
 }
 
@@ -248,5 +269,36 @@ mod tests {
         assert!(!is_legacy_mode_command(
             r#""C:\--shadow-dir\kakaotalk-qt6-adblocker.exe" --tray"#
         ));
+        assert!(!is_legacy_mode_command(
+            r#""C:\folder --shadow portable\app.exe" --tray"#
+        ));
+        assert!(!is_legacy_mode_command(
+            r#""C:\Tools\app.exe" --tray --profile "custom --shadow test.json""#
+        ));
+        assert!(is_legacy_mode_command(r"C:\Tools\app.exe --tray --shadow"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registration_preserves_blocking_unless_shadow_is_requested_and_preserves_intent_on_failure()
+    {
+        use qt6_app::settings::AppSettings;
+        let mut settings = AppSettings {
+            blocking_enabled: false,
+            ..AppSettings::default()
+        };
+        change_startup_settings(&mut settings, true, false, || true).unwrap();
+        assert!(settings.watch_on_startup);
+        assert!(!settings.blocking_enabled);
+        change_startup_settings(&mut settings, false, false, || true).unwrap();
+        assert!(!settings.watch_on_startup);
+        assert!(!settings.blocking_enabled);
+        settings.blocking_enabled = true;
+        assert!(change_startup_settings(&mut settings, true, true, || false).is_err());
+        assert!(!settings.watch_on_startup);
+        assert!(settings.blocking_enabled);
+        change_startup_settings(&mut settings, true, true, || true).unwrap();
+        assert!(settings.watch_on_startup);
+        assert!(!settings.blocking_enabled);
     }
 }

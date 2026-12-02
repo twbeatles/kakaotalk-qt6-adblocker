@@ -147,7 +147,6 @@ impl ReflowRuntime {
         let appdata = self.control_dir.parent().unwrap_or(Path::new("."));
         loop {
             if stop_requested(appdata) || idle() {
-                let _ = self.stop();
                 return Err("중지 요청으로 레이아웃 초기화 중단".to_string());
             }
             if self.state_is("APPLIED_EXPERIMENT") {
@@ -198,7 +197,16 @@ impl ReflowRuntime {
     pub fn stop_with_deadline(
         &mut self,
         deadline: Duration,
+        idle: impl FnMut(),
+    ) -> Result<(), String> {
+        self.stop_with_budget(deadline, idle, || deadline)
+    }
+
+    pub fn stop_with_budget(
+        &mut self,
+        budget: Duration,
         mut idle: impl FnMut(),
+        remaining: impl Fn() -> Duration,
     ) -> Result<(), String> {
         let Some(child) = &mut self.child else {
             return Ok(());
@@ -208,12 +216,15 @@ impl ReflowRuntime {
             // 이 파일을 무시한다 (레거시 내용은 브로드캐스트).
             super::state::write_stop_for_session(&self.control_dir, &self.session_id)
                 .map_err(|e| e.to_string())?;
-            let deadline = Instant::now() + deadline;
+            let deadline = Instant::now() + budget;
             loop {
                 if child.try_wait().map_err(|e| e.to_string())?.is_some() {
                     break;
                 }
-                if Instant::now() >= deadline {
+                let wait = deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(remaining());
+                if wait.is_zero() {
                     // 응답 없는 헬퍼는 kill하고 핸들을 정리한다: 좀비로 두면
                     // 다음 ensure_running 판단을 오염시킨다. 복원 없이 끝난
                     // 흔적은 다음 시작의 비정상 종료 감지가 흡수한다.
@@ -223,7 +234,7 @@ impl ReflowRuntime {
                     return Err("레이아웃 복원 응답 대기 시간 초과".to_string());
                 }
                 idle();
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(100).min(wait));
             }
         }
         self.child = None;

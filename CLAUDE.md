@@ -33,13 +33,14 @@ main.rs (CLI 분기, 종료 코드 0~6)
 - `crates/qt6-engine` — 안전 게이트(`gate.rs`), 타깃 검증(`verifier.rs`),
   적용·복원 상태기계 + 저널(`state.rs`, `journal.rs`).
 - `crates/qt6-app` — CLI·상주 세션·리플로우 생명주기·업데이트 채널·설정·종료 보고.
-- `crates/qt6-updater` — rename-rename 원자 교체 헬퍼.
+- `crates/qt6-updater` — 설치 경로별 배타 락, 검증된 백업 및 실행 이미지 잠금 시 복구 가능한 교체.
 - `native/reflow` — C 헬퍼. 대상 프로세스에 주입 후 펜스 통과 시에만 QML 정리.
 
 ## 반드시 지켜야 할 불변조건
 
-- 변경은 `MutationSafetyGate`(`crates/qt6-engine/src/gate.rs`)를 통해서만.
-  미검증 빌드·불완전 관찰·UIA 단독 요소는 무조건 무조작.
+- 레거시 HWND 변경은 `MutationSafetyGate`(`crates/qt6-engine/src/gate.rs`)와
+  `Engine::apply`를 거치고, 복원 근거를 먼저 영속화한다.
+  기본 리플로우는 별도 대상 검증 및 네이티브 구조·기하 검증을 거친다.
 - 복원은 자신이 숨긴 창만. 소유권 확인 = PID + 프로세스 시작시각 + 윈도우 식별자 + 클래스/owner.
 - 저널을 읽는 모든 진입점(`apply` 단발·`restore`·상주 재탐색·종료)은
   `Engine::prepare_generation`을 먼저 호출한다 (호출자별 개별 정리 금지 — ISSUE-001 재발 방지).
@@ -52,9 +53,12 @@ main.rs (CLI 분기, 종료 코드 0~6)
 - 종료 코드: 0=정상, 2=미지원 OS, 3=미검증 빌드, 4=관심 오류, 5=복원 실패, 6=권한·잠금 실패.
 - 상태 파일: `%APPDATA%\KakaoTalkQt6AdBlocker\` (`qt_settings.json`, `restore_journal.json`,
   `watch-stop.request`, `watch-exit.result`, `reflow-runtime/`).
-- 업데이트: GitHub Releases 고정 URL + ed25519 서명 필수. 서명키 미발급 상태는 fail-closed.
+- 업데이트: GitHub Releases 고정 URL + ed25519 서명 필수. 업데이터 프로토콜 2는
+  설치 경로별 배타 락 핸들을 헬퍼에 상속한다. 구 헬퍼를 쓰던 설치는 새 ZIP이 필요하다.
 - 강제 종료(OS 종료·로그오프·작업 관리자) 시 복원이 중단될 수 있다:
-  `teardown`은 강제 종료 감지 시 짧은 대기(`FORCED_CLOSE_WAIT`)로 결과 파일을 먼저 남긴다.
+  `teardown`은 잠정 미확인을 먼저 남긴다. 강제 종료 신호부터 계산한 남은
+  시간(`FORCED_CLOSE_WAIT`) 안에서 리플로우 응답을 기다린 뒤 최종 결과를 기록한다.
+  `--stop`은 자기 요청과 일치하는 결과 파일로 복원을 확인한다.
   다음 실행의 잔재 감지 + 카카오톡 재시작으로 자가 치유된다. README에 고지되어 있다.
 - 카카오톡이 2개 이상 실행 중이면 첫 번째 PID만 관리하고 트레이에 알린다.
 
@@ -71,6 +75,6 @@ main.rs (CLI 분기, 종료 코드 0~6)
 - 로그·덤프·이슈 본문에 창 제목·채팅 내용·토큰 등 PII를 남기지 않는다
   (`runtime/redact.rs`, CI privacy scan).
 - 테스트는 FIRST 원칙: 픽스처 경로를 `crates/*/tests/`에 두고,
-  `update_lock` 같은 전역 파일 공유 테스트는 직렬화한다.
+  테스트 경로와 뮤텍스 이름을 제품 상태에서 격리한다.
 - 변경 전후로 `cargo test --workspace` + `fmt --check` + `clippy -D warnings`를 직접 실행하고
   결과를 확인한다. 실행하지 않은 테스트를 실행했다고 쓰지 않는다.

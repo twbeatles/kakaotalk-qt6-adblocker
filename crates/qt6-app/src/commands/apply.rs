@@ -101,13 +101,15 @@ pub fn run_apply(profile: &LayoutProfile, cli: &Cli) {
         let conflicts = qt6_win32::find_conflicting_mutators(std::process::id());
         engine.conflicting_mutator = !conflicts.is_empty();
         let outcome = engine.apply(&mut backend, pid, start, true);
-        let save_err = engine
-            .save_journal(&paths.journal_file)
-            .err()
-            .map(|e| e.to_string());
+        let save_err = match outcome.journal_error {
+            None if outcome.mutations == 0 => engine
+                .save_journal(&paths.journal_file)
+                .err()
+                .map(|error| error.to_string()),
+            error => error,
+        };
         if save_err.is_some() {
-            let rollback = engine.restore(&mut backend, pid, start);
-            eprintln!("error: journal save failed; rollback attempted: {rollback:?}");
+            eprintln!("error: journal save failed; unapplied changes were skipped");
         }
         qt6_app::log::log_event(
             &paths.log_file,
@@ -127,7 +129,7 @@ pub fn run_apply(profile: &LayoutProfile, cli: &Cli) {
                 "respawns_detected": respawns,
                 "retired_stale": retired.len(),
                 "conflicting_mutators": conflicts.iter().map(|(p, n)| serde_json::json!({"pid": p, "image": n})).collect::<Vec<_>>(),
-                "journal": paths.journal_file,
+                "journal": qt6_app::config::JOURNAL_FILE,
                 "journal_save_error": save_err,
                 "note": "run --off or --restore-and-exit (or restart KakaoTalk) to restore",
             })

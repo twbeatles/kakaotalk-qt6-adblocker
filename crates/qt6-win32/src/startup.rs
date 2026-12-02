@@ -292,8 +292,11 @@ pub fn delete_run_command() -> bool {
     }
     let status = unsafe { RegDeleteValueW(key, VALUE_NAME) };
     let _ = unsafe { RegCloseKey(key) };
-    let approved = delete_startup_approved();
-    (status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND) && approved
+    cleanup_approval_after_run_removal(status, delete_startup_approved)
+}
+
+fn cleanup_approval_after_run_removal(status: WIN32_ERROR, cleanup: impl FnOnce() -> bool) -> bool {
+    run_key_status_is_accessible(status) && cleanup()
 }
 
 pub fn ensure_startup_approved_enabled() -> bool {
@@ -342,9 +345,12 @@ fn set_startup_approved_enabled() -> bool {
             &mut key,
         )
     };
-    if status != ERROR_SUCCESS {
+    if status == ERROR_FILE_NOT_FOUND {
         // 승인 키가 없으면 Run 값만으로 충분하다.
         return true;
+    }
+    if status != ERROR_SUCCESS {
+        return false;
     }
     let blob = startup_approved_enable_blob();
     let status = unsafe { RegSetValueExW(key, VALUE_NAME, Some(0), REG_BINARY, Some(&blob)) };
@@ -372,4 +378,24 @@ fn delete_startup_approved() -> bool {
     let status = unsafe { RegDeleteValueW(key, VALUE_NAME) };
     let _ = unsafe { RegCloseKey(key) };
     status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+    #[test]
+    fn failed_run_removal_preserves_the_approval_marker() {
+        assert!(!cleanup_approval_after_run_removal(
+            ERROR_ACCESS_DENIED,
+            || { panic!("approval marker must stay while Run remains registered") }
+        ));
+        assert!(cleanup_approval_after_run_removal(ERROR_SUCCESS, || true));
+        assert!(cleanup_approval_after_run_removal(
+            ERROR_FILE_NOT_FOUND,
+            || true
+        ));
+        assert!(!cleanup_approval_after_run_removal(ERROR_SUCCESS, || false));
+    }
 }

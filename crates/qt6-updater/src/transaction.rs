@@ -1,19 +1,10 @@
-//! 원자적 교체 트랜잭션: rename-rename 프로토콜.
+//! 설치 경로를 유지하는 교체 트랜잭션.
 //!
 //! 원본: `kakaotalk-pc-adblock-py`
 //! (`rust/crates/kakao-updater/src/transaction.rs`, 커밋 `87e697f`, MIT)
-//! 변경점 (WinError 5 회귀 수정):
-//! - 이전 방식(백업 복사 후 원본 위 덮어쓰기)은 실행 중이거나 막 종료된
-//!   exe를 덮어쓸 때 Windows에서 `Access denied (os 5)` / 공유 위반
-//!   (os 32/33)으로 실패했다. 롤백(덮어쓰기)도 같은 이유로 실패해 백업이
-//!   남았다.
-//! - 이제 설치된 exe를 백업 이름으로 옮기고(첫 이동), 새 exe를 그 자리로
-//!   옮긴다(두 번째 이동). 실행 중인 exe는 덮어쓰기·삭제는 안 되지만 이름
-//!   변경은 되므로, 누가 잡고 있든 교체가 성공한다. 첫 이동이 실패하면
-//!   설치본은 그대로 남는다.
-//! - 이전 시도가 남긴 낡은 백업은 덮어쓴다(삭제 후 이동).
-//! - 두 이동 사이에서 중단되면(`current` 없음 + 백업 있음) 다음 실행이
-//!   백업으로 복구한다 (`recover_interrupted_swap`).
+//! 기존 EXE의 검증 가능한 백업을 준비한 뒤 한 번의 rename을 시도한다.
+//! 실행 중인 이미지의 공유 제한으로 덮어쓸 수 없으면 이름 변경으로
+//! 우회하고, 두 번째 이동 실패 시 이전 EXE를 즉시 되돌린다.
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -40,22 +31,6 @@ fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
                 if cfg!(windows) && is_lock_error(&err) && std::time::Instant::now() < deadline =>
             {
                 // 종료 직후 자식이나 백신 스캔이 이미지 매핑을 잠시 잡을 수 있다.
-                // 우회용 삭제는 절대 하지 않고 재시도한다.
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            result => return result,
-        }
-    }
-}
-
-/// 잠긴 파일 삭제/이동 시 공유 위반을 짧게 재시도한다.
-fn remove_file_retry(path: &Path) -> io::Result<()> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        match fs::remove_file(path) {
-            Err(err)
-                if cfg!(windows) && is_lock_error(&err) && std::time::Instant::now() < deadline =>
-            {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             result => return result,
@@ -155,58 +130,68 @@ impl PreparedInstall {
     }
 
     pub fn commit(self) -> Result<(), HelperError> {
-        let backup = backup_path_for(&self.current);
-        // 0. 낡은 백업은 덮어쓴다: 먼저 지운다. 디렉터리가 occupying 중이면
-        //    여기서 BackupFailed로 끝나고 설치본은 그대로 남는다.
-        if backup.exists() || backup.is_symlink() {
-            if backup.is_dir() {
-                return Err(HelperError::BackupFailed(format!(
-                    "backup path is a directory, remove it manually: {} | {}",
-                    backup.display(),
-                    describe_paths(&self.current, &backup),
-                )));
-            }
-            if let Err(err) = remove_file_retry(&backup) {
-                // 이미 없는 경우는 경합이므로 계속 진행한다.
-                if err.kind() != io::ErrorKind::NotFound {
-                    return Err(HelperError::BackupFailed(format!(
-                        "stale backup removal failed ({}): {err} (os={:?}) | {}",
-                        backup.display(),
-                        os_code(&err),
-                        describe_paths(&self.current, &backup),
-                    )));
-                }
-            }
-        }
-        // 1. 첫 이동: 설치본 -> 백업. 실행 중이어도 이름 변경은 되므로,
-        //    누가 잡고 있든 성공해야 한다. 실패하면 설치본 그대로.
-        if let Err(err) = replace_file(&self.current, &backup) {
-            return Err(HelperError::BackupFailed(format!(
-                "first move failed ({} -> {}): {err} (os={:?}) | {}",
-                self.current.display(),
-                backup.display(),
-                os_code(&err),
-                describe_paths(&self.current, &backup),
-            )));
-        }
-        // 2. 두 번째 이동: 스테이징 -> 설치본. 이제 `current` 경로는 비어
-        //    있으므로 덮어쓰기 잠금과 무관하게 성공해야 한다. 실패하면
-        //    중단 상태(current 없음 + 백업 있음)로 남고, 다음 실행이
-        //    `recover_interrupted_swap`으로 복구한다.
-        if let Err(err) = replace_file(&self.replacement.0, &self.current) {
-            return Err(HelperError::ReplaceFailed(format!(
-                "second move failed ({} -> {}): {err} (os={:?}) | {} | next run recovers from backup",
-                self.replacement.0.display(),
-                self.current.display(),
-                os_code(&err),
-                describe_paths(&self.current, &backup),
-            )));
-        }
-        // 교체 성공 직후 백업 해시를 기록한다. 차회 롤백·복구가 대조한다.
-        // 실패해도 교체 자체는 유지한다 (경고만 남김).
-        crate::record_backup_hash(&self.current);
-        Ok(())
+        self.commit_with(replace_file)
     }
+
+    fn commit_with(
+        self,
+        mut install: impl FnMut(&Path, &Path) -> io::Result<()>,
+    ) -> Result<(), HelperError> {
+        let backup = backup_path_for(&self.current);
+        let backup_error = |err: io::Error| {
+            HelperError::BackupFailed(format!(
+                "backup preparation failed: {err} (os={:?}) | {}",
+                os_code(&err),
+                describe_paths(&self.current, &backup)
+            ))
+        };
+        if backup.is_dir() {
+            return Err(backup_error(io::Error::other("backup path is a directory")));
+        }
+        let copy = synced_copy(&self.current, &backup).map_err(backup_error)?;
+        replace_file(&copy.0, &backup).map_err(backup_error)?;
+        crate::record_backup_hash(&self.current).map_err(backup_error)?;
+        let result = install(&self.replacement.0, &self.current).or_else(|err| {
+            if cfg!(windows) && is_lock_error(&err) {
+                return replace_via_rename_away(&self.current, &self.replacement.0, install);
+            }
+            Err(err)
+        });
+        result.map_err(|err| {
+            let repair_error = if !self.current.exists() {
+                restore_previous_version(&self.current).err()
+            } else {
+                None
+            };
+            HelperError::ReplaceFailed(format!(
+                "install replacement failed: {err} (os={:?}) | {}{}",
+                os_code(&err),
+                describe_paths(&self.current, &backup),
+                repair_error.map_or(String::new(), |error| format!(
+                    " | recover with qt6-updater --recover: {error}"
+                )),
+            ))
+        })
+    }
+}
+
+fn replace_via_rename_away(
+    current: &Path,
+    replacement: &Path,
+    install: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let previous = trash_path_beside(current);
+    replace_file(current, &previous)?;
+    if let Err(error) = install(replacement, current) {
+        if let Err(rollback) = replace_file(&previous, current) {
+            return Err(io::Error::other(format!(
+                "{error}; rename back failed: {rollback}"
+            )));
+        }
+        return Err(error);
+    }
+    let _ = fs::remove_file(previous);
+    Ok(())
 }
 
 /// 구형 헬퍼가 남긴 깨진 설치본까지 복구한다. 호출 전에 앱을 먼저 멈춰야 한다.
@@ -275,34 +260,70 @@ fn restore_via_rename_away(
     backup: &Path,
     local: PendingFile,
 ) -> Result<(), HelperError> {
-    let trash = trash_path_beside(current);
-    // 설치본(실행 중일 수 있음)을 trash 이름으로 옮긴다.
-    if let Err(err) = replace_file(current, &trash) {
-        return Err(HelperError::RollbackFailed(format!(
-            "restore rename-away failed ({} -> {}): {err} (os={:?}) | {} | close the blocker and retry",
-            current.display(),
-            trash.display(),
+    replace_via_rename_away(current, &local.0, replace_file).map_err(|err| {
+        HelperError::RollbackFailed(format!(
+            "restore rename-away failed: {err} (os={:?}) | {} | close the blocker and retry",
             os_code(&err),
             describe_paths(current, backup),
-        )));
-    }
-    // 백업 복사본을 설치본 자리로 옮긴다. 실패하면 trash를 되돌린다.
-    if let Err(err) = replace_file(&local.0, current) {
-        let _ = replace_file(&trash, current);
-        return Err(HelperError::RollbackFailed(format!(
-            "restore publish failed ({} -> {}): {err} (os={:?}) | {}",
-            local.0.display(),
-            current.display(),
-            os_code(&err),
-            describe_paths(current, backup),
-        )));
-    }
-    // trash는 실행 중 이미지일 수 있어 삭제가 실패할 수 있다. 무시하고
-    // 다음 sweep에 맡긴다.
-    let _ = fs::remove_file(&trash);
+        ))
+    })?;
     eprintln!(
         "restore: recovered {} from backup via rename-away",
         current.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_rename_failure_keeps_verified_backup_and_default_executable() {
+        let dir =
+            std::env::temp_dir().join(format!("qt6adb-commit-failure-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let current = dir.join("app.exe");
+        let replacement = dir.join("new.exe");
+        fs::write(&current, b"previous").unwrap();
+        fs::write(&replacement, b"next").unwrap();
+        let result = PreparedInstall::prepare(&current, &replacement, None)
+            .unwrap()
+            .commit_with(|staged, live| {
+                assert_eq!(fs::read(staged).unwrap(), b"next");
+                assert_eq!(fs::read(live).unwrap(), b"previous");
+                assert_eq!(fs::read(backup_path_for(live)).unwrap(), b"previous");
+                crate::verify_backup_hash(live, true).unwrap();
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            });
+        assert!(matches!(result, Err(HelperError::ReplaceFailed(_))));
+        assert_eq!(fs::read(&current).unwrap(), b"previous");
+        assert_eq!(fs::read(&replacement).unwrap(), b"next");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fallback_move_failure_restores_default_executable_immediately() {
+        let dir =
+            std::env::temp_dir().join(format!("qt6adb-fallback-failure-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let current = dir.join("app.exe");
+        let next = dir.join("new.exe");
+        fs::write(&current, b"previous").unwrap();
+        fs::write(&next, b"next").unwrap();
+        let mut moves = 0;
+        let result = PreparedInstall::prepare(&current, &next, None)
+            .unwrap()
+            .commit_with(|_, live| {
+                moves += 1;
+                assert_eq!(live.exists(), moves == 1);
+                Err(io::Error::from_raw_os_error(5))
+            });
+        assert_eq!(moves, 2);
+        assert!(matches!(result, Err(HelperError::ReplaceFailed(_))));
+        assert_eq!(fs::read(&current).unwrap(), b"previous");
+        crate::verify_backup_hash(&current, true).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -57,18 +57,12 @@ pub fn retry_tray_with<T>(
     Ok(true)
 }
 
-/// 로그오프·시스템 종료: 이 처리에서 돌아가면 OS가 프로세스를 끝내므로,
-/// 적용 중인 레이아웃 헬퍼에 복원을 요청하고 짧게 기다린다. 다음 로그인에
-/// "비정상 종료" 잔재로 남지 않게 한다.
+/// 트레이 메시지 펌프에서 복원을 중복 대기하지 않고 워치 루프를 깨운다.
 #[cfg(windows)]
 pub(crate) fn on_end_session() {
-    // OS 종료가 임박했음을 메인 루프의 teardown에 알린다: 리플로우 복원
-    // 대기를 단축해 유예 안에 결과 파일까지 기록한다.
-    crate::runtime::WATCH_TERMINATING.store(true, std::sync::atomic::Ordering::SeqCst);
+    crate::runtime::mark_watch_terminating();
+    // Windows can end the process after this callback returns. Wake the
+    // helper before handing the remaining budget to the watch loop.
     let paths = qt6_app::config::runtime_paths();
-    // 상태가 APPLIED면 헬퍼가 정리를 유지 중이다 (이 시점 기준의 "미복원").
-    if qt6_app::reflow::detect_unclean_shutdown(&paths.appdata_dir).is_some() {
-        qt6_app::reflow::nudge_stale_helper_to_restore(&paths.appdata_dir, Duration::from_secs(4));
-    }
-    qt6_app::log::log_event(&paths.log_file, "session ending: layout restore requested");
+    let _ = qt6_app::reflow::state::request_helper_restore(&paths.appdata_dir);
 }

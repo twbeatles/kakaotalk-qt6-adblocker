@@ -6,17 +6,26 @@
 use super::WatchSession;
 use super::policy::{UNVERIFIED_BUILD_STATUS, WAITING_STATUS, on_end_session, retry_tray_with};
 
+#[cfg(windows)]
+fn same_known_generation(tracked_start: u64, observed_start: u64) -> bool {
+    tracked_start != 0 && observed_start == tracked_start
+}
+
 impl WatchSession {
     /// 레이아웃 헬퍼에 복원을 요청하고 기다린다. 대기(최대 15초) 동안에도
     /// 트레이 메시지를 펌프해 메뉴·아이콘이 멈추지 않게 한다.
     #[cfg(windows)]
     pub fn stop_reflow(&mut self) -> Result<(), String> {
         let tray = &self.tray;
-        self.reflow.stop_with(|| {
-            if let Some((t, _)) = tray {
-                t.pump();
-            }
-        })
+        self.reflow.stop_with_budget(
+            crate::runtime::remaining_teardown_wait(),
+            || {
+                if let Some((t, _)) = tray {
+                    t.pump();
+                }
+            },
+            crate::runtime::remaining_teardown_wait,
+        )
     }
 
     /// 로그인 직후 탐색기가 늦게 뜨면 트레이 설치가 실패한다. 실패를
@@ -86,7 +95,7 @@ impl WatchSession {
         use crossbeam_channel::bounded;
 
         let cur_start = qt6_win32::process_start_time(self.pid).unwrap_or(0);
-        if cur_start != 0 && (self.start == 0 || cur_start == self.start) {
+        if same_known_generation(self.start, cur_start) {
             return false;
         }
         let found = crate::runtime::discover_target_pid();
@@ -193,7 +202,7 @@ impl WatchSession {
     fn release_target(&mut self) {
         let _ = self.stop_reflow();
         if let Some(live) = qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE) {
-            let pruned = self.engine.journal.prune_dead_entries(0, &live);
+            let pruned = self.engine.prepare_generation(0, 0, Some(&live));
             if !pruned.is_empty() {
                 self.retired.extend(pruned);
                 super::super::round::persist_journal(self);
@@ -208,5 +217,19 @@ impl WatchSession {
                 "카카오톡이 종료됨: 다시 실행되면 이어서 차단합니다",
             );
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_reliable_creation_time_requires_reidentification() {
+        assert!(!same_known_generation(0, 0));
+        assert!(!same_known_generation(0, 99));
+        assert!(!same_known_generation(99, 0));
+        assert!(!same_known_generation(99, 100));
+        assert!(same_known_generation(99, 99));
     }
 }

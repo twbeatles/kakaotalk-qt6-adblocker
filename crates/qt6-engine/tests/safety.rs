@@ -64,6 +64,50 @@ fn backend_with_banner() -> FakeWin32 {
 }
 
 #[test]
+fn write_ahead_failure_prevents_hide_and_recovery_requires_the_owned_hidden_window() {
+    let mut fake = backend_with_banner();
+    let hwnd = banner().hwnd;
+    let dir = std::env::temp_dir().join(format!("qt6adb-hide-intent-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("journal.json");
+    let mut engine = Engine::new();
+
+    let blocked_path = dir.join("destination-directory");
+    std::fs::create_dir(&blocked_path).unwrap();
+    assert!(!engine.load_journal(&blocked_path));
+    let rejected = engine.apply(&mut fake, 5708, 12345, true);
+    assert!(rejected.journal_error.is_some());
+    assert_eq!(fake.hide_calls, 0);
+    assert!(engine.journal.is_empty());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+    assert!(!engine.load_journal(&path));
+    let applied = engine.apply(&mut fake, 5708, 12345, true);
+    assert_eq!(applied.mutations, 1);
+    assert!(fake.is_hidden(hwnd));
+    let restart = |fake: &mut FakeWin32| {
+        let mut restarted = Engine::new();
+        assert!(restarted.load_journal(&path));
+        restarted.prepare_generation(5708, 12345, None);
+        restarted.restore(fake, 5708, 12345)
+    };
+    assert_eq!(restart(&mut fake)[0].status, RestoreStatus::Restored);
+    assert_eq!(fake.show_calls, 1);
+
+    // Same durable intent with the original visible state: a crash before hide.
+    assert_eq!(restart(&mut fake)[0].status, RestoreStatus::Restored);
+    assert_eq!(fake.show_calls, 1);
+
+    // Same numeric handle and process but a new window instance.
+    fake.add_window(banner(), vec![]);
+    fake.hide_window(hwnd).unwrap();
+    assert_eq!(restart(&mut fake)[0].status, RestoreStatus::NotOwned);
+    assert!(fake.is_hidden(hwnd));
+    assert_eq!(fake.show_calls, 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn shadow_never_mutates() {
     let mut engine = Engine::new();
     let fake = backend_with_banner();

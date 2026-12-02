@@ -68,6 +68,12 @@ pub fn run_reflow_step(session: &mut WatchSession, menu_round: bool) {
     } else {
         Err("다른 광고 차단기가 실행 중이므로 레이아웃 변경 중지".to_string())
     };
+    if crate::runtime::WATCH_STOP.load(std::sync::atomic::Ordering::SeqCst)
+        || qt6_win32::quit_requested()
+        || qt6_app::reflow::stop_requested(&session.paths.appdata_dir)
+    {
+        return;
+    }
     let now = std::time::Instant::now();
     match result {
         Ok(()) => {

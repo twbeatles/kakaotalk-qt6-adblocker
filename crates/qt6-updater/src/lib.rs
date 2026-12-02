@@ -4,7 +4,7 @@
 //! (`rust/crates/kakao-updater/src/lib.rs` + `transaction.rs`,
 //! 커밋 `87e697f`, MIT)
 //! 변경점:
-//! - 프로토콜 토큰: `qt6-adblocker-updater-protocol-1` (독립 채널).
+//! - 프로토콜 2는 설치 경로별 락 핸들 인계를 요구한다.
 //! - 준비파일 환경변수: `QT6ADB_UPDATE_READY_FILE` (독립 이름).
 //! - 로깅: `tracing` 대신 표준 에러 출력 (의존성 최소화).
 //! - 교체/백업/복구 트랜잭션 로직은 동일.
@@ -25,6 +25,7 @@ pub mod env;
 pub mod error;
 pub(crate) mod hash;
 pub mod install;
+mod lock;
 pub mod options;
 pub mod process;
 pub mod readiness;
@@ -32,7 +33,7 @@ mod transaction;
 
 pub use transaction::{PreparedInstall, restore_previous_version};
 
-pub const HELPER_PROTOCOL: &str = "qt6-adblocker-updater-protocol-1";
+pub const HELPER_PROTOCOL: &str = "qt6-adblocker-updater-protocol-2";
 /// 헬퍼↔앱 준비 handshake 파일 경로를 전달하는 환경변수 (독립 이름).
 pub const READY_FILE_ENV: &str = "QT6ADB_UPDATE_READY_FILE";
 
@@ -42,6 +43,7 @@ pub use env::{sanitize_command_env, should_strip_env_var};
 pub use error::HelperError;
 pub(crate) use hash::sha256_file;
 pub use install::{discard_replacement, update_executable, update_executable_with};
+pub use lock::{acquire_install_lock, verify_inherited_install_lock};
 pub use options::UpdateOptions;
 pub use process::{
     RELAUNCH_EARLY_EXIT_GRACE, is_process_alive, relaunch_previous, should_relaunch_previous,

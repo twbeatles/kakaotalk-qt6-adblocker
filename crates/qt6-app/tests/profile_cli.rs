@@ -22,32 +22,6 @@ fn cli_with_appdata() -> (Command, std::path::PathBuf) {
 }
 
 #[test]
-fn stop_without_running_watcher_reports_and_leaves_no_request() {
-    // 임시 APPDATA에서만 동작하므로 실제 사용자 데이터를 건드리지 않는다.
-    // 단일 인스턴스 뮤텍스는 세션 단위라 APPDATA로 격리되지 않으므로,
-    // 상주 감시기가 실행 중이면 이 테스트는 건너뛴다 (환경 전제).
-    #[cfg(windows)]
-    if qt6_win32::InstanceMutex::acquire().is_err() {
-        eprintln!("skip: watcher running in this session");
-        return;
-    }
-    let (mut cmd, appdata) = cli_with_appdata();
-    let output = cmd.arg("--stop").output().unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("실행 중인 상주 감시기가 없습니다"),
-        "stop the tray watcher before running tests: {stdout}"
-    );
-    // 받을 인스턴스가 없는 요청은 남기지 않는다 (다음 실행을 끝내지 않게).
-    let request = appdata
-        .join("KakaoTalkQt6AdBlocker")
-        .join("watch-stop.request");
-    assert!(!request.exists());
-    let _ = std::fs::remove_dir_all(&appdata);
-}
-
-#[test]
 fn startup_status_reports_registry_state() {
     // 읽기 전용 조회: 임시 APPDATA에서 실제 바이너리로 확인한다.
     let (mut cmd, appdata) = cli_with_appdata();
@@ -61,6 +35,7 @@ fn startup_status_reports_registry_state() {
             || stdout.contains("startup: disabled:"),
         "unexpected output: {stdout}"
     );
+    assert!(!appdata.exists(), "status must not write app settings");
     let _ = std::fs::remove_dir_all(&appdata);
 }
 

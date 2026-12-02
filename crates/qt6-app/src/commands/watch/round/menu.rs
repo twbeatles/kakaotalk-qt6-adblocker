@@ -119,37 +119,45 @@ pub fn pump_tray(session: &WatchSession) -> MenuFlags {
 /// 트레이 메뉴: 수동 복원.
 #[cfg(windows)]
 pub fn handle_menu_restore(session: &mut WatchSession) {
-    use qt6_win32::RealWin32;
+    restore_blocking_with(session, &mut qt6_win32::RealWin32::new());
+}
 
+#[cfg(windows)]
+fn restore_blocking_with(session: &mut WatchSession, backend: &mut impl qt6_win32::Win32Backend) {
     set_blocking_intent(session, false);
-    let tray = &session.tray;
-    session.layout_error = session
-        .reflow
-        .stop_with(|| {
-            if let Some((t, _)) = tray {
-                t.pump();
-            }
-        })
-        .err();
+    let layout_was_active = session.reflow.is_holding();
+    session.layout_error = session.stop_reflow().err().or_else(|| {
+        qt6_app::reflow::detect_unclean_shutdown(&session.paths.appdata_dir)
+            .map(|_| "레이아웃 제어 파일에 미복원 상태가 남았습니다".to_string())
+    });
     session.reflow_retry.reset();
-    let mut backend = RealWin32::new();
-    let recs = session
-        .engine
-        .restore(&mut backend, session.pid, session.start);
-    persist_journal(session);
-    let okc = recs
+    session.retired.extend(
+        session
+            .engine
+            .prepare_generation(session.pid, session.start, None),
+    );
+    let recs = session.engine.restore(backend, session.pid, session.start);
+    let saved = persist_journal(session);
+    let restored = recs
         .iter()
         .filter(|r| r.status == qt6_engine::RestoreStatus::Restored)
         .count();
-    session.restore_failures = session.restore_failures.saturating_add(
-        recs.iter()
-            .filter(|r| r.status == qt6_engine::RestoreStatus::Failed)
-            .count() as u32,
+    let failed = recs
+        .iter()
+        .filter(|r| r.status == qt6_engine::RestoreStatus::Failed)
+        .count();
+    session.restore_failures = session.restore_failures.saturating_add(failed as u32);
+    let summary = qt6_app::exit_report::summarize_pause(
+        layout_was_active,
+        session.layout_error.as_deref(),
+        restored,
+        failed,
+        saved,
     );
-    session.last_status = session
-        .layout_error
-        .clone()
-        .unwrap_or_else(|| format!("차단 중지 · 레이아웃 및 {okc}개 창 복원"));
+    session.last_status = summary.message;
+    if !summary.restored_ok {
+        qt6_app::log::log_event(&session.paths.log_file, &session.last_status);
+    }
     if let Some((t, _)) = &session.tray {
         t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
     }
@@ -161,26 +169,22 @@ pub fn handle_menu_restore(session: &mut WatchSession) {
 /// 멈추고 관찰만 유지한다.
 #[cfg(windows)]
 pub fn handle_menu_toggle_enabled(session: &mut WatchSession) {
+    handle_menu_toggle_enabled_with(session, &mut qt6_win32::RealWin32::new());
+}
+
+#[cfg(windows)]
+pub(super) fn handle_menu_toggle_enabled_with(
+    session: &mut WatchSession,
+    backend: &mut impl qt6_win32::Win32Backend,
+) {
     if session.pid == 0 {
         set_blocking_intent(session, !session.apply_mode);
         session.last_status = super::super::session::WAITING_STATUS.to_string();
         return;
     }
     if session.apply_mode {
-        set_blocking_intent(session, false);
-        session.layout_error = session.stop_reflow().err();
-        session.reflow_retry.reset();
-        session.last_status = match &session.layout_error {
-            // 복원 실패를 "차단 중지"로 덮지 않는다: 사용자가 원복됐다고 오해한다.
-            Some(error) => {
-                qt6_app::log::log_event(
-                    &session.paths.log_file,
-                    &format!("blocking off: restore unconfirmed ({error})"),
-                );
-                format!("차단 중지 · 복원 미확인: {error} (카카오톡 재시작 권장)")
-            }
-            None => "차단 중지 · 관찰 유지".to_string(),
-        };
+        restore_blocking_with(session, backend);
+        return;
     } else if crate::runtime::verify_current_build(&session.profile, session.pid) {
         enable_blocking_verified(session);
     } else {
@@ -204,6 +208,7 @@ pub fn enable_blocking_verified(session: &mut WatchSession) {
     session.suspend_streak = 0;
     session.layout_error = None;
     session.reflow_retry.reset();
+    session.engine.reset_respawn_circuit();
     session.last_status = "차단 시작".to_string();
 }
 

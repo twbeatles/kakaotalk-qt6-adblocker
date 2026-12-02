@@ -5,7 +5,7 @@ resolver = "2"
 [workspace.package]
 edition = "2024"
 license = "MIT"
-version = "0.1.11"
+version = "0.1.12"
 
 [workspace.dependencies]
 qt6-core = { path = "crates/qt6-core" }
@@ -22,8 +22,3 @@ base64 = { version = "0.23" }
 ed25519-dalek = { version = "3.0" }
 ureq = { version = "3.5" }
 windows = { version = "0.101" }
-
-
-
-
-

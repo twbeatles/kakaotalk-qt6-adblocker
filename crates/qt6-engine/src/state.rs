@@ -40,6 +40,9 @@ pub struct ApplyOutcome {
     pub mutations: u32,
     /// 프로파일 불허 + 명시 승인으로 진행됐는지.
     pub profile_override: bool,
+    /// A write-ahead failure aborted this round before the next hide.
+    #[serde(default)]
+    pub journal_error: Option<String>,
 }
 
 /// 감사 로그 행: 누가(엔진) 언제 무엇을 왜 했는지.
@@ -64,6 +67,7 @@ fn now_ms() -> u64 {
 /// 엔진: 스냅샷 평가 + 게이트 + 저널. 후면은 호출자가 주입한다.
 pub struct Engine {
     pub journal: RestoreJournal,
+    journal_path: Option<std::path::PathBuf>,
     pub respawn_circuit_open: bool,
     /// 경쟁 뮤테이터(구버전 차단기 등) 실행 중이면 true → 새 mutation 중단 (I15).
     pub conflicting_mutator: bool,
@@ -85,6 +89,7 @@ impl Engine {
     pub fn new() -> Self {
         Self {
             journal: RestoreJournal::new(),
+            journal_path: None,
             respawn_circuit_open: false,
             conflicting_mutator: false,
             profile_rule: None,
@@ -158,10 +163,12 @@ impl Engine {
         self.respawn_circuit_open = false;
     }
 
-    /// 영속 저널 불러오기. 파일이 없거나 손상됐으면 빈 저널로 시작한다.
+    /// 영속 저널을 열고 적용 전 기록에 쓸 경로를 연결한다.
+    /// 파일이 없거나 손상됐으면 빈 저널로 시작한다.
     pub fn load_journal(&mut self, path: &std::path::Path) -> bool {
         let (journal, ok) = RestoreJournal::load(path);
         self.journal = journal;
+        self.journal_path = Some(path.to_path_buf());
         self.refresh_respawn_circuit();
         ok
     }
@@ -274,7 +281,7 @@ impl Engine {
         rows
     }
 
-    /// 적용: 게이트 통과분만 `SW_HIDE` + 저널 기록.
+    /// 게이트 통과분만 복원 저널에 먼저 기록한 뒤 `SW_HIDE` 한다.
     pub fn apply<B: Win32Backend>(
         &mut self,
         backend: &mut B,
@@ -282,6 +289,8 @@ impl Engine {
         target_process_start: u64,
         build_verified: bool,
     ) -> ApplyOutcome {
+        let build_verified =
+            build_verified && (self.journal_path.is_none() || target_process_start != 0);
         let mut stats = qt6_win32::SnapshotStats::default();
         let token = self
             .profile_rule
@@ -296,6 +305,7 @@ impl Engine {
             denied: Vec::new(),
             mutations: 0,
             profile_override: !self.profile_allows(),
+            journal_error: None,
         };
         for node in &nodes {
             let incomplete = node.has_adfit_child.is_none();
@@ -326,23 +336,46 @@ impl Engine {
                             .push((hwnd, "WindowIdentityUnavailable".into()));
                         continue;
                     };
+                    let previous_journal = self.journal.clone();
+                    self.journal.record_hide(
+                        hwnd,
+                        target_pid,
+                        target_process_start,
+                        &node.class_name,
+                        true,
+                        now_ms(),
+                    );
+                    self.journal.bind_identity(
+                        hwnd,
+                        target_pid,
+                        target_process_start,
+                        stamp,
+                        node.owner,
+                    );
+                    if let Some(path) = &self.journal_path
+                        && let Err(error) = self.journal.save(path)
+                    {
+                        self.journal = previous_journal;
+                        outcome.journal_error = Some(error.to_string());
+                        self.log_action(hwnd, "DENY", "JournalWriteFailed");
+                        outcome.denied.push((hwnd, "JournalWriteFailed".into()));
+                        break;
+                    }
+                    // Durable I/O widened the gap since the snapshot. Recheck the
+                    // same live, still-visible instance before calling SW_HIDE.
+                    if backend.window_stamp(hwnd) != Some(stamp)
+                        || !backend.window_detail(hwnd).is_some_and(|live| {
+                            live.pid == target_pid
+                                && live.visible
+                                && live.class_name == node.class_name
+                                && live.owner == node.owner
+                        })
+                    {
+                        outcome.denied.push((hwnd, "HandleReuseFence".into()));
+                        self.log_action(hwnd, "DENY", "HandleReuseFence");
+                        continue;
+                    }
                     if backend.hide_window(hwnd).is_ok() {
-                        let at = now_ms();
-                        self.journal.record_hide(
-                            hwnd,
-                            target_pid,
-                            target_process_start,
-                            &node.class_name,
-                            node.visible,
-                            at,
-                        );
-                        self.journal.bind_identity(
-                            hwnd,
-                            target_pid,
-                            target_process_start,
-                            stamp,
-                            node.owner,
-                        );
                         outcome.hidden.push(hwnd);
                         outcome.mutations += 1;
                         self.candidates

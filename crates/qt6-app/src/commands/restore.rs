@@ -85,7 +85,7 @@ pub fn run_restore(profile: &LayoutProfile, cli: &Cli, exit_after: bool) {
                 serde_json::json!({
                     "mode": if exit_after { "restore-and-exit" } else { "off" },
                     "journal_loaded": loaded,
-                    "journal": paths.journal_file,
+                    "journal": qt6_app::config::JOURNAL_FILE,
                     "records": records,
                     "journal_save_error": save_err,
                     "reflow_state": reflow_state,

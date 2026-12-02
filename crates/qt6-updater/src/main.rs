@@ -38,8 +38,8 @@ struct Cli {
     #[arg(long, required_unless_present_any = ["recover", "protocol_version"])]
     sha256: Option<String>,
 
-    #[arg(long)]
-    lock_file: Option<PathBuf>,
+    #[arg(long, conflicts_with = "recover")]
+    inherited_update_lock: bool,
 }
 
 fn show_dialog(message: &str, is_error: bool) {
@@ -128,6 +128,18 @@ fn main() {
             .expect("helper path")
             .with_file_name("kakaotalk-qt6-adblocker.exe")
     });
+    let lock = if args.inherited_update_lock {
+        qt6_updater::verify_inherited_install_lock(&current).map(|()| None)
+    } else {
+        qt6_updater::acquire_install_lock(&current).map(Some)
+    };
+    let _lock = match lock {
+        Ok(lock) => lock,
+        Err(error) => {
+            show_error_dialog(&format!("업데이트 락을 확보하지 못했습니다: {error}"));
+            std::process::exit(1);
+        }
+    };
     if args.recover {
         let result =
             qt6_updater::wait_for_process_exit(args.pid, Duration::from_secs(args.timeout_secs))
@@ -147,7 +159,6 @@ fn main() {
         .expect("clap requires replacement");
     let relaunch = !args.no_relaunch;
 
-    let lock_file = args.lock_file.clone();
     let result = update_executable_with(
         &current,
         replacement,
@@ -160,9 +171,6 @@ fn main() {
             readiness_timeout: Some(Duration::from_secs(60)),
         },
     );
-    if let Some(lock) = &lock_file {
-        let _ = std::fs::remove_file(lock);
-    }
     match result {
         Ok(()) => {}
         Err(err) => {
@@ -171,7 +179,7 @@ fn main() {
             // 감시기를 멈춘 채 남기지 않으려면 이전 버전 재시작이 필요하다.
             let target_gone = matches!(&err, qt6_updater::HelperError::WaitTimeout(pid)
                 if !qt6_updater::is_process_alive(*pid));
-            let relaunch_ok = if should_relaunch_previous(&err) || target_gone {
+            let relaunch_ok = if relaunch && (should_relaunch_previous(&err) || target_gone) {
                 relaunch_previous(&current, &args.relaunch_arg)
             } else {
                 true

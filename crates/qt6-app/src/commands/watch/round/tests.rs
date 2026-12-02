@@ -114,6 +114,88 @@ fn menu_toggle_off_stops_blocking_but_keeps_observing() {
 }
 
 #[test]
+fn disabling_legacy_blocking_restores_only_the_window_owned_by_this_session() {
+    use qt6_win32::{FakeWin32, Win32Backend};
+    const TARGET: u32 = 42;
+    const START: u64 = 100;
+    const OWNED: i64 = 12;
+    const OTHER: i64 = 13;
+    let mut session = idle_session();
+    session.pid = TARGET;
+    session.start = START;
+    session.no_reflow = true;
+    session.apply_mode = true;
+    let mut backend = FakeWin32::new();
+    for hwnd in [OWNED, OTHER] {
+        backend.add_window(
+            qt6_core::WindowNode {
+                hwnd,
+                pid: TARGET,
+                class_name: "Fixture".to_string(),
+                title: String::new(),
+                visible: true,
+                rect: qt6_core::Rect {
+                    left: 0,
+                    top: 0,
+                    right: 100,
+                    bottom: 100,
+                },
+                style: 0,
+                ex_style: 0,
+                owner: 0,
+                parent: 0,
+                children: vec![],
+                has_adfit_child: None,
+            },
+            vec![],
+        );
+        backend.hide_window(hwnd).unwrap();
+    }
+    let stamp = backend.stamp_window(OWNED).unwrap();
+    session
+        .engine
+        .journal
+        .record_hide(OWNED, TARGET, START, "Fixture", true, 1);
+    session
+        .engine
+        .journal
+        .bind_identity(OWNED, TARGET, START, stamp, 0);
+    super::menu::handle_menu_toggle_enabled_with(&mut session, &mut backend);
+    assert_eq!(backend.show_calls, 1);
+    assert!(!backend.is_hidden(OWNED));
+    assert!(backend.is_hidden(OTHER));
+    assert!(!persisted_intent(&session));
+    assert!(session.last_status.contains("1개"));
+}
+
+#[test]
+fn manual_restore_reports_failed_journal_save_without_a_success_message() {
+    let mut session = idle_session();
+    std::fs::create_dir_all(&session.paths.journal_file).unwrap();
+    handle_menu_restore(&mut session);
+    assert!(!session.apply_mode);
+    assert!(
+        session
+            .last_status
+            .contains("복원 기록을 저장하지 못했습니다")
+    );
+}
+
+#[test]
+fn manual_restore_does_not_confirm_a_layout_left_by_an_untracked_helper() {
+    let mut session = idle_session();
+    let controls = session.paths.appdata_dir.join("reflow-runtime");
+    std::fs::create_dir_all(&controls).unwrap();
+    std::fs::write(
+        controls.join("qt-reflow-state.json"),
+        r#"{"session_id":"fixture","status":"APPLIED_EXPERIMENT"}"#,
+    )
+    .unwrap();
+    handle_menu_restore(&mut session);
+    assert!(session.last_status.contains("복원을 확인하지 못했습니다"));
+}
+
+#[test]
 fn drift_check_suspends_unverified_build() {
     // I10: 검증 실패 1회로 즉시 중단한다. pid 0은 절대 검증되지 않는다.
     let mut session = idle_session();
@@ -276,6 +358,22 @@ fn verification_failure_cancels_the_current_round() {
     assert!(!plan.menu_round);
     assert!(run_legacy_apply_step(&mut session, false));
     assert!(session.engine.journal.is_empty());
+}
+
+#[test]
+fn explicit_apply_rechecks_a_suspended_target_before_releasing_the_circuit() {
+    let mut session = idle_session();
+    session.pid = 42;
+    session.apply_mode = true;
+    session.suspended = true;
+    session.engine.respawn_circuit_open = true;
+    let refused = plan_round_with(&mut session, true, |_, _| false);
+    assert!(!refused.do_apply);
+    assert!(session.engine.respawn_circuit_open);
+    let verified = plan_round_with(&mut session, true, |_, _| true);
+    assert!(verified.do_apply && verified.menu_round);
+    assert!(!session.suspended);
+    assert!(!session.engine.respawn_circuit_open);
 }
 
 #[test]
