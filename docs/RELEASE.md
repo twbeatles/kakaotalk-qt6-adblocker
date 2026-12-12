@@ -75,6 +75,32 @@ cargo test --workspace
 .\scripts\smoke_check.ps1
 ```
 
+### 4-1. 실기 리플로우 검증 (릴리스마다 1회, E-04)
+
+CI에는 넣지 않는다 (품질 게이트 §4 원칙: 실기 카카오톡 테스트는 승인된 별도 세션에서만).
+현재 카카오톡 정식 빌드가 실행 중인 PC에서 상주 차단기를 먼저 중지한 뒤 실행한다.
+
+```powershell
+.\scripts\live_reflow_check.ps1
+```
+
+통과하면 아래 고정 스키마의 요약을 `evidence/public/reflow-<YYYY-MM-DD>.json`으로
+커밋한다. 전체 기록이 아니라 판정에 필요한 최소 필드만 남긴다.
+
+```json
+{
+  "evidence_id": "LIVE-QML-REFLOW-2026-12-12",
+  "target_version": "26.9.2.447",
+  "target_sha256": "<64 hex>",
+  "verdict": "HIDDEN_CLEAN",
+  "observed_at": "2026-12-12T09:30:01+09:00"
+}
+```
+
+- `verdict`는 `QT6_QUALITY_GATES.md` §8 용어(`HIDDEN_CLEAN`·`REAPPEARED` 등)만 쓴다.
+  광고 미노출 실행은 성공으로 기록하지 않는다.
+- 요약에 경로·창 제목·개인정보를 넣지 않는다 (CI 개인정보 스캔이 `*.json`을 검사한다).
+
 `--self-check`는 항상 종료 코드 0으로 보고만 한다.
 
 헬퍼 프로토콜(`native/reflow/reflow_proto.h`의 `REFLOW_PROTOCOL`)을 바꾸면 `crates/qt6-app/src/reflow/protocol.rs`, `.github/workflows/ci.yml`, `scripts/build_native_reflow.ps1`의 값도 함께 바꾼다. `reflow::protocol::tests::protocol_matches_native_header` 테스트가 헤더와 Rust 값의 불일치를 잡는다.

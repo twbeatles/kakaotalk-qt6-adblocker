@@ -239,6 +239,12 @@ mod tests {
     }
 
     #[test]
+    fn full_verify_rejects_dead_pid() {
+        // self-check의 `verified`가 쓰는 전체 검증도 fail-closed다 (ISSUE-024).
+        assert!(!verify_current_build(&profile(), 0));
+    }
+
+    #[test]
     fn observe_build_reports_self_without_paths() {
         // 보안: 전체 경로는 절대 포함하지 않는다 (사용자명 등 PII 차단).
         let observed = observe_build(std::process::id()).expect("self observable");

@@ -227,6 +227,8 @@ start "" "%~dp0kakaotalk-qt6-adblocker.exe" --tray
 > 첫 시도는 화면이 자리 잡기 전이라 한 번 실패하고 몇 초 뒤 재시도에서 성공하는 일이 흔합니다. 이런 일시적 실패는 알림을 띄우지 않고 로그에만 남깁니다. 실패가 이어질 때만 알림이 뜨고, 이후 재시도에 성공하면 "레이아웃 정리 완료 (재시도 성공)" 알림이 뜹니다.
 >
 > 서명이 확인되지 않는 빌드라면 "지원 확인되지 않은 카카오톡 빌드" 알림과 함께 관찰만 합니다. 상태는 `kakaotalk-qt6-adblocker.exe --inspect --json`의 `signer`·`verified`로 확인할 수 있습니다.
+>
+> 원인 범위를 한 번에 보려면 `kakaotalk-qt6-adblocker.exe --self-check`를 실행하세요. `runtime_target`(검증 판정), `runtime_reflow`(잔재 여부), `runtime_settings`, `runtime_journal`로 멈춤 원인을 구분할 수 있습니다. 설정 파일이 없어 `missing`으로 나오면 `effective_blocking_enabled`이 실제 시작 기본값입니다.
 
 ### Q3. 회사 컴퓨터(업무용 PC)에서 써도 정말 안전한가요?
 > 본 프로그램은 관리자 권한(UAC)을 요구하지 않으며, 시스템 파일(`hosts`)을 변조하거나 네트워크 패킷을 가로채지 않습니다. 다만 광고 영역을 접기 위해 실행 중인 카카오톡 프로세스에 레이아웃 조정 모듈을 불러오므로, 보안 소프트웨어(백신·EDR·DLP)가 이를 경고하거나 막을 수 있습니다. 업무용 PC라면 사내 규정과 보안 담당자의 허용 여부를 먼저 확인하세요.

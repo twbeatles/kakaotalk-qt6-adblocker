@@ -283,3 +283,318 @@ Windows 10/11 x64에서 `KakaoTalkUI.exe`의 하단 광고 영역을 정리하�
 이번 범위에서 채팅·계정 데이터에 쓰는 경로는 확인되지 않았다. 직접 확인한 것은 Windows 호스트의 격리 설정·저널, FakeWin32, 레지스트리 변경 콜백 및 Win32 반환값 분기다. 실제 사용자 HKCU 등록·해제, Explorer 로그인, 대상 프로세스 재시작, 카카오톡 화면 동작은 **NOT_RUN**이다. HKCU 값과 설정 파일은 별도 저장소다. 한쪽 쓰기가 성공한 뒤 다른 쪽이 실패하거나 프로세스가 중단될 때 이전 상태로 함께 되돌리는 동작은 이번 범위에서 구현하지 않았다.
 
 `cargo test --workspace` 268건 통과, `cargo fmt --all -- --check` 및 `cargo clippy --workspace --all-targets -- -D warnings` 통과를 확인했다. `qt6-updater`와 `qt6-app`의 `--release --locked` 빌드도 통과했다.
+
+## 12. Follow-up Audit — Phase 1 추가 기능 감사 (E-01~E-04)
+
+기준 리비전 `64bd2d3` + 작업 트리의 미커밋 Phase 1 변경(E-01 핀 일관성 테스트,
+E-02 로그 시각·세션 헤더, E-03 `--self-check` 런타임 통합, E-04 릴리스 실기
+검증 절차)이 감사 범위다. 제품 코드는 수정하지 않았고, 검증은 읽기 전용
+실행(기존 테스트, 격리 `%TEMP%` 픽스처, 실제 `--self-check` CLI)과 코드
+대조로만 수행했다. 신규 이슈 번호는 ISSUE-024부터 잇는다. P0(즉시 수정
+결함)은 이번 범위에서 확인되지 않았다.
+
+### 12.1 Executive Summary
+
+**전체 위험도: Low.** 네 건 모두 기존 안전 불변조건(I01~I16,_MUTATION 게이트·
+저널 원자 저장·서명 검증)을 우회하지 않는다. 쓰기 경로가 새로 생기지
+않았고(E-01 테스트, E-03 읽기 전용 조회, E-02/E-04 로그·문서), 실행한
+검증에서 데이터 변경·격리·PII 유출이 없음을 확인했다.
+
+| 먼저 볼 문제 | 사용자 영향 |
+| --- | --- |
+| [ISSUE-024](#issue-024-self-check의-verified가-상주-게이트-판정과-다르다) | "차단이 왜 안 되는가" 판단 시 자가 점검과 상주 동작이 서로 다르게 보일 수 있다. |
+| [ISSUE-026](#issue-026-핀-테스트가-프로파일-파일명을-고정해-교체-시-조용히-무력화된다) | 프로파일 교체 때 테스트만 옛 파일을 계속 검사해 핀 불일치 릴리스를 막지 못할 수 있다. |
+| [ISSUE-025](#issue-025-세션-헤더의-mode가-실제-상주-형태와-어긋나고-once-분기는-도달할-수-없다) | 로그 1줄의 모드 표기가 실제와 다를 수 있다. 차단 동작에는 영향이 없다. |
+
+데이터 손상 가능성은 확인되지 않았다. E-03 조회는 손상 픽스처에서도
+바이트 불변·격리 없음·종료 코드 0 유지를 실측했다. E-04의 실기 실행과
+증거 커밋은 이번 환경(카카오톡 미실행)에서 수행하지 못해 다음 릴리스로
+이월한다.
+
+### 12.2 Project Understanding (이번 범위 증분)
+
+- E-01: `crates/qt6-app/tests/pin_consistency.rs`(신규)가 세 원천
+  (`profiles/beta-26.9.2.447.json`, `scripts/experimental/reflow-profile.json`,
+  `native/reflow/profile_pins.h`)의 EXE·Qt DLL 4종 핀 일치를 검사한다.
+  런타임·네이티브 동작 변경 없음.
+- E-02: `log.rs`의 `timestamp()`가 로컬 시각 + epoch 병기로 바뀌고,
+  `WatchSession::begin`이 `session start version=… mode=… profile=…` 1줄을
+  남긴다. 로그 소비처(파서)는 저장소에 없다.
+- E-03: `--self-check(--json)`에 `runtime` 섹션(대상 검증·리플로우 잔재·
+  설정·저널)이 추가됐다. `load_existing`·`RestoreJournal::load` 대신 순수
+  읽기로 구현돼 손상 시 격리 rename이 일어나지 않는다.
+- E-04: `docs/RELEASE.md` §4-1 실기 검증 단계와 `scripts/new_release.ps1`의
+  최신 공개 증거 안내(경고만)가 추가됐다. 제품 코드 변경 없음.
+
+### 12.3 Audit Coverage & Limitations
+
+- 읽은 문서: `README.md`, `AGENTS.md`, `CLAUDE.md`, `QT6_QUALITY_GATES.md`,
+  `docs/RELEASE.md`, `Cargo.toml`·`rust-toolchain.toml`, `.github/workflows/ci.yml`,
+  `update.json`은 범위 외로 제외. `GEMINI.md`는 저장소에 없어 읽지 못했다
+  (AGENTS.md 공통 규칙은 GEMINI.md 열람을 지시한다).
+- CodeGraph CLI(`codegraph explore` + 사전 `codegraph sync`, 이미 최신)를
+  사용해 `run_self_check → runtime_report → read_*` 호출 경로,
+  `begin → log_event → timestamp` 호출 경로와 영향 범위(`log_event` 22개
+  호출자, `begin` 단일 호출자 `run_watch`), `LOG_FILE`·`runtime.log` 소비처를
+  조회하고, `muse.read_file`로 전문을 교차 확인했다.
+- 핵심 흐름 추적: `--self-check` → `run_self_check` → `load_profile` +
+  `runtime_report` → (`discover_target_pid` → `inspect_build`,
+  `unclean_shutdown_info`, 설정·저널 순수 읽기) → 텍스트·JSON 출력·종료 0.
+  `begin` → 가드·`runtime_paths` → 세션 헤더 → 설정·트레이·대상 탐색.
+- 직접 실행한 검증 (제품 코드 무변경, 격리 경로만 사용):
+  - `cargo test -p qt6-app --bin kakaotalk-qt6-adblocker self_check` 3건 통과,
+    `--lib log::` 3건 통과, `--test pin_consistency` 1건 통과.
+  - E-01 음성 확인: `profile_pins.h`의 `PIN_QT_CORE` 1글자 변조 시 테스트가
+    정확한 불일치 메시지로 실패하고, 원복 후 통과함을 확인했다
+    (원복은 `git diff` 무출력으로 확인).
+  - E-03 종단 확인: 격리 `%TEMP%` APPDATA에 손상 설정·항목 1건 저널·
+    `APPLIED_EXPERIMENT` 잔재를 두고 실제 `--self-check --json`/텍스트를
+    실행했다. 저널 `ok pending=1`, 잔재 `s-9`/`APPLIED_EXPERIMENT`, 설정
+    `unreadable`을 보고하고, 실행 전후 SHA-256 비교와 `.bak` 부재로
+    바이트 불변·격리 없음을 확인했다.
+  - `new_release.ps1`에 CI와 같은 파서 검사를 적용해 오류 0건을 확인했다.
+- 미확인 영역(NOT_RUN): 카카오톡 실행 중 `target.found=true` 분기(대상
+  검증·서명 경로 실측), E-04 실기 `live_reflow_check.ps1` 실행과 공개
+  증거 커밋, Windows 10·다중 세션·ARM64 네이티브 빌드. ARM64 머신이라
+  전체 게이트 재실행은 하지 않았고, 직전 작업의 전체 통과 기록과 이번
+  범위의 목표 테스트 통과를 근거로 삼는다.
+
+### 12.4 Findings
+
+### [ISSUE-024] self-check의 `verified`가 상주 게이트 판정과 다르다
+
+- **위치:** `read_target_status` → `crate::runtime::inspect_build`.
+  [호출](crates/qt6-app/src/commands/self_check.rs#L90) ·
+  [inspect 판정](crates/qt6-app/src/runtime/target.rs#L190) ·
+  [게이트 판정](crates/qt6-engine/src/verifier.rs#L58)
+- **심각도:** Low (진단 표시 1개, 무조작 영향 없음) · **우선순위:** Medium
+  (E-03의 핵심 목적 "차단이 왜 안 되는가" 판단과 직결)
+- **신뢰도:** Confirmed (코드 대조)
+- **문제 및 발생 조건:** `inspect_build`의 `verified`는
+  `sha 비어 있지 않음 && 서명자 있음 && (해시 일치 || 서명자 신뢰) &&
+  실행 파일명 일치`다. 상주가 실제 적용 여부를 결정하는
+  `TargetVerifier::verify`는 여기에 더해 `process_start != 0`을 요구한다.
+  타깃 생성시각 조회가 일시적으로 0을 돌려주면(ISSUE-012가 확인한 실재
+  조건) 상주는 관찰로 보류하면서 self-check는 `verified=true`를 찍는다.
+  PID 재사용 TOCTOU에서도 두 호출의 판정이 엇갈릴 수 있다.
+- **실제 영향:** 사용자는 "점검은 정상인데 차단은 멈춤"이라는 모순된 신호를
+  받고, 문의 대응이 E-03 이전으로 후퇴한다. 변경·복원 동작은 바뀌지 않는다.
+- **코드·테스트 근거:** `verifier.rs:95-99`의 시작시각 거부 분기와
+  `target.rs:219-223`의 판정식을 대조했다. 기존 테스트는 `found=false`
+  경로만 고정한다.
+  (`runtime_report_covers_settings_and_journal_states`,
+  `runtime_report_has_no_user_paths`,
+  `runtime_report_marks_reflow_residue`)
+- **반증 검토 및 보호 장치:** 서명 검증은 `WTD_REVOKE_NONE`이라 네트워크에
+  의존하지 않고([서명](crates/qt6-win32/src/signature.rs#L40)), EXE 해시는
+  1회성이라 지연이 작다. `verified=false`인 경우는 정확하다(문제는
+  `true`의 과장뿐이다).
+- **호출 관계 및 영향 범위:** `run_self_check → read_target_status →
+  inspect_build` 단일 경로. `--inspect` 출력과 같은 헬퍼를 공유하므로
+  `--inspect`와 self-check 사이에는 모순이 없다. 상주
+  (`verify_current_build`)하고만 어긋난다.
+- **권장 수정 방향:** 둘 중 하나. (a) 필드명을 `inspect_verified`로 바꾸고
+  "상주 게이트 판정과 다를 수 있음"을 주석·출력에 명시한다. (b) 판정을
+  `verify_current_build` 의미로 통일한다(생성시각은
+  `qt6_win32::process_start_time(pid)` 재사용, 실패 시 `verified=false` +
+  사유). 판정 로직은 순수 함수로 분리해 단위 테스트한다.
+- **회귀 테스트:** 생성시각 0·PID 불일치·서명 없음 조합을 주입한 판정
+  매트릭스(입력: 판정 재료, 기대: `verified`와 사유 문자열). 실측 없이
+  로직만 고정한다.
+
+### [ISSUE-025] 세션 헤더의 `mode`가 실제 상주 형태와 어긋나고 `once` 분기는 도달할 수 없다
+
+- **위치:** `WatchSession::begin`의 모드 분기.
+  [분기](crates/qt6-app/src/commands/watch/session/begin.rs#L56) ·
+  [유일 호출자](crates/qt6-app/src/commands/watch/mod.rs#L14) ·
+  [진입 조건](crates/qt6-app/src/main.rs#L62)
+- **심각도:** Low · **우선순위:** Low
+- **신뢰도:** Confirmed (호출 경로)
+- **문제 및 발생 조건:** 헤더는 `cli.tray → "tray"`, `cli.watch → "watch"`,
+  그 외 `"once"`를 찍는다. 그러나 `begin`은 `run_watch`에서만 호출되고,
+  `run_watch` 진입은 `should_enter_tray` 또는 `cli.watch`일 때뿐이다.
+  콘솔 없이 `--watch`로 실행하면 `tray_mode=true`인데 헤더는 `"watch"`가
+  되며, `"once"` 분기는 도달할 수 없다. `--watch --shadow`(관찰)도
+  `"watch"`로 찍힌다.
+- **실제 영향:** 로그 1줄의 모드 표기가 실제 상주 형태와 다를 수 있다.
+  문의 대응 시 혼동 여지가 있으나 차단·복원 동작에는 영향이 없다.
+- **코드·테스트 근거:** `modes.rs:60-62` 진입 조건과
+  `begin.rs:56`(`tray_mode = cli.tray || !has_console`)을 대조했다.
+  세션 헤더·모드 매핑의 테스트는 없다.
+- **반증 검토 및 보호 장치:** `version`·`profile_id`는 정확하고 PII가 없다.
+  헤더 추가로 로그 회전·포맷 테스트는 통과한다.
+- **호출 관계 및 영향 범위:** `main → run_watch → begin → log_event` 단일
+  경로. 로그 파일에 쓰는 22개 호출자와 충돌하지 않는다.
+- **권장 수정 방향:** `cli` 플래그 대신 해석된 `tray_mode`와 관찰 여부로
+  표기한다(예: `tray` / `watch` / `watch-observe`). 도달 불가 `"once"`
+  분기는 제거한다. 매핑은 순수 함수로 분리해
+  (`tray_mode`, `shadow`) → 문자열 매핑 테스트를 둔다.
+- **회귀 테스트:** 매핑표 입력(`tray` 단독, 콘솔 없음 + `watch`,
+  `--watch --shadow`)과 기대 문자열. `begin` 자체는 실행하지 않는다.
+
+### [ISSUE-026] 핀 테스트가 프로파일 파일명을 고정해 교체 시 조용히 무력화된다
+
+- **위치:** `crates/qt6-app/tests/pin_consistency.rs`의 `include_str!` 3건과
+  `header_pins` 파서. [테스트](crates/qt6-app/tests/pin_consistency.rs#L28) ·
+  [런타임 원천](crates/qt6-app/src/runtime/profile.rs#L27)
+- **심각도:** Low (테스트 코드, 런타임 영향 없음) · **우선순위:** Medium
+  (가드 무력화는 E-01의 존재 이유와 직결)
+- **신뢰도:** Confirmed (구조 대조 + 음성 재현)
+- **문제 및 발생 조건:** 테스트와 런타임이 각각
+  `profiles/beta-26.9.2.447.json` 파일명을 하드코딩한다. 새 프로파일 추가 +
+  `profile.rs`의 `include_str!` 교체 때 테스트 경로를 함께 고치지 않으면,
+  테스트는 옛 3원소의 일치를 계속 통과하면서 실제 번들 핀은 무감시가 된다.
+  `header_pins`는 5개 매크로 존재만 확인할 뿐 여분 `PIN_*`(오래된 핀 잔재)를
+  검사하지 않는다.
+- **실제 영향:** 잘못된 핀으로 릴리스해도 테스트가 막지 못한다. 깨진 즉시
+  드러나는 종류가 아니라 교체 작업 때 조용히 발생한다.
+- **코드·테스트 근거:** 파일명 일치를 대조했고, 1글자 변조 시 실패·원복 시
+  통과를 이번 감사에서 직접 실행해 확인했다. 여분 매크로·파일명 불일치에
+  대한 테스트는 없다.
+- **반증 검토 및 보호 장치:** 파일명 변경·삭제는 컴파일 오류로 loud하게
+  드러난다. `protocol_matches_native_header` 같은 인접 가드는 프로토콜
+  버전만 본다.
+- **호출 관계 및 영향 범위:** 빌드·런타임과 무관한 독립 테스트 타깃.
+  `build_native_reflow.ps1`의 헤더 생성 규칙(실험 프로파일 → 5개 매크로)과
+  1:1 대응한다.
+- **권장 수정 방향:** (a) 테스트가 검사 대상 파일명을 `profile.rs`의
+  `include_str!`와 같은 상수·단일 원천에서 읽도록 한다(예: 테스트가
+  `profiles/`에서 런타임과 같은 파일을 찾지 못하면 실패). (b) `PIN_*`
+  매크로 집합이 정확히 5개임을 검사한다. (c) 변조된 헤더 문자열을 인라인
+  픽스처로 주는 파서 단위 음성 테스트를 추가한다(추적 파일 직접 수정 불필요).
+- **회귀 테스트:** 인라인 헤더 3종(정상·해시 1글자 변조·여분 매크로 추가)과
+  기대 결과(통과·실패·실패). 파일명 원천 불일치 시 실패하는 테스트.
+
+### [ISSUE-027] 공개 증거 요약의 스키마가 고정되지 않았다
+
+- **위치:** `docs/RELEASE.md` §4-1(87~90행), `scripts/new_release.ps1` 92~105행.
+- **심각도:** Low · **우선순위:** Low
+- **신뢰도:** Confirmed (문서 대조)
+- **문제 및 발생 조건:** 문서는 "빌드 버전·SHA-256·판정·타임스탬프만 추린
+  요약"을 요구하면서 "기존 공개 증거 형식 재사용"을 함께 지시한다. 기존
+  `evidence/public/reflow-2026-10-28.json`은 30여 개 필드를 가진 전체
+  기록이라, 재사용 쪽을 따르면 4개 필드 제한과 충돌한다. CI 개인정보
+  스캔은 `*.json`을 검사하지만 패턴이 3개 리터럴 경로에 한정돼 필드
+  스키마 위반은 잡지 못한다.
+- **실제 영향:** 릴리스마다 요약 모양이 달라지거나, 판정에 불필요한 필드가
+  섞일 수 있다. 개인정보가 들어가도 스캔이 막지 못할 수 있다.
+- **코드·테스트 근거:** 기존 증거 파일의 필드 목록(30개, `target_version`
+  포함)과 문서 문구를 대조했다. `new_release.ps1`은
+  `$summary.target_version`이 없어도 경고로 넘어가 스키마를 강제하지 않는다.
+- **반증 검토 및 보호 장치:** `target_version` 키는 현재 파일에 있어 힌트
+  블록이 오늘은 동작한다. 스크립트 구문 검사는 통과했고, 힌트는 차단하지
+  않으므로 릴리스를 막지 않는다.
+- **호출 관계 및 영향 범위:** 릴리스 절차 문서와 스크립트에만 영향. 제품
+  코드·CI 게이트와 무관.
+- **권장 수정 방향:** 요약 스키마를 고정한다(필드명·필수 여부,
+  예: `evidence_id`, `target_version`, `target_sha256`, `verdict`,
+  `observed_at`). `new_release.ps1` 힌트에서 필수 키 부재 시 경고를
+  내도록 한다(차단은 그대로 두지 않는다).
+- **회귀 테스트:** 스크립트 파서 검사에 스키마 단언을 추가하지는 않고,
+  다음 릴리스에서 요약 JSON이 고정 스키마와 일치하는지 리뷰 체크리스트로
+  확인한다.
+
+### 12.5 Potential Functional Gaps
+
+| 판정 | 확인 내용 |
+| --- | --- |
+| Confirmed Gap | **설정 `missing`의 실효 동작 미표시.** 손상 백업이 있으면 기본값이 차단 OFF(관찰 시작)인데 self-check는 `state: missing`만 보고한다. "차단이 왜 안 되는가" 판단에 필요한 한 조각이 빠져 있다. `has_corrupt_backup`相当 판정을 읽기 전용으로 함께 보고하면 해소된다. |
+| Confirmed Gap | **E-04 실기 실행·증거 커밋 미수행.** 절차·스크립트 힌트는 있으나 이번 환경(카카오톡 미실행)에서는 NOT_RUN이다. 다음 릴리스에서 `live_reflow_check.ps1` 통과와 요약 커밋이 필요하고, 그때 PASS/NOT_RUN을 기록해야 한다. |
+| Likely Gap | **`target.found=true` 분기 미검증.** 대상 검증·서명 경로의 실측은 단위 테스트(`observe_build_reports_self_without_paths` 등 자체 프로세스 대상)만 있고, 실제 `KakaoTalkUI.exe` 대상 `runtime.target` 섹션 출력은 NOT_RUN이다. |
+| Likely Gap | **텍스트 모드 `status="…"` 따옴표.** `runtime_reflow: residue status="APPLIED_EXPERIMENT"`의 따옴표는 JSON 값 표시의 잔재다. 기능 문제는 아니나 사람이 읽는 출력에서는 제거하는 편이 낫다. |
+
+### 12.6 Documentation Mismatches
+
+- **계획-코드 불일치 (E-03):** `PROJECT_ENHANCEMENT_PLAN.md` E-03은
+  "`observe_build` 재사용"을 요구하지만 실제 구현은 `inspect_build`를
+  사용한다. `inspect_build` 쪽이 정보량(해시 일치·서명자 신뢰)이 많아
+  기능상 우위이므로, 계획 문서의 문구를 구현에 맞게 고치는 방향이 맞다.
+  ISSUE-024의 판정 차이와 같은 뿌리다.
+- **요약 범위 서술 충돌:** §12.4 ISSUE-027 참조(4개 필드 vs 기존 형식 재사용).
+- **불일치 없음 (확인):** `README.md` 트레이 메뉴 목록에 E-03/E-02 추가가
+  없어도 사용자 문구·동작 약속이 바뀌지 않아 문서 갱신 의무(AGENTS.md §5)에
+  해당하지 않는다. `RELEASE.md` 92행 "`--self-check`는 항상 종료 코드 0"은
+  E-03 이후에도 참이다(종료 코드 변경 없음, 실측). `CLAUDE.md`의 상태 파일
+  목록과 E-03이 읽는 파일 집합은 일치한다.
+- **`GEMINI.md` 부재:** AGENTS.md 공통 규칙 1항은 `GEMINI.md` 열람을
+  지시하지만 파일이 저장소에 없다. 감사 수행에는 지장이 없으나 규칙 문구와
+  어긋난다.
+
+### 12.7 Recommended Fix Plan
+
+### 즉시 수정 (다음 작업에서)
+
+1. ISSUE-024: `verified`를 검사 수준 명칭으로 바꾸거나
+   `verify_current_build` 의미로 통일하고 순수 함수 + 판정 매트릭스
+   테스트를 둔다. 예상 난이도 Low (1개 함수 분리 + 테스트).
+2. ISSUE-025: 모드 표기를 해석된 `tray_mode`·관찰 여부 기준으로 바꾸고
+   `"once"` 분기를 제거한다. 예상 난이도 Low.
+
+### 안정성 개선
+
+1. ISSUE-026: 프로파일 원천 단일화 + 여분 매크로 검사 + 인라인 음성
+   파서 테스트. 예상 난이도 Low.
+2. ISSUE-027: 증거 요약 스키마 고정 + 힌트 블록 키 검사. 예상 난이도 Low.
+   다음 릴리스에서 E-04 실기 실행·증거 커밋을 수행한다.
+3. 설정 `missing` 시 실효 기본값 표시(Confirmed Gap). 예상 난이도 Low.
+
+### 구조 개선 (E-03 관련)
+
+1. 진단 판정(`verified` 등)과 게이트 판정의 의미 차이를 코드 주석·출력에
+   고정하고, 트리아지 문서(FAQ Q2-1)에 self-check 해석 가이드를 2~3줄
+   추가한다.
+
+의존 순서: ISSUE-024 → 문서 불일치(E-03 계획 문구) 정리. 나머지는 독립적이다.
+
+### 12.8 Test Recommendations
+
+| 유형 | 입력·조건 | 기대 결과 |
+| --- | --- | --- |
+| Unit | 판정 재료(해시 일치·서명자 신뢰·서명 없음·생성시각 0·PID 불일치) 조합을 순수 판정 함수에 주입한다. | `verified`와 사유가 게이트 판정과 일치한다. ISSUE-024. |
+| Unit | 인라인 헤더 문자열 3종(정상·해시 1글자 변조·여분 `PIN_*` 추가)으로 `header_pins` + 일관성 검사를 실행한다. | 통과·실패·실패. 추적 파일을 건드리지 않는다. ISSUE-026. |
+| Unit | (`tray_mode`, `shadow`) 조합을 모드 매핑 함수에 주입한다. | `tray`/`watch`/`watch-observe` 문자열. 도달 불가 분기 없음. ISSUE-025. |
+| Integration | 손상 설정·항목 포함 저널·잔재 상태 픽스처에서 실제 `--self-check --json`을 실행한다. | 필드 값 일치 + 실행 전후 바이트 동일 + `.bak` 없음. E-03 (이번 감사에서 수동 수행, 고정 권장). |
+| E2E | 카카오톡 실행 중 `--self-check --json`을 실행한다. | `target.found=true` 섹션의 판정이 상주 게이트 판정과 일치한다. NOT_RUN → 다음 실기 시 수행. |
+| E2E | 다음 릴리스에서 `live_reflow_check.ps1`을 실행하고 요약 JSON을 커밋한다. | 고정 스키마 일치 + 개인정보 스캔 통과. E-04. |
+| Platform-specific | ARM64 머신의 x86_64 에뮬레이션 실행은 이번 감사와 동일 조건이다. 네이티브 변경이 없으므로 재빌드 불필요를 기록한다. | 게이트 결과의 실행 조건 명시. |
+
+### 12.9 Final Assessment
+
+| 항목 | 평가 | 근거 |
+| --- | --- | --- |
+| Functional Correctness | Acceptable | 네 기능 모두 의도대로 동작함을 테스트·실측으로 확인했다. 진단 1개(ISSUE-024)의 판정 라벨이 게이트보다 관대하다. |
+| Runtime Stability | Acceptable | 새 쓰기 경로 없음. 로그 1줄 추가로 회전·포맷 테스트 통과. 상주·복원 경로 미변경. |
+| Data Integrity | Acceptable | 손상 픽스처 실측에서 바이트 불변·격리 없음 확인. 저널·설정 원자 저장과 상충하지 않는다. |
+| Error Resilience | Acceptable | 판정 재료 부재·손상 시 `missing`·`unreadable`·`NOT_FOUND`로 닫히고 종료 코드 0을 유지한다. |
+| Cross-platform Robustness | Acceptable | 비 Windows 분기(`epoch` 폴백, `unavailable`)가 컴파일·동작 수준에서 분리된다. 비 Windows 실행은 NOT_RUN(제품 범위 외). |
+| Test Confidence | Needs Work | 양성·음성(E-01)·읽기 전용(E-03)·형식(E-02)이 고정됐으나, 판정 매트릭스·모드 매핑·인라인 음성·실기 분기가 비어 있다. |
+
+실제로 먼저 수정할 세 문제는 **self-check `verified` 판정 통일(ISSUE-024)**,
+**핀 테스트 원천 단일화와 인라인 음성 테스트(ISSUE-026)**,
+**다음 릴리스 E-04 실기 실행·증거 커밋(절차)**이다.
+
+### 12.10 Remediation (후속 조치)
+
+§12.4·§12.7·§12.8의 제안을 작업 트리에 반영했다 (E-04 실기 실행 제외).
+필수 게이트 3종(`cargo fmt --all -- --check`,
+`cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo test --workspace`)을 직접 실행해 통과를 확인했다.
+`update::http::tests::real_http_retries_503_and_rejects_404`가 전체 실행에서
+2회 실패했으나, 깨끗한 트리 1회·수정 트리 단독 3회 재실행에서 모두 통과해
+환경성 flake(루프백 일시 거부, os error 10061)로 판단했다. 제품 코드와
+무관함은 깨끗한 트리 재현으로 확인했다.
+
+| 이슈 | 조치와 회귀 검증 |
+| --- | --- |
+| ISSUE-024 | `verified`를 `verify_current_build` 의미로 통일하고 `process_start_known`을 추가했다. 세부 재료는 `inspect_build` 그대로 둔다. `verify_current_build`의 죽은 PID 거부를 테스트로 고정했다. 판정 매트릭스는 `TargetVerifier::verify`의 기존 테스트(`verify_rejects_zero_process_start` 등)가 이미 다룬다. |
+| ISSUE-025 | `session_mode_label(tray_mode, shadow)` 순수 함수를 `policy.rs`에 두고 `begin`의 도달 불가 `"once"` 분기를 제거했다. 콘솔 없는 `--watch`는 `"tray"`, `--watch --shadow`는 `"watch-observe"`로 찍힌다. 매핑표 테스트를 고정했다. |
+| ISSUE-026 | 테스트가 `profile.rs`의 `include_str!`에서 파일명을 읽어 단일 원천을 강제한다. `PIN_*` 정확히 5개 검사를 추가하고, 실제 헤더 1글자 변조·여분 매크로의 인라인 음성 테스트를 고정했다. |
+| ISSUE-027 | 요약 스키마 5개 필드(`evidence_id`, `target_version`, `target_sha256`, `verdict`, `observed_at`)를 문서에 고정하고, `new_release.ps1` 힌트에서 키 부재 시 경고를 낸다(차단 없음). |
+| Confirmed Gap (설정 `missing`) | `has_corrupt_backup`을 공개 읽기 전용 함수로 노출하고, `missing`일 때 실효 시작값 `effective_blocking_enabled`을 보고한다. 백업 유무 두 경우를 테스트로 고정했다. 텍스트 출력의 `status="…"` 따옴표도 제거했다. |
+| 문서 | `README.md` FAQ Q2-1에 `--self-check` 해석 가이드 2줄을 추가했다. `PROJECT_ENHANCEMENT_PLAN.md` E-03의 `observe_build` 문구를 `inspect_build` + 게이트 통일로 고쳤다. |
+| E2E 고정 | 격리 APPDATA 픽스처로 실제 `--self-check --json`을 실행하는 통합 테스트를 `profile_cli.rs`에 고정했다(필드·바이트 불변·격리 없음·PII 없음). |
+
+남은 NOT_RUN: `target.found=true` 실측(카카오톡 필요), E-04 실기 실행·
+새 스키마 요약 커밋(다음 릴리스). `target_version` 키가 없는 구 증거 파일이
+있으면 `new_release.ps1`이 경고를 내므로, 다음 릴리스에서 새 스키마 요약을
+커밋하면 해소된다.

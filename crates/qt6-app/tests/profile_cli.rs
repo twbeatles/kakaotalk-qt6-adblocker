@@ -22,6 +22,71 @@ fn cli_with_appdata() -> (Command, std::path::PathBuf) {
 }
 
 #[test]
+fn self_check_runtime_reports_fixtures_without_writing() {
+    // E-03 종단 고정: 격리 APPDATA의 손상 설정·저널·잔재를 실제 바이너리로
+    // 조회하고, 실행 전후 바이트 동일 + 격리 파일 없음을 확인한다.
+    let (mut cmd, appdata) = cli_with_appdata();
+    let dir = appdata.join("KakaoTalkQt6AdBlocker");
+    std::fs::create_dir_all(dir.join("reflow-runtime")).unwrap();
+    std::fs::write(dir.join("qt6_settings.json"), b"{not json").unwrap();
+    std::fs::write(
+        dir.join("restore_journal.json"),
+        serde_json::json!({"schema_version": 1,
+            "entries": [{"hwnd": 1, "pid": 2, "process_start": 3, "class_name": "C",
+                         "was_visible": true, "hidden_at_ms": 4, "restored": false}],
+            "respawn_hits_ms": []})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("reflow-runtime").join("qt-reflow-state.json"),
+        serde_json::json!({"session_id": "s-9", "status": "APPLIED_EXPERIMENT"}).to_string(),
+    )
+    .unwrap();
+    let before: Vec<(std::path::PathBuf, Vec<u8>)> = {
+        let mut entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_file())
+            .map(|e| (e.path(), std::fs::read(e.path()).unwrap_or_default()))
+            .collect();
+        entries.sort();
+        entries
+    };
+    let output = cmd.args(["--self-check", "--json"]).output().unwrap();
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["runtime"]["settings"]["state"], "unreadable");
+    assert_eq!(report["runtime"]["journal"]["state"], "ok");
+    assert_eq!(report["runtime"]["journal"]["pending_entries"], 1);
+    assert_eq!(report["runtime"]["reflow"]["residue"], true);
+    assert_eq!(report["runtime"]["reflow"]["status"], "APPLIED_EXPERIMENT");
+    assert_eq!(report["runtime"]["target"]["found"], false);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!text.contains("C:\\Users"), "report: {text}");
+    let after: Vec<(std::path::PathBuf, Vec<u8>)> = {
+        let mut entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_file())
+            .map(|e| (e.path(), std::fs::read(e.path()).unwrap_or_default()))
+            .collect();
+        entries.sort();
+        entries
+    };
+    assert_eq!(after, before, "self-check must not write");
+    assert!(
+        !dir.join("qt6_settings.corrupt-1.bak").exists()
+            && std::fs::read_dir(&dir).unwrap().all(|e| {
+                e.ok()
+                    .is_some_and(|e| !e.file_name().to_string_lossy().contains("corrupt"))
+            }),
+        "self-check must not quarantine"
+    );
+    let _ = std::fs::remove_dir_all(&appdata);
+}
+
+#[test]
 fn startup_status_reports_registry_state() {
     // 읽기 전용 조회: 임시 APPDATA에서 실제 바이너리로 확인한다.
     let (mut cmd, appdata) = cli_with_appdata();

@@ -223,7 +223,11 @@ pub fn save_json(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
     result
 }
 
-fn has_corrupt_backup(path: &Path) -> bool {
+/// 손상 격리 백업이 있는가 (읽기 전용: 디렉터리 목록만 본다).
+///
+/// 설정 파일이 없을 때 트레이가 어떤 기본값으로 시작하는지 자가 점검이
+/// 보고하는 데 쓴다. `missing_defaults`와 같은 판정이다.
+pub fn has_corrupt_backup(path: &Path) -> bool {
     let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
         return false;
     };

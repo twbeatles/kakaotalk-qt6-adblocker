@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use qt6_core::LayoutProfile;
 
 use super::WatchSession;
-use super::policy::{WAITING_STATUS, on_end_session, resolve_apply_mode};
+use super::policy::{WAITING_STATUS, on_end_session, resolve_apply_mode, session_mode_label};
 use crate::cli::Cli;
 
 impl WatchSession {
@@ -56,6 +56,16 @@ impl WatchSession {
         let tray_mode = cli.tray || !has_console;
         let _ = has_console;
         let paths = qt6_app::config::runtime_paths();
+        // 세션 헤더: 문의 대응 시 시점·모드·프로파일을 한 줄로 확인한다 (경로·창 제목 없음).
+        qt6_app::log::log_event(
+            &paths.log_file,
+            &format!(
+                "session start version={} mode={} profile={}",
+                qt6_app::config::VERSION,
+                session_mode_label(tray_mode, cli.shadow),
+                profile.profile_id,
+            ),
+        );
         if _config_scope == qt6_win32::MutexScope::Local {
             qt6_app::log::log_event(
                 &paths.log_file,

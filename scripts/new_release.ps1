@@ -89,6 +89,27 @@ try {
     }
     Write-Host 'key: public key matches config.rs'
 
+    # --- E-04: 최신 실기 리플로우 공개 증거 안내 (경고만, 차단 안 함) ---
+    $evidence = Get-ChildItem (Join-Path $repoRoot 'evidence/public/reflow-*.json') -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending | Select-Object -First 1
+    if ($null -eq $evidence) {
+        Write-Warning 'E-04: evidence/public/reflow-*.json 없음. 릴리스 전 .\scripts\live_reflow_check.ps1를 실행하고 요약 JSON을 커밋하세요 (docs/RELEASE.md §4-1).'
+    } else {
+        try {
+            $summary = Get-Content $evidence.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+            $evDate = $evidence.BaseName -replace '^reflow-', ''
+            $missing = @('evidence_id', 'target_version', 'target_sha256', 'verdict', 'observed_at') | Where-Object {
+                $null -eq $summary.$_
+            }
+            if ($missing.Count -gt 0) {
+                Write-Warning ("E-04: latest evidence lacks schema keys: {0} ({1})" -f ($missing -join ', '), $evidence.Name)
+            }
+            Write-Host ("E-04: latest live reflow evidence: {0} (target {1})" -f $evDate, $summary.target_version)
+        } catch {
+            Write-Warning ("E-04: latest evidence unreadable: {0}" -f $evidence.Name)
+        }
+    }
+
     # --- 3) 빌드 ---
     if (-not $SkipBuild) {
         Write-Host '==> native helper build'
