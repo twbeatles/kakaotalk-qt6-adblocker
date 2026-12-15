@@ -56,12 +56,13 @@ fn self_check_runtime_reports_fixtures_without_writing() {
     let output = cmd.args(["--self-check", "--json"]).output().unwrap();
     assert!(output.status.success());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    // 대상 유무와 무관한 단언을 먼저 둔다: 카카오톡 실행 중에도 바이트
+    // 불변·격리 없음은 검증돼야 한다 (ISSUE-028).
     assert_eq!(report["runtime"]["settings"]["state"], "unreadable");
     assert_eq!(report["runtime"]["journal"]["state"], "ok");
     assert_eq!(report["runtime"]["journal"]["pending_entries"], 1);
     assert_eq!(report["runtime"]["reflow"]["residue"], true);
     assert_eq!(report["runtime"]["reflow"]["status"], "APPLIED_EXPERIMENT");
-    assert_eq!(report["runtime"]["target"]["found"], false);
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(!text.contains("C:\\Users"), "report: {text}");
     let after: Vec<(std::path::PathBuf, Vec<u8>)> = {
@@ -83,6 +84,30 @@ fn self_check_runtime_reports_fixtures_without_writing() {
             }),
         "self-check must not quarantine"
     );
+    // 대상 분기는 호스트 실측을 그대로 둔다: 미실행이면 부재, 실행 중이면
+    // 스키마(식별자·판정 필드·PII 부재)만 검증한다.
+    if report["runtime"]["target"]["found"]
+        .as_bool()
+        .unwrap_or(false)
+    {
+        let target = &report["runtime"]["target"];
+        assert!(
+            target["target_pid"].as_u64().is_some_and(|pid| pid != 0),
+            "target: {target}"
+        );
+        assert!(target["verified"].is_boolean(), "target: {target}");
+        assert!(
+            target["process_start_known"].is_boolean(),
+            "target: {target}"
+        );
+        let exe = target["exe_file_name"].as_str().unwrap_or("");
+        assert!(
+            !exe.is_empty() && !exe.contains(['\\', '/']),
+            "target: {target}"
+        );
+    } else {
+        assert_eq!(report["runtime"]["target"]["found"], false);
+    }
     let _ = std::fs::remove_dir_all(&appdata);
 }
 

@@ -30,20 +30,28 @@ pub fn run_apply(profile: &LayoutProfile, cli: &Cli) {
                 exit_code_for(6);
             }
         };
-        if !crate::runtime::verify_current_build(profile, pid) {
+        // 검증과 적용이 같은 세대를 보게 관측 1회로 고정한다 (ISSUE-029):
+        // `start`를 다시 조회하지 않고 스냅샷 값을 공유한다.
+        let observed: Option<crate::runtime::ObservedTarget> =
+            crate::runtime::observe_target_for_verify(pid);
+        let verified = observed
+            .as_ref()
+            .is_some_and(|snapshot| crate::runtime::verify_observed_build(profile, pid, snapshot));
+        if !verified {
             // 지문을 남긴다: 새 릴리스의 핀 후보 (`docs/PROFILE_UPDATE.md` 참조).
-            if let Some(observed) = crate::runtime::observe_build(pid) {
+            if let Some(fingerprint) = crate::runtime::observe_build(pid) {
                 qt6_app::log::log_event(
                     &qt6_app::config::runtime_paths().log_file,
                     &format!(
                         "unverified build pid={pid}: {} — no touch",
-                        crate::runtime::describe_observed(&observed)
+                        crate::runtime::describe_observed(&fingerprint)
                     ),
                 );
             }
             eprintln!("error: unverified build (hash/signature/path mismatch) — no touch");
             exit_code_for(3);
         }
+        let observed = observed.expect("verified target is observed");
         if !profile.allow_mutation {
             eprintln!(
                 "warning: profile allow_mutation=false; explicit --apply continues only for verified build"
@@ -51,7 +59,8 @@ pub fn run_apply(profile: &LayoutProfile, cli: &Cli) {
         }
         let _ = qt6_win32::ensure_default_desktop();
         let mut backend = RealWin32::new();
-        let start = qt6_win32::process_start_time(pid).unwrap_or(0);
+        // 검증에 쓴 같은 세대의 시작시각을 공유한다 (재조회 금지).
+        let start = observed.process_start;
         let mut engine = Engine::new();
         engine.profile_rule = Some(profile.rules.bottom_banner.clone());
         engine.profile_allows_mutation = profile.allow_mutation;

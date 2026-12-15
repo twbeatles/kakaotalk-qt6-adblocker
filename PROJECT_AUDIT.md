@@ -598,3 +598,336 @@ E-02 로그 시각·세션 헤더, E-03 `--self-check` 런타임 통합, E-04 �
 새 스키마 요약 커밋(다음 릴리스). `target_version` 키가 없는 구 증거 파일이
 있으면 `new_release.ps1`이 경고를 내므로, 다음 릴리스에서 새 스키마 요약을
 커밋하면 해소된다.
+
+## 13. Follow-up Audit — b39dcf3 후속 조치 검증 + 실기 카카오톡 환경 감사
+
+기준 리비전 `b39dcf3` (이번 세션에서 `64bd2d3` → `b39dcf3` fast-forward 풀).
+풀 내용 13개 파일 +1029/-10은 §12.10 후속 조치 커밋
+("self-check 판정 통일·핀 테스트 강화·증거 스키마 고정")과 일치한다.
+제품 코드는 수정하지 않았고, 검증은 읽기 전용 실행(기존 테스트, 격리
+`%TEMP%` 픽스처, 읽기 전용 `--self-check`, 파서 검사)과 코드 대조로만 수행했다.
+신규 이슈 번호는 ISSUE-028부터 잇는다. P0(즉시 수정 결함)은 이번 범위에서
+확인되지 않았다.
+
+### 13.1 Executive Summary
+
+**전체 위험도: Low.** 후속 조치(ISSUE-024~027)는 HEAD 코드·테스트·실측으로
+모두 반영을 확인했다. 새 확인 이슈는 테스트 격리 1건(ISSUE-028, Low)과
+흡수 체인이 있는 약한 경로 2건(ISSUE-029·030, Low)뿐이다. 데이터 손상
+가능성은 확인되지 않았다.
+
+| 먼저 볼 문제 | 사용자 영향 |
+| --- | --- |
+| [ISSUE-028](#issue-028-자가점검-e2e-테스트가-실행-중인-카카오톡이-있는-호스트에서-실패한다) | 카카오톡이 켜진 개발자 PC에서 테스트 1건이 실패한다. 제품 동작 영향 없음. |
+| [ISSUE-029](#issue-029-단발-적용이-검증과-적용-사이에-프로세스-시작시각을-다시-조회한다) | 검증 시점과 다른 세대에 은닉을 시도할 수 있으나 다층 펜스가 흡수한다. |
+| [ISSUE-030](#issue-030-타깃-재시작-시-구세대-헬퍼-복원-실패가-조용히-초기화된다) | 재시작 순간의 복원 미확인이 일시적으로 과소 보고된다. 다음 라운드 잔재 게이트와 종료 판정이 흡수한다. |
+
+실측 성과: 실제 카카오톡 실행 중 읽기 전용 `--self-check --json`을 실행해
+`target.found=true` 분기를 처음 관측했다(§12까지 NOT_RUN). 실행 중 빌드는
+프로파일 핀(`3D9D…`, 26.9.2.447)과 해시가 다르나(`0e9c…`) 신뢰 서명자로
+`verified=true`가 되어, 카카오톡 자체 업데이트 뒤에도 차단이 이어지는
+서명 신뢰 설계가 실기에서 동작함을 확인했다.
+
+### 13.2 Project Understanding (이번 범위 증분)
+
+- `b39dcf3`은 E-01~E-04 후속 조치만 담고 실행 흐름 변경은 없다.
+  `main → run_watch → begin → round → teardown`, 단발 `apply/restore`,
+  `stop → stop_running_watcher`, 업데이트 `check → stage → stop watcher →
+  helper swap → readiness` 사슬은 §2·§12.2와 동일하다.
+- 상태 저장소는 그대로다 (`qt6_settings.json`, `restore_journal.json`,
+  `watch-stop.request`, `watch-exit.result`, `reflow-runtime/`).
+  DB·SQL·마이그레이션·서버 캐시는 이번 범위에도 없다.
+
+### 13.3 Audit Coverage & Limitations
+
+- 읽은 문서: `README.md`, `AGENTS.md`, `CLAUDE.md`, `QT6_QUALITY_GATES.md`,
+  `docs/RELEASE.md`, `Cargo.toml`·`rust-toolchain.toml`, `.github/workflows/ci.yml`,
+  `update.json`은 테스트 경유로만 확인했다. `GEMINI.md`는 여전히 저장소에 없어
+  읽지 못했다 (AGENTS.md 공통 규칙 1항과 어긋남, 감사 지장 없음).
+- CodeGraph CLI를 `sync`으로 최신화한 뒤(8개 파일 변경 반영, +122 노드:
+  전체 135 파일·1908 노드·6085 엣지) `run_watch → teardown`,
+  `stop_with_budget → summarize_exit → read_exit_result`,
+  `register_login_startup_with_mode → try_update → load`,
+  `Engine::apply/restore/prepare_generation` 호출 사슬을 조회하고
+  `muse.read_file` 전문으로 교차 확인했다. 그래프 생략분(Rust↔헬퍼,
+  파일 IPC, Win32 반환값)은 분기를 직접 읽었다.
+- 핵심 흐름 추적: `--self-check → runtime_report → (discover_target_pid →
+  inspect_build + verify_current_build, 설정·저널 순수 읽기)`와
+  `begin → readiness 신호 → round → teardown → summarize_exit`을 코드로
+  전수 추적했다.
+- 직접 실행한 검증 (제품 코드 무변경):
+  - `cargo test --workspace --no-fail-fast`: 287건 통과·1건 실패.
+    내역은 `qt6-app` lib 65·bin 63·`pin_consistency` 3·`profile_cli` 6+1실패,
+    `qt6-core` 3+2+17, `qt6-engine` 2+`safety` 31+`verifier` 7,
+    `qt6-updater` 12+2+32, `qt6-win32` 32+5+5. 실패 1건은 ISSUE-028로 분리했고,
+    §12.10의 `real_http` flake는 3회 전수 실행에서 재현되지 않았다.
+  - `cargo fmt --all -- --check` 통과, `cargo clippy --workspace --all-targets --
+    -D warnings` 통과, CI와 같은 PowerShell 파서 검사 오류 0건.
+  - 실제 카카오톡 실행 중(`KakaoTalkUI.exe` pid 27324, 상주 인스턴스 pid 7096이
+    `APPLIED_EXPERIMENT` 유지) 읽기 전용 `--self-check --json` 1회 실행.
+    자널·설정 쓰기 없음은 코드 경로(읽기 전용 `read_*`, 저장 호출 없음)로
+    확인했고, 격리 APPDATA 전후 비교는 수행하지 않았다.
+  - `committed_update_json_verifies_against_embedded_key` 통과로 커밋된
+    `update.json`의 서명·URL pin·버전 순서를 확인했다.
+- 미확인 영역(NOT_RUN): 실기 적용·재등장·복원·강제 종료(사용자 상주 인스턴스가
+  점유 중이라 중단·조작 금지), Windows 10·다중 세션, 운영 GitHub 릴리스
+  다운로드·교체, ARM64 네이티브 빌드, `sign_update` 예제(이번 풀 변경 없음),
+  E-04 `live_reflow_check.ps1`(상주 중지 선행 조건이라 미실행). Linux/macOS는
+  제품 범위 외다. 합성 근거로 실기 `PASS`·`SUPPORTED_SPOT`을 주장하지 않는다.
+
+### 13.4 Findings
+
+### [ISSUE-028] 자가점검 E2E 테스트가 실행 중인 카카오톡이 있는 호스트에서 실패한다
+
+- **위치:** `crates/qt6-app/tests/profile_cli.rs:64`
+  (`self_check_runtime_reports_fixtures_without_writing`).
+- **심각도:** Low (테스트 코드, 런타임 영향 없음) · **우선순위:** Medium
+  (빨간 스위트가 가리는 회귀 신호가 비용이다)
+- **신뢰도:** Confirmed (전수 실행 3회에서 동일 실패 + 프로세스 대조)
+- **문제 및 발생 조건:** 테스트가 `report["runtime"]["target"]["found"] == false`를
+  단정한다. 감사 호스트에서 실제 `KakaoTalkUI.exe`(pid 27324)가 실행 중이라
+  `found=true`가 되어 `assert_eq!`가 실패했다. 격리 APPDATA와 손상 픽스처는
+  정상인데도 대상 실측이 테스트 가정을 깬다.
+- **실제 영향:** 제품 동작 영향 없음. CI(`windows-latest`, 카카오톡 없음)에서는
+  통과하므로 릴리스 게이트는 막지 않는다. 카카오톡이 켜진 개발자·검증 PC에서만
+  스위트가 빨갛게 된다. 실패 지점이 64행이라 이후의 바이트 불변·격리 없음
+  단언(77~84행)은 이 환경에서 실행되지 않았다.
+- **코드·테스트 근거:** `read_target_status`(`self_check.rs:101`)는
+  `discover_target_pid` 실측을 그대로 보고한다. 실패 출력
+  `left: Bool(true), right: false`와 `Get-Process`의 `KakaoTalkUI` 존재가
+  일치한다.
+- **반증 검토 및 보호 장치:** 같은 파일의 나머지 6건(프로파일 폴백 거부,
+  readiness 미승인, 격리 조회)은 이 호스트에서도 통과한다. 테스트가 제품
+  경로를 쓰지 않음(격리 APPDATA·픽스처 뮤텍스)은 유지된다.
+- **호출 관계 및 영향 범위:** 테스트 전용. 제품 호출자 없음.
+- **권장 수정 방향:** `found=false` 단정을 조건부로 바꾼다. (a) 대상이 있으면
+  해당 케이스를 스킵하고, (b) 가능하면 `found=true`일 때 `target_pid`·
+  `verified`·`process_start_known` 필드 스키마와 PII 부재를 검증하는 분기로
+  둔다. 어느 쪽이든 "쓰기 없음" 단언은 대상 유무와 무관하게 먼저 실행되게
+  순서를 바꾼다.
+- **회귀 테스트:** 입력(격리 APPDATA + 카카오톡 실행/미실행 두 조건)과 기대
+  결과(미실행: 현행 7개 단언 전부 통과 / 실행: 스킵 또는 found 분기 스키마
+  검증 + 바이트 불변 단언 통과). CI 머신 조건을 가정하지 않는다.
+
+### [ISSUE-029] 단발 적용이 검증과 적용 사이에 프로세스 시작시각을 다시 조회한다
+
+- **위치:** `crates/qt6-app/src/commands/apply.rs:33` 검증,
+  `:54` 시작시각 재조회 → `prepare_generation`·`Engine::apply` 사용.
+  [단발 적용](crates/qt6-app/src/commands/apply.rs#L33)
+- **심각도:** Low · **우선순위:** Low
+- **신뢰도:** Likely (호출 경로 확정, 실기 재현 없음)
+- **문제 및 발생 조건:** `verify_current_build(pid)`가 내부에서 조회한
+  시작시각과, 이후 `process_start_time(pid)`로 다시 읽은 `start`가 서로 다른
+  조회다. 두 조회 사이에 프로세스가 재시작·PID가 재사용되면 검증은 구세대에,
+  은닉·저널 바인딩은 신세대에 걸린다.
+- **실제 영향:** 희박하다. 은닉 전 `window_pid == target_pid` 확인
+  (`state.rs:320`), 저널 기록 후 스탬프·클래스·소유자 재확인
+  (`state.rs:365-376`), 스냅샷 자체의 PID 필터가 같은 층에 있어 검증 세대가
+  아닌 창은 `HandleReuseFence`·`NotOwned`로 걸러진다. 잘못된 은닉이 실제로
+  일어나는 경우는 확인되지 않았다.
+- **코드·테스트 근거:** `target.rs:124-130`의 검증 내부 조회와 `apply.rs:54`의
+  재조회가 서로 다른 호출이다. `verifier.rs:95-99`의 시작시각 거부는 검증
+  시점에만 효력이 있다.
+- **반증 검토 및 보호 장치:** 상주 경로(`lifecycle.rs:97-151`)는 추적값과
+  관측값을 `same_known_generation`으로 대조하고(ISSUE-012 조치), 단발 경로도
+  `prepare_generation`이 구세대 항목을 퇴역시킨다.
+- **호출 관계 및 영향 범위:** `--apply` 단일 경로. `--watch`·복원·업데이트와
+  무관.
+- **권장 수정 방향:** 시작시각을 1회만 조회해 검증·준비·적용에 공유하고,
+  사용 직전 변경이 감지되면 전체 검증을 다시 한다. `Engine` 레벨에서는
+  `start`를 인자로 받으므로 FakeWin32 세대 교체 테스트로 고정할 수 있다.
+- **회귀 테스트:** 시작시각이 조회 사이에 바뀌는 주입 조건에서 적용이
+  거부되고 저널에 신세대 바인딩이 남지 않는 케이스.
+
+### [ISSUE-030] 타깃 재시작 시 구세대 헬퍼 복원 실패가 조용히 초기화된다
+
+- **위치:** `crates/qt6-app/src/commands/watch/session/lifecycle.rs:146`
+  (`let _ = self.stop_reflow();`) + `:149` (`self.layout_error = None;`).
+  [재탐색](crates/qt6-app/src/commands/watch/session/lifecycle.rs#L94)
+- **심각도:** Low · **우선순위:** Low
+- **신뢰도:** Likely (호출 경로 확정, 실기 재현 없음)
+- **문제 및 발생 조건:** `refresh_target_on_restart`에서 타깃이 바뀌면 구세대
+  헬퍼 정지(`stop_reflow`)의 오류를 버리고 `layout_error`를 `None`으로
+  지운다. 구세대 복원 미확인이 이 순간 보고에서 사라진다.
+- **실제 영향:** 일시적 과소 보고에 그친다. 다음 라운드의 잔재 게이트
+  (`reflow_step.rs:50-60`)가 `APPLIED_EXPERIMENT` 잔재를 잡아
+  "카카오톡을 재시작하세요"로 전환하고, 종료 시 `confirm_restore`가 최종
+  판정한다. 사용자가 복원 실패를 영영 모르게 되는 경로는 없다.
+- **코드·테스트 근거:** `stop_with_budget`은 복원 미확인 시 `Err`를 돌려준다
+  (`runtime.rs:205-249`). `refresh`는 이 값을 `layout_error`에 합치지 않는다.
+  반면 `record_reflow_failure`(`reflow_step.rs:138-139`)는 같은 오류를
+  `layout_error`에 남긴다. 비대칭이다.
+- **반증 검토 및 보호 장치:** 구 프로세스가 죽으면 그 창은 함께 사라지므로
+  구세대 미복원의 실해는 제한적이다. `prune_superseded_stale_state`가 세대
+  종료 증거가 있을 때 잔재 파일을 정리한다.
+- **호출 관계 및 영향 범위:** 상주 재탐색 경로만. 단발·종료·업데이트와 무관.
+- **권장 수정 방향:** 둘 중 하나. (a) `stop` 오류를 `layout_error`에 합치고
+  재검증 성공 때만 지운다. (b) 현행 흡수 체인(잔재 게이트 → 종료 confirm)을
+  주석으로 고정하고 의도적 무시임을 명시한다.
+- **회귀 테스트:** 재시작 주입 + `stop` 실패 조건에서 `layout_error` 유지(또는
+  명시적 초기화 사유)와 잔재 게이트 발동을 확인하는 케이스.
+
+#### §12.10 조치의 HEAD 반영 확인 (ISSUE-024~027)
+
+| 이슈 | HEAD 확인 결과 |
+| --- | --- |
+| ISSUE-024 | 반영 확인. `verified`가 `verify_current_build` 의미로 통일됐고
+(`self_check.rs:117`) `process_start_known`이 추가됐다(`:118`).
+`full_verify_rejects_dead_pid` 통과. live 실측도 일치한다
+(`verified=true`, `process_start_known=true`, 아래 실측 JSON). |
+| ISSUE-025 | 반영 확인. `session_mode_label(tray_mode, shadow)` 순수 함수
+(`policy.rs:25`)를 `begin`이 사용하고(`begin.rs:65`) 도달 불가 `"once"`
+분기가 없다. 매핑 테스트 통과. |
+| ISSUE-026 | 반영 확인. `bundled_profile_path()`가 `profile.rs`의 `include_str!`에서
+파일명을 읽는다. `profile.rs`에 `include_str!`는 1건뿐이라 오늘은 단일
+원천이 성립한다. `pin_consistency` 3건 통과. 나머지 2건의 하드코딩 경로는
+파일명 변경 시 컴파일 오류로 loud하게 드러난다. |
+| ISSUE-027 | 반영 확인. `RELEASE.md` §4-1에 5개 키 스키마 고정,
+`new_release.ps1`에 키 부재 경고. `evidence/public`에는 구 스키마 파일
+2건만 있어 경고 조건이 유지된다(E-04 NOT_RUN과 정합). |
+| 설정 `missing` Gap | 반영 확인. `effective_blocking_enabled` 보고 + 따옴표 제거 +
+2건 테스트 통과. |
+| 문서 | 반영 확인. README FAQ Q2-1의 4개 `runtime_*` 항목과 출력 코드 일치,
+`PROJECT_ENHANCEMENT_PLAN.md` E-03 문구 수정은 계획 문서라 이번 diff 범위
+밖이지만 코드(`inspect_build` + 게이트 통일)와 서술이 정합하다. |
+| E2E 고정 | 반영 확인. `profile_cli` 6건 통과(1건은 ISSUE-028로 분리). |
+
+### 13.5 Potential Functional Gaps
+
+| 판정 | 확인 내용 |
+| --- | --- |
+| 해소 (일부) | **`target.found=true` 자가점검 읽기 분기.** §12까지 NOT_RUN이었으나
+이번에 live 실측으로 해소했다. 아래 실측 JSON 참조. 상주 적용 분기
+(`verify_current_build → ensure_running → helper apply`)는 기존 사용자
+상주가 점유 중이라 중단·조작이 금지되어 NOT_RUN을 유지한다. |
+| Resolved (2026-12-15) | **E-04 실기 실행·새 스키마 증거 커밋 수행.** live 카카오톡
+26.10.0.492에서 `live_reflow_check.ps1` 통과(`passed: true`, 은닉·확장
++126px·재등장 강제·복원 전부 확인). `--self-check`로 서명 신뢰를 먼저
+확인한 뒤 live 이미지 핀(`-PinExe`/`-PinQt`, 상주 차단기와 같은 값)을
+넘겼다. 5개 키 요약 `evidence/public/reflow-2026-12-15.json`
+(`HIDDEN_CLEAN`)을 커밋한다. |
+| Likely Gap | **프로파일 핀 현행화.** 실행 중 카카오톡 해시(`0e9c…`)가 번들 핀
+(`3D9D…`, 26.9.2.447)과 다르다. 서명 신뢰(`Kakao Corp.`)로 흡수 중이라
+오늘은 차단이 이어지나, 서명자 변경·서명 검증 실패 시 관찰 정지로 이어질
+수 있다. `docs/PROFILE_UPDATE.md` 플레이북의 다음 카카오톡 업데이트 대응
+관찰이 필요하다. |
+| Likely Gap | **2개 이상 실행 시 첫 PID만 관리.** 코드는 첫 번째 PID만 잡고
+(`target.rs:7-13`) 트레이에 알린다. 실사용 다중 실행의 동작은 NOT_RUN이다. |
+
+live 실측 (`--self-check --json`, 읽기 전용, 2026-12-15 KST, 호스트 실행 중):
+
+```json
+{"target": {"exe_file_name": "KakaoTalkUI.exe", "found": true, "hash_match": false,
+"observed_sha256": "0e9cfd9388c5e023b1e3844b8e68de5d4ca923c2a60660b2a2470c0089dbd180",
+"process_start_known": true, "signer_trusted": true, "target_pid": 27324, "verified": true},
+"reflow": {"residue": true, "status": "APPLIED_EXPERIMENT", "session": "7096-…"},
+"settings": {"blocking_enabled": true, "state": "ok", "watch_on_startup": true},
+"journal": {"pending_entries": 0, "state": "ok"}}
+```
+
+`target_processes`는 1, `startup_state`는 `stale`(실행 바이너리가 디버그 빌드라
+등록 경로와 다름 — 예상된 표시), 출력에 전체 경로·사용자명 없음(PII 없음)을
+확인했다. `reflow` 잔재는 사용자 상주 인스턴스(pid 7096)의 정상 유지 상태로,
+복원 실패 잔재가 아니다.
+
+### 13.6 Documentation Mismatches
+
+- **불일치 해소 확인:** E-03 계획 문구(`inspect_build` + 게이트 통일),
+  `RELEASE.md` 요약 스키마 5개 키, README FAQ Q2-1의 `runtime_*` 4개 항목은
+  모두 HEAD 구현과 일치한다. `RELEASE.md` 92행 "`--self-check`는 항상 종료
+  코드 0"도 E-03 이후 참이다(종료 코드 변경 없음).
+- **불일치 아님 (확인):** README의 "26.10.0.492 정상 동작" 서술과 프로파일 핀
+  26.9.2.447의 차이는 서명 신뢰 설계로 흡수되며 live 실측과 정합한다.
+  핀 현행화는 문서 오류가 아니라 §13.5의 Likely Gap이다.
+- **잔여 불일치:** `GEMINI.md` 부재. AGENTS.md 공통 규칙 1항은 `GEMINI.md`
+  열람을 지시하지만 파일이 저장소에 없다. 감사 수행 지장은 없으나 규칙 문구와
+  어긋난다.
+
+### 13.7 Recommended Fix Plan
+
+### 즉시 수정 (다음 작업에서)
+
+1. ISSUE-028: 대상 유무 조건부 단언 + "쓰기 없음" 단언 우선 이동.
+   예상 난이도 Low (테스트 1건 수정).
+2. ISSUE-029: 시작시각 1회 조회 공유 + 변경 시 재검증.
+   예상 난이도 Low (조회 위치 이동 + FakeWin32 세대 교체 테스트).
+
+### 안정성 개선
+
+1. ISSUE-030: `layout_error` 합치기 또는 흡수 체인 주석 고정.
+   예상 난이도 Low.
+2. E-04 실기 실행·새 스키마 요약 커밋 → 수행 완료 (2026-12-15,
+   `reflow-2026-12-15.json`, `HIDDEN_CLEAN`).
+3. 프로파일 핀 현행화 관찰(Likely Gap). `PROFILE_UPDATE.md` 절차대로 다음
+   카카오톡 업데이트 때 핀 교체 여부를 판정한다.
+
+의존 순서: ISSUE-028 → E-04 실기(빨간 스위트가 실기 신뢰도를 가리므로).
+ISSUE-029·030은 독립적이다.
+
+### 13.8 Test Recommendations
+
+| 유형 | 입력·조건 | 기대 결과 |
+| --- | --- | --- |
+| Integration | 격리 APPDATA 자가점검을 카카오톡 실행/미실행 두 조건에서 실행한다. | 미실행: 현행 단언 전부 통과. 실행: 스킵 또는 found 분기 스키마 + 바이트 불변 통과. ISSUE-028. |
+| Unit | 시작시각 교체 주입 + 단발 적용. | 적용 거부 + 신세대 바인딩 없음. ISSUE-029. |
+| Unit | 재시작 주입 + `stop` 실패 조건. | `layout_error` 유지(또는 명시 초기화)와 잔재 게이트 발동. ISSUE-030. |
+| E2E | 카카오톡 실행 중 `--self-check --json`. | 이번 감사에서 수동 수행, 고정 권장. `found=true` 필드·PII 부재. |
+| E2E | 2026-12-15 `live_reflow_check.ps1` + 요약 JSON 커밋. | 고정 스키마 일치 + 개인정보 스캔 통과. E-04 PASS. |
+| Platform-specific | Windows 10·다중 세션·2중 실행. | NOT_RUN 유지. 실기 가능 시 첫 PID 관리·트레이 안내 확인. |
+
+### 13.9 Final Assessment
+
+| 항목 | 평가 | 근거 |
+| --- | --- | --- |
+| Functional Correctness | Acceptable | 후속 조치 4건이 코드·테스트·실측으로 반영됐다. 새 확인 이슈 3건은
+모두 Low이며 흡수 체인 또는 테스트 격리 문제다. |
+| Runtime Stability | Acceptable | 새 쓰기 경로 없음. 상주·복원·종료·업데이트 경로는 이번 풀에서
+불변이다. 전수 테스트 287건 통과, fmt·clippy 통과. |
+| Data Integrity | Acceptable | 저널·설정 원자 저장과 손상 격리(ISSUE-016·019 조치)가 HEAD에 유지된다.
+`--self-check` 읽기 전용은 코드 경로로 확인했다. |
+| Error Resilience | Acceptable | 미검증 빌드 관찰 전환, 잔재 게이트, 종료 confirm, 업데이트 실패 시
+상주 재실행이 코드에 있다. ISSUE-030의 과소 보고는 일시적이다. |
+| Cross-platform Robustness | Acceptable | 비 Windows 분기(종료 코드 2, epoch 폴백)가 컴파일·동작 수준에서
+분리된다. 비 Windows 실행은 제품 범위 외(NOT_RUN). |
+| Test Confidence | Needs Work | ISSUE-028이 호스트 종속 실패를 드러냈다. 판정 매트릭스·모드 매핑·
+인라인 음성은 §12.10에서 고정됐으나, found 분기 조건부·시작시각 교체·
+stop 실패 주입이 비어 있다. |
+
+실제로 먼저 수정할 세 문제는 **자가점검 E2E 호스트 종속(ISSUE-028)**,
+**다음 릴리스 E-04 실기 실행·증거 커밋(절차)**,
+**단발 적용 verify-then-act 단일화(ISSUE-029)**이다.
+
+§13 후속 조치의 구현 기록은 §13.10에 둔다.
+
+### 13.10 Remediation (조치 기록)
+
+§13.7 중 코드 조치가 가능한 3건을 작업 트리에 반영했다 (커밋·푸시 안 함).
+E-04 실기와 핀 현행화는 다음 릴리스 절차·관찰 항목으로 남긴다.
+
+| 이슈 | 조치와 회귀 검증 |
+| --- | --- |
+| ISSUE-028 | `profile_cli.rs`의 자가점검 E2E를 고쳤다. 대상 무관 단언(설정·저널·잔재·
+바이트 불변·격리 없음)을 먼저 두고, `found` 분기는 미실행 시 부재 단언·
+실행 중이면 식별자·판정 필드 스키마 검증으로 나눈다. live 카카오톡 실행 중
+호스트에서 `profile_cli` 7건 전부 통과했다. |
+| ISSUE-029 | `ObservedTarget` 1회 관측 스냅샷을 도입했다
+(`target.rs`: `observe_target_for_verify` + `verify_observed_build`).
+`verify_current_build`는 같은 스냅샷을 쓰는 위임으로 바꿨고(동작 동일:
+해시 읽기 실패는 기존대로 빈 값), `--apply`는 검증과 준비·적용에 같은
+`process_start`를 공유한다. 신규 테스트 3건(죽은 PID 거부·스냅샷 자체
+일관성·시작시각 0 거부)을 고정했다. |
+| ISSUE-030 | 재식별 시 `layout_error`를 `reidentified_layout_error(stop 결과)`로 둔다
+(`lifecycle.rs`). 구세대 정지 실패는 다음 정리 성공 때까지 보고되고,
+성공이면 새 세대는 깨끗하게 시작한다 (`plan.rs:74` 메뉴 경로와 같은 규칙).
+순수 함수 전이 테스트를 고정했다. 전체 재식별 경로는 live 프로세스에 손을
+대지 않고는 구동할 수 없어 코드 리뷰로 확인했음을 기록한다. 사용자 문구
+영향: 재시작 직후 툴팁·상태에 복원 오류가 남을 수 있으나 다음 정리 성공 시
+해소되며, README의 약속 문구 변경은 없다. |
+
+게이트 (Windows x64, live 카카오톡 실행 중): `cargo test --workspace
+--no-fail-fast` 292건 통과·0건 실패, `cargo fmt --all -- --check` 통과,
+`cargo clippy --workspace --all-targets -- -D warnings` 통과. 사용자 상주
+인스턴스(pid 7096)는 작업 전후로 정상 실행 중임을 확인했다 (중단·조작 없음).
+E-04 실기·증거 커밋은 별도 수행했다 (2026-12-15 PASS,
+`evidence/public/reflow-2026-12-15.json`). 미수행: 프로파일 핀 현행화(관찰),
+`sign_update` 예제(관련 변경 없음).

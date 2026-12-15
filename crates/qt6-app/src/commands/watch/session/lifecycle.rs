@@ -11,6 +11,16 @@ fn same_known_generation(tracked_start: u64, observed_start: u64) -> bool {
     tracked_start != 0 && observed_start == tracked_start
 }
 
+/// 재식별 후 `layout_error` 전이 (순수 함수: 회귀 테스트용).
+///
+/// 구세대 헬퍼 정지가 실패하면 그 오류를 새 세대에도 보고하고, 성공하면 새
+/// 세대는 깨끗하게 시작한다. 이전 세대의 정리 성공은 다음 라운드의 정리
+/// 성공(`reflow_step`의 `on_success`)이 지운다.
+#[cfg(windows)]
+fn reidentified_layout_error(stop_result: &Result<(), String>) -> Option<String> {
+    stop_result.as_ref().err().cloned()
+}
+
 impl WatchSession {
     /// 레이아웃 헬퍼에 복원을 요청하고 기다린다. 대기(최대 15초) 동안에도
     /// 트레이 메시지를 펌프해 메뉴·아이콘이 멈추지 않게 한다.
@@ -143,11 +153,13 @@ impl WatchSession {
                     );
                     self.retired.extend(retired);
                 }
-                let _ = self.stop_reflow();
+                // 구세대 헬퍼 정지 실패는 새 세대에도 보고한다: 복원 미확인을
+                // 조용히 지우지 않는다 (ISSUE-030). 다음 정리 성공 때 지워진다.
+                // (`plan.rs`의 메뉴 경로와 같은 "stop 오류는 버리지 않는다" 규칙.)
+                self.layout_error = reidentified_layout_error(&self.stop_reflow());
                 // 새 세대는 실패 이력 없이 시작한다 (사용자 의도는 유지).
                 self.reflow_retry.reset();
                 self.engine.reset_respawn_circuit();
-                self.layout_error = None;
                 self.suspended = !crate::runtime::verify_current_build(&self.profile, self.pid);
                 self.suspend_streak = 0;
                 self.last_drift_check = std::time::Instant::now();
@@ -231,5 +243,15 @@ mod tests {
         assert!(!same_known_generation(99, 0));
         assert!(!same_known_generation(99, 100));
         assert!(same_known_generation(99, 99));
+    }
+
+    #[test]
+    fn reidentified_generation_keeps_stop_failure() {
+        // 구세대 정지 실패는 새 세대의 layout_error에 남는다 (ISSUE-030).
+        assert_eq!(reidentified_layout_error(&Ok(())), None);
+        assert_eq!(
+            reidentified_layout_error(&Err("복원 미확인".to_string())),
+            Some("복원 미확인".to_string())
+        );
     }
 }

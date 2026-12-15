@@ -2,12 +2,23 @@
 <#
 .SYNOPSIS
   Verify native QML hide, layout growth, reappearance enforcement and restore
-  against a running, hash-pinned KakaoTalk. Stop the resident blocker first.
+  against a running KakaoTalk. Stop the resident blocker first.
+.DESCRIPTION
+  Without pins the helper enforces its compiled profile pins, so a KakaoTalk
+  build newer than the bundled profile is refused. For such a build, pass the
+  live image pins (-PinExe/-PinQt, computed from the running install) only
+  after verifying trust out of band (same basis as the resident watcher:
+  `--self-check` shows signer_trusted=true for a profile-trusted signer).
+  This mirrors what the watcher passes to the helper every day; the helper
+  still enforces exe name, exact pin match, target lock and QML
+  structure/geometry gates.
 #>
 [CmdletBinding()]
 param(
   [string]$Helper = "$PSScriptRoot\..\target\reflow-helper\qt6-reflow.exe",
-  [string]$Output = "$PSScriptRoot\..\evidence\private\live-reflow-check.json"
+  [string]$Output = "$PSScriptRoot\..\evidence\private\live-reflow-check.json",
+  [string]$PinExe = '',
+  [string]$PinQt = ''
 )
 $ErrorActionPreference = 'Stop'
 $Helper = (Resolve-Path -LiteralPath $Helper).Path
@@ -21,7 +32,13 @@ function Node($Snapshot, [string]$Id) {
   return $found[0]
 }
 try {
-  $lines = @(& $Helper --apply --test-enforcement --control-dir $control)
+  $applyArgs = @('--apply', '--test-enforcement', '--control-dir', $control)
+  if ($PinExe -ne '' -or $PinQt -ne '') {
+    if ($PinExe -eq '' -or $PinQt -eq '') { throw '--PinExe and --PinQt must be given together' }
+    $applyArgs += @('--pin-exe', $PinExe, '--pin-qt', $PinQt)
+    Write-Host 'using live image pins (trust verified out of band)'
+  }
+  $lines = @(& $Helper @applyArgs)
   if ($LASTEXITCODE -ne 0) { throw "Native reflow failed: exit $LASTEXITCODE" }
   $applied = Get-Content -LiteralPath (Join-Path $control 'qt-reflow-apply.json') -Raw
   # The helper artifact is a state-field fragment, not a standalone object.

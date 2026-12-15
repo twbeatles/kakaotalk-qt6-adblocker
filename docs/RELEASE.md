@@ -84,6 +84,14 @@ CI에는 넣지 않는다 (품질 게이트 §4 원칙: 실기 카카오톡 테�
 .\scripts\live_reflow_check.ps1
 ```
 
+번들 프로파일보다 새 카카오톡 빌드에서는 컴파일드 핀이 거부하므로, 신뢰를
+먼저 확인하고(`--self-check`의 `signer_trusted`, 프로파일 신뢰 서명자) live
+이미지 핀을 넘긴다 (상주 차단기가 매일 헬퍼에 넘기는 값과 같다):
+
+```powershell
+.\scripts\live_reflow_check.ps1 -PinExe '<exe sha256>' -PinQt '<qt4 comma>'
+```
+
 통과하면 아래 고정 스키마의 요약을 `evidence/public/reflow-<YYYY-MM-DD>.json`으로
 커밋한다. 전체 기록이 아니라 판정에 필요한 최소 필드만 남긴다.
 

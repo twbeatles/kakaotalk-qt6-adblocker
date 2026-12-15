@@ -119,34 +119,68 @@ pub fn quick_verify_build(profile: &LayoutProfile, pid: u32) -> bool {
 
 #[cfg(windows)]
 pub fn verify_current_build(profile: &LayoutProfile, pid: u32) -> bool {
-    use qt6_engine::{ProcessInfo, TargetVerifier};
+    let Some(observed) = observe_target_for_verify(pid) else {
+        return false;
+    };
+    verify_observed_build(profile, pid, &observed)
+}
+
+/// 검증에 쓸 1회 관측 스냅샷 (verify-then-act 단일화, ISSUE-029).
+///
+/// 검증과 적용이 같은 세대를 보게 한 번의 조회로 모은다. 경로·시각 조회
+/// 실패에만 `None`으로 fail-closed하고, 해시 읽기 실패는 기존대로 빈 값으로
+/// 두어 서명 신뢰 판정을 그대로 따른다 (동작 변경 없음).
+#[cfg(windows)]
+pub struct ObservedTarget {
+    pub exe_path: String,
+    pub sha256: String,
+    pub signer: Option<String>,
+    pub process_start: u64,
+}
+
+/// 검증용 관측을 한 번에 수행한다. `None`이면 검증 불가(거부)다.
+#[cfg(windows)]
+pub fn observe_target_for_verify(pid: u32) -> Option<ObservedTarget> {
     // qt6-win32 프로세스 헬퍼 재사용 (참조 저장소 process.rs 이식분).
-    let (exe_path, start) = match (
+    let (exe_path, process_start) = match (
         qt6_win32::image_path_of_pid(pid),
         qt6_win32::process_start_time(pid),
     ) {
         (Some(p), Some(s)) => (p, s),
-        _ => return false,
+        _ => return None,
     };
     // 해시는 캐시 적중 시 파일 재읽기 없이 재사용한다 (동일 바이트=동일 해시).
-    let sha = sha256_file_cached(&exe_path).unwrap_or_default();
+    let sha256 = sha256_file_cached(&exe_path).unwrap_or_default();
     // Authenticode 내장 서명의 OS 신뢰 체인 검증 + 리프 서명자 이름.
     let signer = qt6_win32::embedded_signature_signer(&exe_path);
+    Some(ObservedTarget {
+        exe_path,
+        sha256,
+        signer,
+        process_start,
+    })
+}
+
+/// 관측 스냅샷으로 검증한다. 호출자는 같은 스냅샷의 `process_start`를
+/// 적용에도 공유해야 한다 (검증 시점과 다른 세대 사용 금지).
+#[cfg(windows)]
+pub fn verify_observed_build(profile: &LayoutProfile, pid: u32, observed: &ObservedTarget) -> bool {
+    use qt6_engine::{ProcessInfo, TargetVerifier};
     let verifier = TargetVerifier::new(profile.clone());
     let ok = verifier
         .verify(
             &ProcessInfo {
                 pid,
-                exe_path,
-                process_start: start,
+                exe_path: observed.exe_path.clone(),
+                process_start: observed.process_start,
             },
-            &sha,
-            signer.as_deref(),
+            &observed.sha256,
+            observed.signer.as_deref(),
             None, // 버전 검사는 생략: 해시 핀 또는 신뢰 서명자가 판정한다
         )
         .is_ok();
     if ok && let Ok(mut guard) = LAST_VERIFIED_SHA.lock() {
-        *guard = Some(sha);
+        *guard = Some(observed.sha256.clone());
     }
     ok
 }
@@ -242,6 +276,42 @@ mod tests {
     fn full_verify_rejects_dead_pid() {
         // self-check의 `verified`가 쓰는 전체 검증도 fail-closed다 (ISSUE-024).
         assert!(!verify_current_build(&profile(), 0));
+    }
+
+    #[test]
+    fn observe_returns_none_for_dead_pid() {
+        // 관측 불가면 검증 불가다 (스냅샷 단일화의 fail-closed 진입점).
+        assert!(observe_target_for_verify(0).is_none());
+    }
+
+    #[test]
+    fn observed_snapshot_matches_fresh_queries() {
+        // 스냅샷은 같은 순간의 조회를 묶는다: 검증과 적용이 같은 세대를
+        // 보게 한다 (ISSUE-029).
+        let pid = std::process::id();
+        let observed = observe_target_for_verify(pid).expect("self observable");
+        assert_eq!(
+            observed.process_start,
+            qt6_win32::process_start_time(pid).expect("self start known")
+        );
+        assert_eq!(
+            observed.exe_path,
+            qt6_win32::image_path_of_pid(pid).expect("self path known")
+        );
+        assert!(!observed.exe_path.is_empty());
+    }
+
+    #[test]
+    fn observed_verify_rejects_zero_start() {
+        // 시작시각 0 스냅샷은 서명자·해시와 무관하게 거부된다 (게이트와
+        // 같은 fail-closed; `TargetVerifier::verify`의 시작시각 거부와 대칭).
+        let pid = std::process::id();
+        let observed = observe_target_for_verify(pid).expect("self observable");
+        let zeroed = ObservedTarget {
+            process_start: 0,
+            ..observed
+        };
+        assert!(!verify_observed_build(&profile(), pid, &zeroed));
     }
 
     #[test]
