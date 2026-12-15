@@ -1,11 +1,11 @@
 {
   "payload": {
-    "artifact_url": "https://github.com/twbeatles/kakaotalk-qt6-adblocker/releases/download/v0.1.13/kakaotalk-qt6-adblocker.exe",
-    "expires_at": "2027-12-02T00:00:00Z",
-    "sha256": "e32e911e90a719cce2562542a8a391a0c9755fbcc671374697b74757b92a634d",
-    "size": 5591552,
-    "tag": "v0.1.13",
-    "version": "0.1.13"
+    "artifact_url": "https://github.com/twbeatles/kakaotalk-qt6-adblocker/releases/download/v0.1.14/kakaotalk-qt6-adblocker.exe",
+    "expires_at": "2027-12-15T02:07:31Z",
+    "sha256": "ea1052bc5d5823d3444b001a76a886290172248cdcfbcfa91c2ab7de4ab0d3d7",
+    "size": 5625344,
+    "tag": "v0.1.14",
+    "version": "0.1.14"
   },
-  "signature": "B0yWQLgxiBUAlw6sza/oVbXeb4q6pqHFyNpjLNanh1eIz44y45s0G/Mn8iEE3m6DCmb+n5KfBIMtm+zcpee2CA=="
+  "signature": "7w8c0enUUhRQ6niJMhKDnhqUHgqzoL2OU38YxERoj2JALKR4A3tuv59ck3FnluSuIhwpIA1JsbuPZGI9kfnDDg=="
 }
