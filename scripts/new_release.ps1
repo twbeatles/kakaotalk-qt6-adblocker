@@ -199,14 +199,20 @@ try {
         # Recheck after signing/preparation: no tag may point to stale source.
         Assert-ReleasePublishSource $repoRoot $Version $Branch
         Write-Host "==> publish $tag"
-        & git tag $tag
-        if ($LASTEXITCODE -ne 0) { throw "git tag failed (이미 존재하면 수동 확인)" }
-        & git push $Remote $Branch $tag
-        if ($LASTEXITCODE -ne 0) { throw 'git push failed' }
-        & gh release create $tag $exe $helper $prevJson $zip --verify-tag --draft --title $tag --generate-notes
-        if ($LASTEXITCODE -ne 0) { throw 'Creating draft and staging release assets failed' }
-        & gh release edit $tag --draft=false --latest
-        if ($LASTEXITCODE -ne 0) { throw 'Publishing the prepared release draft failed' }
+        # git/gh의 stderr 진행 출력이 $ErrorActionPreference='Stop'과 만나
+        # 성공한 푸시도 중단으로 오인된다 (v0.1.14 게시에서 실측).
+        # cargo 호출부와 같은 리다이렉션 구간 패턴으로 내린다.
+        & {
+            $ErrorActionPreference = 'Continue'
+            git tag $tag
+            if ($LASTEXITCODE -ne 0) { throw "git tag failed (이미 존재하면 수동 확인)" }
+            git push $Remote $Branch $tag
+            if ($LASTEXITCODE -ne 0) { throw 'git push failed' }
+            gh release create $tag $exe $helper $prevJson $zip --verify-tag --draft --title $tag --generate-notes
+            if ($LASTEXITCODE -ne 0) { throw 'Creating draft and staging release assets failed' }
+            gh release edit $tag --draft=false --latest
+            if ($LASTEXITCODE -ne 0) { throw 'Publishing the prepared release draft failed' }
+        }
         Write-Host "published $tag"
     } else {
         Write-Host '(드라이런: -Publish 없이 게시하지 않았습니다.)'

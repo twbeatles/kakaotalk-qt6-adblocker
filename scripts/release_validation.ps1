@@ -31,11 +31,13 @@ function Assert-ReleaseArtifacts([string]$Version, [string]$Exe, [string]$Helper
 
 function Assert-ReleasePublishSource([string]$RepoRoot, [string]$Version, [string]$Branch) {
     Assert-ReleaseVersion $Version
-    $actual = & git -C $RepoRoot branch --show-current
+    # git의 stderr 경고가 'Stop'과 만나 게이트를 중단시키지 않게 내린다.
+    # 실패 검출은 $LASTEXITCODE로 유지한다 (호출부와 같은 패턴).
+    $actual = & { $ErrorActionPreference = 'Continue'; git -C $RepoRoot branch --show-current }
     if ($LASTEXITCODE -ne 0 -or "$actual".Trim() -ne $Branch) {
         throw "Publish must run on branch '$Branch' (current: '$actual')."
     }
-    $dirty = & git -C $RepoRoot status --porcelain --untracked-files=normal
+    $dirty = & { $ErrorActionPreference = 'Continue'; git -C $RepoRoot status --porcelain --untracked-files=normal }
     if ($LASTEXITCODE -ne 0 -or $dirty) {
         throw 'Publish requires a clean, reviewed commit. Prepare without -Publish, review and commit the changes first.'
     }

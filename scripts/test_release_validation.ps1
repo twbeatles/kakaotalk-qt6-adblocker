@@ -21,13 +21,22 @@ Expect-ReleaseFailure { Assert-ArtifactVersion '1.2.4' '1.2.2.0' 'old helper' } 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $fixture = Join-Path $repoRoot ('target/release-validation-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $fixture -Force | Out-Null
-& git -C $fixture init --quiet -b main
-if ($LASTEXITCODE -ne 0) { throw 'fixture git init failed' }
+# git의 stderr 경고(CRLF 등)가 'Stop'과 만나 픽스처 준비를 중단시키지 않게
+# 내린다. 실패 검출은 $LASTEXITCODE로 유지한다 (new_release.ps1과 같은 패턴).
+& {
+    $ErrorActionPreference = 'Continue'
+    & git -C $fixture init --quiet -b main
+    if ($LASTEXITCODE -ne 0) { throw 'fixture git init failed' }
+}
 [IO.File]::WriteAllText((Join-Path $fixture 'Cargo.toml'), "[workspace.package]`nversion = `"1.2.3`"`n")
 [IO.File]::WriteAllText((Join-Path $fixture 'update.json'), '{"payload":{"version":"1.2.3","tag":"v1.2.3","expires_at":"2031-01-01T00:00:00Z"}}')
-& git -C $fixture add Cargo.toml update.json
-& git -C $fixture -c user.name=fixture -c user.email=fixture@example.invalid commit --quiet -m fixture
-if ($LASTEXITCODE -ne 0) { throw 'fixture commit failed' }
+& {
+    $ErrorActionPreference = 'Continue'
+    & git -C $fixture add Cargo.toml update.json
+    if ($LASTEXITCODE -ne 0) { throw 'fixture git add failed' }
+    & git -C $fixture -c user.name=fixture -c user.email=fixture@example.invalid commit --quiet -m fixture
+    if ($LASTEXITCODE -ne 0) { throw 'fixture commit failed' }
+}
 Assert-ReleasePublishSource $fixture '1.2.3' 'main'
 Expect-ReleaseFailure { Assert-ReleasePublishSource $fixture '1.2.4' 'main' } 'committed workspace version'
 Expect-ReleaseFailure { Assert-ReleasePublishSource $fixture '1.2.3' 'other' } 'branch'

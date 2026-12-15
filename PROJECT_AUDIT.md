@@ -929,5 +929,15 @@ E-04 실기와 핀 현행화는 다음 릴리스 절차·관찰 항목으로 남
 `cargo clippy --workspace --all-targets -- -D warnings` 통과. 사용자 상주
 인스턴스(pid 7096)는 작업 전후로 정상 실행 중임을 확인했다 (중단·조작 없음).
 E-04 실기·증거 커밋은 별도 수행했다 (2026-12-15 PASS,
-`evidence/public/reflow-2026-12-15.json`). 미수행: 프로파일 핀 현행화(관찰),
-`sign_update` 예제(관련 변경 없음).
+`evidence/public/reflow-2026-12-15.json`). `sign_update` 예제 4건 통과.
+프로파일 핀 현행화는 관찰 항목으로 남긴다
+(플레이북 §1 정상 케이스: 서명 유지 + 구조 불변이면 손대지 않음).
+
+릴리스: `v0.1.14` 게시 완료
+([릴리스](https://github.com/twbeatles/kakaotalk-qt6-adblocker/releases/tag/v0.1.14)).
+게시 중 `new_release.ps1`의 `git push` 단계가 git의 stderr 진행 출력을
+실패로 오판해 중단됐으나 태그는 정상 반영됐고, 수동 게시 경로로 초안 생성·
+공개·공개 다운로드 해시 대조까지 마쳤다. 같은 stderr/`Stop` 패턴을
+`new_release.ps1` 게시 블록·`release_validation.ps1`·
+`test_release_validation.ps1` 픽스처 준비에 동일 패턴으로 수정했고,
+픽스처 스위트 PASS를 확인했다 (원인: 기기 `core.autocrlf=true`).
