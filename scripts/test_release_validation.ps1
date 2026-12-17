@@ -19,6 +19,25 @@ Expect-ReleaseFailure { Assert-ArtifactVersion '1.2.4' '1.2.3.0' 'old app' } 'do
 Expect-ReleaseFailure { Assert-ArtifactVersion '1.2.4' '1.2.2.0' 'old helper' } 'does not match'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
+
+$expiryFixtureDir = Join-Path $repoRoot ('target/release-expiry-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $expiryFixtureDir -Force | Out-Null
+function New-ExpiryManifest([string]$Name, [string]$ExpiresAt) {
+    if ($ExpiresAt) {
+        $body = '{"payload":{"version":"1.2.3","tag":"v1.2.3","expires_at":"' + $ExpiresAt + '"}}'
+    } else {
+        $body = '{"payload":{"version":"1.2.3","tag":"v1.2.3"}}'
+    }
+    $path = Join-Path $expiryFixtureDir $Name
+    [IO.File]::WriteAllText($path, $body)
+    return $path
+}
+Expect-ReleaseFailure { Assert-UpdateManifestExpiry (New-ExpiryManifest 'expired.json' '2000-01-01T00:00:00Z') } 'expired'
+Expect-ReleaseFailure { Assert-UpdateManifestExpiry (New-ExpiryManifest 'bad.json' 'not-a-date') } 'RFC3339'
+Assert-UpdateManifestExpiry (New-ExpiryManifest 'ok.json' '2031-01-01T00:00:00Z')
+Assert-UpdateManifestExpiry (New-ExpiryManifest 'missing.json' '')
+Assert-UpdateManifestExpiry (Join-Path $repoRoot 'update.json')
+Remove-Item -Recurse -Force -LiteralPath $expiryFixtureDir
 $fixture = Join-Path $repoRoot ('target/release-validation-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $fixture -Force | Out-Null
 # git의 stderr 경고(CRLF 등)가 'Stop'과 만나 픽스처 준비를 중단시키지 않게

@@ -56,6 +56,16 @@ impl WatchSession {
         let tray_mode = cli.tray || !has_console;
         let _ = has_console;
         let paths = qt6_app::config::runtime_paths();
+        // 크래시 잔재 tmp 청소: 원자 저장 실패분이 쌓이지 않게 상주 시작 시
+        // 1회 치운다. 판독 경로는 고정 파일명만 보므로 잔재 오독은 없다
+        // (ISSUE-031). 읽기 전용 진단(`--self-check` 등)에서는 호출하지 않는다.
+        let swept_tmps = qt6_app::update::sweep_stale_appdata_tmps(&paths.appdata_dir);
+        if swept_tmps > 0 {
+            qt6_app::log::log_event(
+                &paths.log_file,
+                &format!("startup swept {swept_tmps} stale atomic tmp file(s)"),
+            );
+        }
         // 세션 헤더: 문의 대응 시 시점·모드·프로파일을 한 줄로 확인한다 (경로·창 제목 없음).
         qt6_app::log::log_event(
             &paths.log_file,

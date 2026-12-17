@@ -50,3 +50,24 @@ function Assert-ReleasePublishSource([string]$RepoRoot, [string]$Version, [strin
         throw 'Committed manifest does not describe the requested release.'
     }
 }
+
+# Manifest expiry gate. Missing expires_at passes (runtime treats it as
+# non-expiring); a present value must be valid UTC RFC3339 and in the
+# future, otherwise the update channel fails closed. Warn under 90 days.
+function Assert-UpdateManifestExpiry([string]$ManifestPath) {
+    $manifest = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $expiresAt = $manifest.payload.expires_at
+    if (-not $expiresAt) { return }
+    try {
+        $expiry = [DateTime]::Parse($expiresAt, $null, [Globalization.DateTimeStyles]::RoundtripKind)
+    } catch {
+        throw "Update manifest expiry is not valid UTC RFC3339: $expiresAt"
+    }
+    $remaining = $expiry.ToUniversalTime() - [DateTime]::UtcNow
+    if ($remaining.TotalSeconds -le 0) {
+        throw "Update manifest expired at $expiresAt. Renew via scripts/new_release.ps1."
+    }
+    if ($remaining.TotalDays -lt 90) {
+        Write-Warning "Update manifest expires in $([int]$remaining.TotalDays) days ($expiresAt). Renew soon."
+    }
+}

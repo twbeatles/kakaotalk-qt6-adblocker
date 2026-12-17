@@ -28,4 +28,4 @@ pub use helper::{
 pub use launch::launch_pending_recovery;
 pub use launch::{apply_update, discard_staged, launch_helper, prepare_update};
 pub use lock::{end_update, try_begin_update, update_in_progress};
-pub use sweep::{sweep_stale_install_temps, sweep_stale_staging};
+pub use sweep::{sweep_stale_appdata_tmps, sweep_stale_install_temps, sweep_stale_staging};

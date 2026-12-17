@@ -23,7 +23,7 @@ pub use staging::launch_pending_recovery;
 pub use staging::{
     UpdaterSource, apply_update, discard_staged, embedded_updater_available, end_update,
     ensure_staged_helper, helper_source, launch_helper, prepare_update, relaunch_args_from,
-    resolve_helper, stage_helper, sweep_stale_install_temps, sweep_stale_staging, try_begin_update,
-    unique_staging_path, unix_now, update_in_progress,
+    resolve_helper, stage_helper, sweep_stale_appdata_tmps, sweep_stale_install_temps,
+    sweep_stale_staging, try_begin_update, unique_staging_path, unix_now, update_in_progress,
 };
 pub use version::{is_newer, version_tuple};
