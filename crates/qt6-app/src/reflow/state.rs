@@ -123,6 +123,26 @@ fn prune_stale_with(
     fs::remove_file(control_dir_for(appdata).join("qt-reflow-state.json")).is_ok()
 }
 
+/// 헬퍼가 스스로 끝내며 남긴 실패 상태 (홀딩 중인 헬퍼가 없다).
+/// `APPLIED_EXPERIMENT`·`APPLY_PENDING`은 홀딩·적용 도중 끊긴 흔적이라 제외한다.
+pub const SETTLED_FAILURE_STATES: [&str; 2] = ["RESTORE_FAILED", "REIDENTIFY_REQUIRED"];
+
+/// 같은 카카오톡 세대(PID + 시작 시각)에 남은 확정 실패 잔재인가.
+///
+/// 절전 복귀·재로그인 뒤 카카오톡이 메인 콘텐츠를 다시 만들면 우리 Loader가
+/// 사라진 채 복원이 거부되어 이 잔재가 남는다. 카카오톡 재시작까지 기다리지
+/// 않고 재적용을 시도해도 안전하다: 헬퍼는 적용 전 inspect에서 Loader가 숨겨져
+/// 있거나(소유권 없는 숨김) 후보가 모호하면 Qt 속성을 바꾸지 않고 거부하고,
+/// 그때 이 잔재는 그대로 남는다. 재시도는 일반 백오프·한도를 따른다.
+pub fn settled_failure_for_generation(appdata: &Path, pid: u32, start: u64) -> bool {
+    let Some((_, status)) = unclean_shutdown_info(appdata) else {
+        return false;
+    };
+    SETTLED_FAILURE_STATES.contains(&status.as_str())
+        && start != 0
+        && residue_target(appdata) == Some((pid, Some(start)))
+}
+
 /// Preserve an earlier recovery failure even after the child handle is gone.
 pub fn confirm_restore(appdata: &Path, result: Result<(), String>) -> Result<(), String> {
     result.and_then(|()| match unclean_shutdown_info(appdata) {
@@ -333,6 +353,57 @@ mod tests {
         )
         .unwrap();
         dir
+    }
+
+    fn appdata_with_generation(status: &str, pid: u32, start: Option<u64>) -> PathBuf {
+        let dir = appdata_with_target(status, pid);
+        let mut state =
+            serde_json::json!({"session_id": "s-1", "status": status, "target_pid": pid});
+        if let Some(start) = start {
+            state["target_start"] = start.into();
+        }
+        fs::write(
+            control_dir_for(&dir).join("qt-reflow-state.json"),
+            state.to_string(),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn settled_failure_is_retryable_only_for_the_same_generation() {
+        const PID: u32 = 20348;
+        const START: u64 = 134_420_251_076_939_582;
+        for status in SETTLED_FAILURE_STATES {
+            let dir = appdata_with_generation(status, PID, Some(START));
+            assert!(settled_failure_for_generation(&dir, PID, START), "{status}");
+            // 다른 PID·다른 세대·시작 시각 불명은 재시도하지 않는다.
+            assert!(!settled_failure_for_generation(&dir, PID + 1, START));
+            assert!(!settled_failure_for_generation(&dir, PID, START + 1));
+            assert!(!settled_failure_for_generation(&dir, PID, 0));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        let dir = appdata_with_generation("RESTORE_FAILED", PID, None);
+        assert!(!settled_failure_for_generation(&dir, PID, START));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn interrupted_hold_or_apply_is_not_a_settled_failure() {
+        // 홀딩·적용 도중 끊긴 흔적과 정상 종료·미래 상태는 대상이 아니다.
+        for status in [
+            "APPLIED_EXPERIMENT",
+            "APPLY_PENDING",
+            "MIGRATING",
+            "RESTORED",
+        ] {
+            let dir = appdata_with_generation(status, 7, Some(9));
+            assert!(!settled_failure_for_generation(&dir, 7, 9), "{status}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        let missing =
+            std::env::temp_dir().join(format!("qt6adb-settled-none-{}", std::process::id()));
+        assert!(!settled_failure_for_generation(&missing, 7, 9));
     }
 
     #[test]

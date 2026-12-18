@@ -1,0 +1,7 @@
+{
+  "evidence_id": "LIVE-QML-REFLOW-2026-12-18",
+  "target_version": "26.11.0.552",
+  "target_sha256": "9e227efbed7827215564d8a82f59222d7d8eecd9c53ba82ae82d520cafc672bc",
+  "verdict": "HIDDEN_CLEAN",
+  "observed_at": "2026-12-18T13:29:48+09:00"
+}

@@ -15,7 +15,7 @@
 | 저장 오류 | 설정 실패는 트레이 상태·알림/로그. 저널 실패는 알림·종료 코드, 레거시 적용 후 저장 실패 시 복원 시도·추가 적용 중단 | 설정 실패 상태 노출, 기존 apply/restore 및 저널 회귀 |
 | update readiness | main 맨 앞 신호 제거, 세션 초기화 뒤 event loop 직전 신호. 타깃 부재/미검증은 정상 대기/관찰 상태로 허용 | 잘못된 프로파일로 실제 앱 초기화가 실패하면 ready 파일이 생성되지 않음. 기존 helper readiness/rollback 통합 테스트 |
 | native 부분 성공 | payload는 변경 직전 Loader 소유권을 결과 블록에 기록. readback/사후 측정 실패 시 가능한 경우 restore tail 사용 | payload_selftest: 실제 dispatcher/validator + 합성 Qt API, 적용·복원 왕복/변경 후 오류/Loader 교체/비소유 은닉 거부 |
-| 복원 확인 | 소유권 없는 이미 숨겨진 Loader는 인수하지 않음. 복원 후 inspect/포인터/visibility 확인 실패는 RESTORE_FAILED. 실패·재식별 잔재도 다음 시작에서 경고 | payload fixture와 비정상 종료 상태 테스트. 실제 QML 레이아웃 검증은 별도 |
+| 복원 확인 | 소유권 없는 이미 숨겨진 Loader는 인수하지 않음. 복원 후 inspect/포인터/visibility 확인 실패는 RESTORE_FAILED. 실패·재식별 잔재도 다음 시작에서 경고. 2026-12-18: 같은 세대의 `RESTORE_FAILED`·`REIDENTIFY_REQUIRED`는 적용 전 게이트로 재시도 (ISSUE-032) | payload fixture와 비정상 종료 상태 테스트. 실제 QML 레이아웃 검증은 별도 |
 | CI/개발 검사 | native 빌드에 새 Windows fixtures 포함, Rust에 번들 해시 정합 검사, CI release build 추가. dev_check는 단계 실패 즉시 중단 | native 빌드, embedded_runtime_matches_the_current_build_artifact, PowerShell parser, 실제 release build |
 | 문서 | 리플로우/레거시 안전 정책 구분, 무조건적 복원 보장 제거, stable은 이동 채널임을 명시, 구버전 저널 복구 안내 | README, QT6_QUALITY_GATES, ARCHITECTURE_AND_HANDOFF_PLAN, RELEASE 갱신 |
 

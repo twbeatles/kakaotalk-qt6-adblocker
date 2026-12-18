@@ -33,6 +33,12 @@ fn runtime_log_tail(control_dir: &Path, max_chars: usize) -> Option<String> {
     Some(tail.chars().take(max_chars).collect())
 }
 
+/// 헬퍼가 메인 콘텐츠 없는 화면(잠금·로그인)이라 거부했는가.
+/// 네이티브 `validate.c`의 `no-main-content` 사유와 동기화한다.
+pub fn main_content_absent(error: &str) -> bool {
+    error.contains("validate:ambiguous:no-main-content")
+}
+
 /// 헬퍼 종료 보고: exit 코드 + `runtime.log` 단서 + 로그 폴더 안내.
 /// 풍선(`szInfo` 256 wchar)에서 잘리더라도 앱 로그에는 전체가 남는다.
 pub(crate) fn describe_helper_exit(control_dir: &Path, code: impl std::fmt::Display) -> String {
@@ -75,6 +81,22 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("reflow-runtime/runtime.log"), "{message}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lock_screen_refusal_is_recognized_from_the_helper_tail() {
+        let dir = control_with_runtime_log(
+            "initial inspect refused (status 2 json_len=90 nodes=0 incomplete=0)\n\
+             {\"refusal\":2,\"stage\":\"validate:ambiguous:no-main-content:n=145:loader=-1x-1:mainw=-1\"}\n",
+        );
+        let message = describe_helper_exit(&control_dir_for(&dir), "exit code: 1");
+        assert!(main_content_absent(&message), "{message}");
+        // 중복 후보 같은 일반 모호성·다른 실패는 대기로 보지 않는다.
+        assert!(!main_content_absent(
+            "{\"refusal\":2,\"stage\":\"validate:ambiguous::n=2314:loader=-1x-1:mainw=-1\"}"
+        ));
+        assert!(!main_content_absent("Expected one verified main window"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

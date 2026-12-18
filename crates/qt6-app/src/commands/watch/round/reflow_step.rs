@@ -11,12 +11,17 @@ pub const MAIN_WINDOW_TITLE: &str = "카카오톡";
 /// 메인 창이 아직 화면에 없을 때의 상태 문구 (실패가 아니다).
 pub const MAIN_WINDOW_WAIT_STATUS: &str = "카카오톡 창이 열리면 하단 광고 영역을 정리합니다";
 
+/// `WS_MINIMIZE`: 최소화된 창 (가시성 플래그는 그대로 켜져 있다).
+const WS_MINIMIZE: u32 = 0x2000_0000;
+
 /// 화면에 보이는 카카오톡 메인 창 수.
 ///
 /// 헬퍼의 판정(소유자 없는 최상위 · 제목 `카카오톡` · 클래스 `Qt6…QWindowIcon`)에
 /// 가시성을 더한다. 로그인 자동 시작(`-bystartup`) 직후 카카오톡은 창 없이
 /// 알림 영역에만 떠 있어, 이때 헬퍼를 띄우면 "Expected one verified main
 /// window"로 실패하고 재시도 백오프를 헛되이 소진했다.
+/// 최소화된 창도 제외한다: Qt가 레이아웃을 갱신하지 않아 적용 후 지오메트리
+/// 검증이 매번 실패하고 재시도 한도를 소진했다 (창을 되살리면 바로 적용된다).
 pub fn visible_main_window_count(backend: &impl qt6_win32::Win32Backend, pid: u32) -> usize {
     backend
         .enum_top_windows()
@@ -26,6 +31,7 @@ pub fn visible_main_window_count(backend: &impl qt6_win32::Win32Backend, pid: u3
             w.pid == pid
                 && w.owner == 0
                 && w.visible
+                && w.style & WS_MINIMIZE == 0
                 && w.title == MAIN_WINDOW_TITLE
                 && w.class_name.starts_with("Qt6")
                 && w.class_name.ends_with("QWindowIcon")
@@ -53,9 +59,23 @@ pub fn run_reflow_step(session: &mut WatchSession, menu_round: bool) {
         let live = qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE);
         if !qt6_app::reflow::prune_superseded_stale_state(&session.paths.appdata_dir, live.as_ref())
         {
-            session.last_status =
-                "이전 레이아웃 복원을 확인하지 못했습니다. 카카오톡을 재시작하세요.".to_string();
-            return;
+            // 같은 세대의 확정 실패(절전 복귀 뒤 메인 콘텐츠 재생성 등)는 헬퍼의
+            // 적용 전 게이트(숨겨진 Loader·모호한 후보 거부)에 맡겨 다시 시도한다.
+            if qt6_app::reflow::settled_failure_for_generation(
+                &session.paths.appdata_dir,
+                session.pid,
+                session.start,
+            ) {
+                qt6_app::log::log_event(
+                    &session.paths.log_file,
+                    "reflow: 같은 카카오톡의 이전 복원 실패 잔재 · 적용 전 검증으로 재시도",
+                );
+            } else {
+                session.last_status =
+                    "이전 레이아웃 복원을 확인하지 못했습니다. 카카오톡을 재시작하세요."
+                        .to_string();
+                return;
+            }
         }
     }
     let was_holding = session.reflow.is_holding();
@@ -114,10 +134,37 @@ pub fn run_reflow_step(session: &mut WatchSession, menu_round: bool) {
                 }
             }
         }
+        Err(error)
+            if qt6_app::reflow::main_content_absent(&error)
+                && session.reflow_retry.on_absent(now) =>
+        {
+            record_main_content_absent(session)
+        }
         Err(error) => record_reflow_failure(session, &error, now),
     }
     if menu_round && let Some((t, _)) = &session.tray {
         t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
+    }
+}
+
+/// 메인 콘텐츠가 없는 화면(카카오톡 잠금·로그인 등)일 때의 상태 문구.
+pub const MAIN_CONTENT_ABSENT_STATUS: &str =
+    "카카오톡 메인 화면이 아닙니다 (잠금·로그인 등) · 화면이 돌아오면 다시 정리합니다";
+
+/// 메인 콘텐츠 부재 대기 기록 (실패로 세지 않는다, [`qt6_app::reflow::ABSENT_RECHECK`]
+/// 뒤 다시 확인). 로그는 연속 부재의 첫 번째에만 남긴다.
+#[cfg(windows)]
+fn record_main_content_absent(session: &mut WatchSession) {
+    let _ = session.stop_reflow();
+    session.last_status = MAIN_CONTENT_ABSENT_STATUS.to_string();
+    if session.reflow_retry.absent_streak() == 1 {
+        qt6_app::log::log_event(
+            &session.paths.log_file,
+            &format!(
+                "reflow: 메인 콘텐츠 없음(잠금·로그인 등) · {}초마다 다시 확인",
+                qt6_app::reflow::ABSENT_RECHECK.as_secs()
+            ),
+        );
     }
 }
 
@@ -209,6 +256,16 @@ mod tests {
         fake.add_window(window(1, 42, MAIN_WINDOW_TITLE, CLASS, false, 0), vec![]);
         use qt6_win32::Win32Backend as _;
         fake.hide_window(1).unwrap();
+        assert_eq!(visible_main_window_count(&fake, 42), 0);
+    }
+
+    #[test]
+    fn minimized_main_window_is_not_counted() {
+        // 최소화된 창은 보이는 상태지만 레이아웃이 갱신되지 않는다.
+        let mut fake = FakeWin32::default();
+        let mut minimized = window(1, 42, MAIN_WINDOW_TITLE, CLASS, true, 0);
+        minimized.style = WS_MINIMIZE;
+        fake.add_window(minimized, vec![]);
         assert_eq!(visible_main_window_count(&fake, 42), 0);
     }
 

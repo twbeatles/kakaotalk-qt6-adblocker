@@ -17,11 +17,12 @@ pub mod retry;
 pub mod runtime;
 pub mod state;
 
+pub use diagnosis::main_content_absent;
 pub use protocol::{REFLOW_PROTOCOL, bundled_helper_available};
-pub use retry::{RETRY_DELAYS, RETRY_STABLE_RESET, ReflowRetry};
+pub use retry::{ABSENT_LIMIT, ABSENT_RECHECK, RETRY_DELAYS, RETRY_STABLE_RESET, ReflowRetry};
 pub use runtime::{FORCED_CLOSE_WAIT, ImagePins, RESTORE_WAIT, ReflowRuntime};
 pub use state::{
     CLEAN_FINAL_STATES, STATE_LOADER_REPLACED, confirm_restore, detect_unclean_shutdown,
-    nudge_stale_helper_to_restore, prune_superseded_stale_state, stale_target_pid, stop_requested,
-    unclean_shutdown_info,
+    nudge_stale_helper_to_restore, prune_superseded_stale_state, settled_failure_for_generation,
+    stale_target_pid, stop_requested, unclean_shutdown_info,
 };

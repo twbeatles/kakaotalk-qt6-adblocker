@@ -20,6 +20,15 @@ pub const RETRY_DELAYS: [Duration; 5] = [
 /// 무한 재시도가 되지 않게 "안정"의 기준을 둔다.
 pub const RETRY_STABLE_RESET: Duration = Duration::from_secs(120);
 
+/// 메인 콘텐츠가 없는 화면(카카오톡 잠금·로그인, 절전 복귀 직후 재구성)에서
+/// 다시 확인하는 간격. 실패 예산을 쓰지 않는다: 잠금이 길어도 한도에 걸려
+/// 멈추지 않고, 사용자가 잠금을 풀면 곧 다시 정리된다.
+pub const ABSENT_RECHECK: Duration = Duration::from_secs(30);
+
+/// 메인 콘텐츠 부재가 이 횟수(약 2시간)를 넘게 이어지면 일반 실패로 센다.
+/// QML 구조 변경 같은 영구 원인을 대기로 영원히 덮지 않기 위해서다.
+pub const ABSENT_LIMIT: u32 = 240;
+
 /// 레이아웃 정리 재시도 정책 (순수 상태, 시각 주입으로 테스트한다).
 ///
 /// 헬퍼 종료·초기화 실패는 GUI 지연처럼 일시적일 수 있으므로 즉시 영구
@@ -30,6 +39,8 @@ pub struct ReflowRetry {
     failures: u32,
     next_at: Option<Instant>,
     applied_since: Option<Instant>,
+    /// 연속 메인 콘텐츠 부재 확인 수 (실패 횟수와 별개).
+    absent: u32,
 }
 
 impl ReflowRetry {
@@ -50,6 +61,7 @@ impl ReflowRetry {
     /// 적용 유지 확인. 안정 기준을 넘기면 실패 이력을 지운다.
     pub fn on_success(&mut self, now: Instant) {
         self.next_at = None;
+        self.absent = 0;
         let since = *self.applied_since.get_or_insert(now);
         if now.duration_since(since) >= RETRY_STABLE_RESET {
             self.failures = 0;
@@ -70,6 +82,25 @@ impl ReflowRetry {
                 None
             }
         }
+    }
+
+    /// 메인 콘텐츠 부재 기록. 대기로 흡수했으면 `true`([`ABSENT_RECHECK`] 뒤
+    /// 다시 확인), 한도를 넘었으면 부재 횟수를 비우고 `false`를 돌려준다
+    /// (호출자가 일반 실패로 기록한다).
+    pub fn on_absent(&mut self, now: Instant) -> bool {
+        self.applied_since = None;
+        self.absent = self.absent.saturating_add(1);
+        if self.absent > ABSENT_LIMIT {
+            self.absent = 0;
+            return false;
+        }
+        self.next_at = Some(now + ABSENT_RECHECK);
+        true
+    }
+
+    /// 연속 부재 확인 수 (첫 부재만 로그에 남기는 데 쓴다).
+    pub fn absent_streak(&self) -> u32 {
+        self.absent
     }
 
     /// 명시적 재적용·타깃 재시작: 이력 없이 새로 시작한다.
@@ -97,6 +128,28 @@ mod tests {
         assert!(!retry.due(t0 + Duration::from_secs(86_400)));
         retry.reset();
         assert!(retry.due(t0) && retry.failures() == 0);
+    }
+
+    #[test]
+    fn absent_main_content_waits_without_spending_the_failure_budget() {
+        let t0 = Instant::now();
+        let mut retry = ReflowRetry::default();
+        retry.on_failure(t0);
+        for i in 1..=ABSENT_LIMIT {
+            assert!(retry.on_absent(t0), "absent #{i}");
+            assert!(!retry.due(t0));
+            assert!(retry.due(t0 + ABSENT_RECHECK));
+        }
+        // 오래 잠겨 있어도 실패 횟수는 그대로라 한도에 걸려 멈추지 않는다.
+        assert_eq!(retry.failures(), 1);
+        assert!(!retry.halted());
+        // 한도를 넘으면 일반 실패로 넘기고 부재 횟수를 비운다.
+        assert!(!retry.on_absent(t0));
+        assert_eq!(retry.absent_streak(), 0);
+        // 성공하면 부재 이력도 지운다.
+        assert!(retry.on_absent(t0));
+        retry.on_success(t0);
+        assert_eq!(retry.absent_streak(), 0);
     }
 
     #[test]

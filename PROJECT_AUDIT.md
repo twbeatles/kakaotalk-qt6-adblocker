@@ -82,6 +82,35 @@ CodeGraph CLI를 우선 사용했다. `codegraph status` 기준 인덱스는 파
 - 회귀 테스트: 격리 폴더에 가짜 잔재(`qt6_settings.tmp-999999-0`, 25시간 전 mtime) 1개와 신선한 tmp 1개를 두고 청소 함수를 호출한 뒤, 오래된 것만 사라지고 설정 판독이 정상임을 단언한다. mtime 조작은 `filetime` 의존 없이 표준 라이브러리만으로 어려우므로, 테스트용 주입(시각 매개변수) 또는 잔재 판정 함수의 순수 분리를 권장한다.
 - 조치 (2026-12-17): `sweep_stale_appdata_tmps`를 `update::staging::sweep`에 추가하고 `WatchSession::begin`에서 상주 시작 시 1회 호출한다(읽기 전용 진단에서는 호출하지 않음). 이름 판정(`is_atomic_tmp`)과 스윕 동작을 분리해 각각 회귀 테스트했다. 전 스위트·fmt·clippy 통과.
 
+### [ISSUE-032] 절전 복귀 뒤 복원 실패 잔재로 차단이 카카오톡 재시작까지 멈춘다
+
+- 위치: [injector.c](native/reflow/injector.c) 홀딩 루프·`restore_tail`, [reflow_step.rs](crates/qt6-app/src/commands/watch/round/reflow_step.rs) 잔재 가드
+- 심각도: Medium (광고 차단이 조용히 멈추고 수동 조치가 필요)
+- 신뢰도: Confirmed (실사용 로그 2026-12-18)
+- 경위: 12:42 Modern Standby 진입, 13:09:22 복귀. 13:10:18 홀딩 헬퍼의 `OP_MAINTAIN`이 소유 Loader 계보 상실을 보고했다. 직후 단 1회 시도한 `OP_RESTORE`가 재구성 중인 트리에서 `RES_STALE`이 아닌 사유로 거부되어 `RESTORE_FAILED`가 확정됐다. 같은 PID가 살아 있으면 잔재 가드가 재적용을 막으므로 "카카오톡을 재시작하세요" 상태로 고정됐다. 재조사 시점의 inspect는 정상 트리와 새로 보이는 `bannerLoader`를 보였다. 즉 숨겨진 채 남은 Loader가 없었다.
+- 정적 근거(REA): `KakaoTalkUI.exe`는 Themida로 패킹되어 QML 본문은 볼 수 없다. `appUI.onlineMain` 모듈에 `LockModeView`와 `MainWindowContent`가 형제 타입으로 등록되어 있어 잠금 화면 전환 중 메인 콘텐츠가 재생성된다는 가설과 맞는다. 확정 근거는 아니다.
+- 부수 결함: 헬퍼 stdout이 파일 버퍼링되어 stderr 진단보다 늦게 기록됐다. 그 결과 호스트가 인용하는 runtime.log 마지막 줄이 "Holding native QML reflow…"가 되어 실제 사유가 가려졌다. maintain·restore 거부 사유도 남지 않았다.
+- 조치 (2026-12-18):
+  1. 계보 상실 경로에서만 복원을 최대 8초(1초 간격) 재시도한다(`RESTORE_SETTLE_MS`, 호스트 `RESTORE_WAIT` 15초 미만). 메인 HWND가 재생성됐으면 대상의 유일한 메인 창으로 재시도한다. 복원 대상은 여전히 소유 Loader 포인터 하나뿐이다. 대상 종료 시 `TARGET_DETACHED`로 끝낸다.
+  2. 거부 블록(구조 단계명만 포함)을 stderr에 남기고 stdout을 즉시 flush한다.
+  3. 같은 세대(PID + 시작 시각)의 `RESTORE_FAILED`·`REIDENTIFY_REQUIRED` 잔재는 헬퍼의 적용 전 게이트에 맡겨 재시도한다(`settled_failure_for_generation`). 게이트는 숨겨진 Loader가 남아 있거나 후보가 모호하면 Qt 속성을 쓰지 않고 거부한다. `APPLIED_EXPERIMENT`·`APPLY_PENDING` 잔재는 종전대로 재시작을 안내한다.
+- 회귀 테스트: `settled_failure_is_retryable_only_for_the_same_generation`, `interrupted_hold_or_apply_is_not_a_settled_failure`.
+- 미검증: 실제 절전·복귀 사이클에서 재시도 경로가 `LOADER_REPLACED`로 끝나는지는 실기 미실행(NOT_RUN)이다.
+
+### [ISSUE-033] 메인 콘텐츠 없는 화면(잠금·로그인)이 길어지면 재시도 한도를 소진해 멈춘다
+
+- 위치: [validate.c](native/reflow/validate.c), [retry.rs](crates/qt6-app/src/reflow/retry.rs)
+- 심각도: Medium / 신뢰도: Confirmed (코드 경로. 12-17 로그의 `validate:ambiguous::n=145`가 같은 형태)
+- 문제: `mainWindowContent`가 아예 없는 화면도 중복 후보와 똑같이 `RES_AMBIGUOUS`로 거부됐다. 이 경우도 실패 예산을 써서 5→15→60→300→900초 뒤 멈췄으므로, 약 21분 넘는 잠금은 수동 재적용이 필요했다.
+- 조치 (2026-12-18): 메인 콘텐츠가 0개면 사유를 `no-main-content`로 구분한다(`--test-gates` 9·10번 케이스). 호스트는 이를 실패로 세지 않고 30초 간격으로 다시 확인한다(`ABSENT_RECHECK`). 약 2시간(`ABSENT_LIMIT` 240회) 넘게 이어지면 구조 변경 신호로 보고 일반 실패로 센다. 회귀 테스트: `absent_main_content_waits_without_spending_the_failure_budget`, `lock_screen_refusal_is_recognized_from_the_helper_tail`.
+
+### [ISSUE-034] 최소화된 카카오톡에 적용을 시도해 재시도 한도를 소진한다
+
+- 위치: [reflow_step.rs](crates/qt6-app/src/commands/watch/round/reflow_step.rs) `visible_main_window_count`
+- 심각도: Low~Medium / 신뢰도: Confirmed (2026-12-18 실기 재현)
+- 문제: 최소화된 창도 `IsWindowVisible`이 참이라 헬퍼가 기동됐다. 최소화 중에는 Qt가 레이아웃을 갱신하지 않아 적용 후 지오메트리 검증이 매번 실패한다("Reflow geometry verification failed"). 기존 v0.1.15 헬퍼로도 같은 결과를 재현해 회귀가 아님을 확인했다.
+- 조치 (2026-12-18): `WS_MINIMIZE` 메인 창은 표시 전 창과 같이 대기한다(실패로 세지 않음). 회귀 테스트: `minimized_main_window_is_not_counted`.
+
 ### 준수 확인된 보호 장치 (이슈로 올리지 않은 항목)
 
 이슈 수를 늘리지 않기 위해, 의심 후보였으나 코드·테스트로 반증된 항목은 결과만 기록한다. `Engine::apply`의 선기록(write-ahead)은 창 단위로 저장 성공 뒤에만 은닉하고, 저장 실패 시 해당 창 이전 상태로 메모리를 되돌린 뒤 라운드를 중단한다. 디스크와 메모리가 어긋나 다음 저장이 덮어쓰는 누수 경로는 없다. 레거시 상주 경로는 저널 오류 시 세션을 중단(`suspended`)시켜 오염된 메모리 상태로 다음 라운드를 돌지 않는다. 중단 요청 파일은 세션 id 대조로 소비되고, 네이티브 헬퍼는 기동 시 자신과 무관한 `qt-reflow.stop` 잔재를 삭제하므로 고아 중단 파일이 다음 세션을 detach시키지 않는다. 시작프로그램 변경은 pending 파일 + 레지스트리 스냅샷 트랜잭션이라, 설정 저장과 pending 제거 사이에 죽어도 다음 실행이 변경 전후 일관 상태로 복구한다(의도한 변경이 소실될 수는 있으나 손상은 없다). 업데이트는 다운로드 시·교체 직전 2회 해시 대조, 크기 정확 일치 요구, 아티팩트 URL 고정, 만료 시각 fail-closed, 버전 비교 downgrade 거부를 모두 갖추고, 인접 헬퍼 원본은 스테이징 사본으로만 다루어 `discard_staged`가 원본을 지우지 않는다.

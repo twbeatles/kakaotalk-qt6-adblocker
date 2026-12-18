@@ -466,6 +466,29 @@ typedef struct {
  * replaced Loader is not, and is reported immediately. */
 #define MAINTAIN_MARSHAL_TOLERANCE 6
 
+/* Restore settle window after the hold loop lost the owned lineage.
+ * KakaoTalk rebuilds its main content after resume from (modern) standby
+ * or a relogin; a restore issued mid-rebuild is refused as ambiguous or
+ * incomplete even though our Loader is already gone. Retrying briefly lets
+ * the rebuilt tree report the replacement (RES_STALE) instead of leaving a
+ * sticky RESTORE_FAILED. Stays well under the host's RESTORE_WAIT (15 s). */
+#define RESTORE_SETTLE_MS 8000
+#define RESTORE_SETTLE_STEP_MS 1000
+
+static int restore_settled(int rc, const ReflowBlock *b) {
+    return (rc == RES_OK && b->status == RES_OK) || (rc == RES_STALE && b->status == RES_STALE);
+}
+
+/* Refusal blocks carry only structural stage names (no titles or chat
+ * text), so they are safe for runtime.log triage. */
+static void print_refusal(const char *what, int rc, const ReflowBlock *b) {
+    int len = (b->json_len > 0 && b->json_len < REFLOW_JSON_CAP) ? (int)b->json_len : 0;
+    if (len > 200)
+        len = 200;
+    fprintf(stderr, "%s refused (rc %d, status %d)%s%.*s\n", what, rc, b->status,
+            len > 0 ? ": " : "", len, b->json);
+}
+
 /* All helpers in this Windows session serialize by target PID, even
  * when diagnostics use a different control directory. */
 static HANDLE acquire_target_lock(DWORD pid) {
@@ -926,6 +949,8 @@ int wmain(int argc, wchar_t **argv) {
     {
         double main_w0, main_h0, content_h0;
         int failed = 0;
+        /* Set when the hold loop's maintain lost the owned lineage. */
+        int lineage_lost = 0;
         memset(&app, 0, sizeof(app));
         if (!insp.loader_visible) {
             fprintf(stderr, "Loader already hidden without ownership; restart KakaoTalk before applying\n");
@@ -992,6 +1017,7 @@ int wmain(int argc, wchar_t **argv) {
                 goto restore_and_fail;
             }
             printf("%s\n", extra);
+            fflush(stdout);
         }
         if (o.test_enforcement) {
             ReflowBlock show, maint, corrected;
@@ -1041,6 +1067,10 @@ int wmain(int argc, wchar_t **argv) {
             int marshal_misses = 0;
             SetConsoleCtrlHandler(ctrl_handler, TRUE);
             printf("Holding native QML reflow. Ctrl+C restores the Loader and detaches.\n");
+            /* stdout goes to a file (fully buffered): flush now so later
+             * stderr diagnostics stay last in runtime.log, which the host
+             * quotes as the failure reason. */
+            fflush(stdout);
             for (;;) {
                 if (g_ctrl_break || stop_for_session(o.control_dir, o.session_id))
                     break;
@@ -1069,6 +1099,8 @@ int wmain(int argc, wchar_t **argv) {
                     }
                     if (op_rc != RES_OK || !m.valid) {
                         char extra[160];
+                        lineage_lost = 1;
+                        print_refusal("maintain", op_rc, &m);
                         snprintf(extra, sizeof(extra),
                                  ",\"reason\":\"%s\"",
                                  op_rc == RES_MARSHAL_TIMEOUT ? "marshal-timeout"
@@ -1106,6 +1138,34 @@ restore_tail: {
                 goto restore_cleanup;
             }
             res_rc = run_remote_op(&sess, &res);
+            if (lineage_lost && !restore_settled(res_rc, &res)) {
+                ULONGLONG until = GetTickCount64() + RESTORE_SETTLE_MS;
+                int target_gone = 0;
+                while (!restore_settled(res_rc, &res) && !sess.unload_unsafe
+                       && GetTickCount64() < until) {
+                    DWORD wpid = 0;
+                    print_refusal("restore", res_rc, &res);
+                    if (WaitForSingleObject(target, RESTORE_SETTLE_STEP_MS) == WAIT_OBJECT_0) {
+                        target_gone = 1;
+                        break;
+                    }
+                    memset(&res, 0, sizeof(res));
+                    res.op = OP_RESTORE;
+                    /* A recreated native main window must not pin the retry to
+                     * a dead HWND: the payload then picks the target's one main
+                     * window, and restore still acts only on our exact Loader. */
+                    GetWindowThreadProcessId(hwnd, &wpid);
+                    res.hwnd = (IsWindow(hwnd) && wpid == pid) ? (uint64_t)(uintptr_t)hwnd : 0;
+                    res.loader_ptr = app.loader_ptr;
+                    res.value = 1;
+                    res_rc = run_remote_op(&sess, &res);
+                }
+                if (target_gone) {
+                    if (write_state(o.control_dir, o.session_id, ST_DETACHED, pid, target_start, NULL) != 0)
+                        failed = 1;
+                    goto restore_cleanup;
+                }
+            }
             if (res_rc == RES_STALE && res.status == RES_STALE) {
                 /* The validated live tree holds a different Loader: ours is
                  * gone and the new one was never hidden by us. */
@@ -1114,6 +1174,7 @@ restore_tail: {
                 if (write_state(o.control_dir, o.session_id, ST_REPLACED, pid, target_start, NULL) != 0)
                     failed = 1;
             } else if (res_rc != RES_OK || res.status != RES_OK) {
+                print_refusal("restore", res_rc, &res);
                 fprintf(stderr, "Restore failed; restart KakaoTalk to reset its original QML\n");
 
                 write_state(o.control_dir, o.session_id, ST_RESTORE_FAILED, pid, target_start, NULL);
@@ -1122,7 +1183,8 @@ restore_tail: {
                 Sleep(300);
                 memset(&fin, 0, sizeof(fin));
                 fin.op = OP_INSPECT;
-                fin.hwnd = (uint64_t)(uintptr_t)hwnd;
+                /* The payload echoes the main window it acted on. */
+                fin.hwnd = res.hwnd;
                 if (run_remote_op(&sess, &fin) != RES_OK || fin.status != RES_OK
                     || fin.loader_ptr != app.loader_ptr || !fin.loader_visible) {
                     fprintf(stderr, "Restore postcondition not confirmed\n");

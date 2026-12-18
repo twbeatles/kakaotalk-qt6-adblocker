@@ -41,8 +41,18 @@ int reflow_validate(const ReflowReport *report, ReflowCandidate *cand, const cha
     if (report->incomplete)
         return RES_INCOMPLETE;
     int main_i, content_i, loader_i, banner_i;
-    if (reflow_find_ids(report, &main_i, &content_i, &loader_i, &banner_i) != RES_OK)
+    if (reflow_find_ids(report, &main_i, &content_i, &loader_i, &banner_i) != RES_OK) {
+        /* No main content at all (lock/login screen, content mid-rebuild)
+         * differs from a duplicated candidate: the host waits instead of
+         * spending its failure budget. Still a refusal, never a write. */
+        int any_main = 0;
+        for (int i = 0; i < report->count; i++)
+            if (strcmp(report->nodes[i].id, "mainWindowContent") == 0)
+                any_main = 1;
+        if (!any_main && detail != NULL)
+            *detail = "no-main-content";
         return RES_AMBIGUOUS;
+    }
     const ReflowNode *main = &report->nodes[main_i];
     const ReflowNode *content = &report->nodes[content_i];
     const ReflowNode *loader = &report->nodes[loader_i];
@@ -188,5 +198,25 @@ int reflow_test_gates(void) {
     nodes[3].width = 500;
     if (reflow_validate(&report, &cand, NULL) == RES_OK)
         return 8;
+    /* no-main-content (lock/login screen) is a distinct refusal, while a
+     * duplicate candidate keeps the generic ambiguity detail. */
+    {
+        const char *detail = "";
+        canned_valid(nodes);
+        report.count = 5;
+        report.incomplete = 0;
+        strcpy(nodes[0].id, "lockModeView");
+        if (reflow_validate(&report, &cand, &detail) != RES_AMBIGUOUS
+            || strcmp(detail, "no-main-content") != 0)
+            return 9;
+        canned_valid(nodes);
+        nodes[5] = nodes[3];
+        nodes[5].ptr = 0x1500;
+        report.count = 6;
+        detail = "";
+        if (reflow_validate(&report, &cand, &detail) != RES_AMBIGUOUS || strcmp(detail, "") != 0)
+            return 10;
+        report.count = 5;
+    }
     return 0;
 }

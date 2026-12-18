@@ -18,6 +18,8 @@ QML 구조가 바뀌지 않았다면 레이아웃 정리도 계속 동작한다.
 | 트레이 "미검증 빌드, 관찰 전용" + 로그 `unverified build pid=...` | 해시 불일치 + 서명자 불신뢰 (서명 변경·exe 교체·변조 중 하나) | §3으로 |
 | 트레이 "레이아웃 정리 중단" 반복 + `layout_error` | 서명은 통과, QML 구조·지오메트리 펜스 거부 (화면 구조 변경) | §4로 |
 | `--inspect`의 `verified: true` | 검증 통과. 차단 문제는 업데이트와 무관 | 일반 이슈로 다룬다 |
+| 트레이 "카카오톡 메인 화면이 아닙니다" 지속 + runtime.log `validate:ambiguous:no-main-content` | 잠금·로그인 화면이거나, 약 2시간 넘게 이어지면 `mainWindowContent` id 변경 가능성 | 잠금 해제 후에도 계속되면 §4 |
+| 업데이트와 무관하게 절전 복귀 직후 `RESTORE_FAILED` | 메인 콘텐츠 재생성으로 소유 Loader 소실 (ISSUE-032) | v0.1.16+는 자동 재시도. 구버전은 카카오톡 재시작 |
 
 로그의 `unverified build pid=... exe=... sha256=... signer=...` 한 줄이
 새 릴리스의 핀 후보다. 해시·서명자만으로 충분하고 경로 전체는 기록하지 않는다.
