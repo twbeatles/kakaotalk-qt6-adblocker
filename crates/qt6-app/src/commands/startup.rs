@@ -16,6 +16,38 @@ pub fn startup_command_line() -> String {
     format!("\"{}\" --tray", exe.display())
 }
 
+/// 자동 실행 경로가 쉽게 끊기는 위치(다운로드·임시 폴더)에서 실행 중일 때의 안내.
+pub const VOLATILE_LOCATION_HINT: &str = "다운로드·임시 폴더에서 실행 중입니다. 폴더를 정리하면 자동 실행이 끊기니 C:\\Tools 같은 고정 폴더로 옮긴 뒤 다시 실행하세요";
+
+/// `exe`가 `roots` 중 하나의 아래에 있는가 (대소문자 무시, 경로 구성요소 단위).
+pub fn is_under_any(exe: &std::path::Path, roots: &[PathBuf]) -> bool {
+    let lower = |p: &std::path::Path| -> Vec<String> {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect()
+    };
+    let exe = lower(exe);
+    roots.iter().any(|root| {
+        let root = lower(root);
+        !root.is_empty() && exe.len() > root.len() && exe.starts_with(&root)
+    })
+}
+
+/// 현재 실행 파일이 다운로드·임시 폴더 아래에 있으면 안내 문구를 돌려준다 (UX-015).
+pub fn volatile_location_hint() -> Option<&'static str> {
+    let exe = std::env::current_exe().ok()?;
+    let mut roots: Vec<PathBuf> = ["TEMP", "TMP"]
+        .iter()
+        .filter_map(|key| std::env::var_os(key).map(PathBuf::from))
+        .collect();
+    #[cfg(windows)]
+    roots.extend(qt6_win32::known_downloads_dir());
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        roots.push(PathBuf::from(profile).join("Downloads"));
+    }
+    is_under_any(&exe, &roots).then_some(VOLATILE_LOCATION_HINT)
+}
+
 /// 구버전이 모드를 명령줄에 고정해 등록한 항목인가 (`--tray --shadow`).
 pub fn is_legacy_mode_command(command: &str) -> bool {
     let command = command.trim_start();
@@ -330,7 +362,12 @@ pub fn run_startup(cli: &Cli) {
         if cli.register_startup {
             // 일반 등록은 현재 차단 설정을 유지한다.
             match register_login_startup_with_mode(cli.shadow) {
-                Ok(command) => println!("startup: registered: {command}"),
+                Ok(command) => {
+                    println!("startup: registered: {command}");
+                    if let Some(hint) = volatile_location_hint() {
+                        eprintln!("hint: {hint}");
+                    }
+                }
                 Err(error) => {
                     eprintln!("error: {error}");
                     exit_code_for(5);
@@ -345,6 +382,36 @@ pub fn run_startup(cli: &Cli) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volatile_location_matches_by_component_ignoring_case() {
+        let roots = vec![
+            PathBuf::from(r"D:\Profiles\me\Downloads"),
+            PathBuf::from(r"C:\Temp"),
+        ];
+        assert!(is_under_any(
+            std::path::Path::new(r"d:\profiles\ME\downloads\kakao\app.exe"),
+            &roots
+        ));
+        assert!(is_under_any(
+            std::path::Path::new(r"C:\Temp\app.exe"),
+            &roots
+        ));
+        // 이름만 비슷한 형제 폴더는 해당하지 않는다.
+        assert!(!is_under_any(
+            std::path::Path::new(r"D:\Profiles\me\Downloads2\app.exe"),
+            &roots
+        ));
+        assert!(!is_under_any(
+            std::path::Path::new(r"C:\Tools\app.exe"),
+            &roots
+        ));
+        assert!(!is_under_any(
+            std::path::Path::new(r"C:\Tools\app.exe"),
+            &[]
+        ));
+        assert!(!VOLATILE_LOCATION_HINT.contains("--"));
+    }
 
     #[test]
     fn startup_command_line_never_pins_a_mode() {

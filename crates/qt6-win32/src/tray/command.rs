@@ -11,6 +11,10 @@ pub const MENU_OPEN_LOGS: usize = 1008;
 pub const MENU_OPEN_RELEASES: usize = 1009;
 pub const MENU_CHECK_UPDATE: usize = 1010;
 pub const MENU_INSTALL_UPDATE: usize = 1011;
+/// 확인 후 복원·종료하고 설정·로그·복원 기록과 자동 실행 등록을 지운다.
+/// 확인 대화상자는 창 프로시저가 띄우고, 승인 시 `Quit`으로 이어진다
+/// (`TrayCommand`로 매핑하지 않는다).
+pub const MENU_PURGE: usize = 1012;
 
 /// 트레이 메뉴 명령. 수신 측은 watch 루프이며, 적용·복원은 기존 게이트를
 /// 그대로 거쳐 실행된다 (메뉴 클릭 = 명시적 사용자 승인).
@@ -38,6 +42,8 @@ pub enum TrayCommand {
     InstallUpdate,
     /// 복원 후 종료.
     Quit,
+    /// 두 번째 실행이 감지됨: "이미 실행 중" 풍선 (메뉴 항목 아님).
+    AnnounceRunning,
 }
 
 impl TrayCommand {

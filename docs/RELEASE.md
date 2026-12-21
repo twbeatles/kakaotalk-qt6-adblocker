@@ -66,6 +66,30 @@ cargo run -p qt6-app --example sign_update -- --key-file $env:USERPROFILE\.qt6ad
 단, 드라이런도 작업 트리는 변경한다(`Cargo.toml` 버전, `update.json` + `update.json.prev-<tag>.bak`).
 게시 전 `git status`·`git diff`로 변경분을 반드시 리뷰한다.
 
+### 3-1. 코드 서명 (Authenticode, 선택)
+
+**현재 결정 (2026-12-21): 인증서를 도입하지 않는다.** 릴리스는 미서명으로 게시하고,
+`new_release.ps1`은 "code signing skipped" 경고만 출력한다. 이 경고는 정상이다.
+README Q3의 SmartScreen [추가 정보]→[실행] 안내를 유지한다.
+
+서명하지 않은 EXE는 SmartScreen "Windows의 PC 보호" 경고를 띄운다. 나중에 코드 서명
+인증서(OV/EV)를 들이면 환경 변수만 설정하고 같은 스크립트를 실행한다.
+
+```powershell
+$env:QT6ADB_SIGN_THUMBPRINT = '<인증서 지문 40 hex>'   # 또는 아래 두 줄
+# $env:QT6ADB_SIGN_PFX = '<PFX 경로>'; $env:QT6ADB_SIGN_PFX_PASSWORD = '<암호>'
+.\scripts\new_release.ps1 -Version 0.1.4 -RequireCodeSign
+```
+
+- `new_release.ps1`은 네이티브 헬퍼 → 업데이터 → (앱 빌드) → 앱 순서로 서명한다.
+  앱이 헬퍼·업데이터를 빌드 시점에 내장하므로 이 순서를 바꾸면 내장 사본이 미서명으로 남는다.
+- `update.json`의 해시는 서명이 끝난 앱 EXE로 계산된다 (서명 뒤에 다시 서명하지 않는다).
+- 인증서가 없으면 경고만 내고 미서명으로 진행한다. `-RequireCodeSign`이면 실패한다.
+- 타임스탬프 서버 기본값은 `http://timestamp.digicert.com`이다 (`QT6ADB_SIGN_TIMESTAMP_URL`).
+- CI(`release.yml`)는 저장소 시크릿 `QT6ADB_SIGN_PFX_BASE64`·`QT6ADB_SIGN_PFX_PASSWORD`가
+  있을 때만 같은 순서로 서명한다.
+- 새 인증서는 평판이 쌓일 때까지 SmartScreen 경고가 남을 수 있으므로 README 안내는 유지한다.
+
 ## 4. 검증 게이트 (게시 전 필수)
 
 ```powershell

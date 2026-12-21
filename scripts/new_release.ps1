@@ -7,6 +7,7 @@
 .EXAMPLE
   .\scripts\new_release.ps1 -Version 0.1.4
   .\scripts\new_release.ps1 -Version 0.1.4 -SkipBuild -Publish
+  .\scripts\new_release.ps1 -Version 0.1.4 -RequireCodeSign   # 인증서 필수 (scripts/sign_binaries.ps1)
 #>
 [CmdletBinding()]
 param(
@@ -15,12 +16,14 @@ param(
     [string]$ExpiresAt = '',
     [switch]$SkipBuild,
     [switch]$Publish,
+    [switch]$RequireCodeSign,
     [string]$Remote = 'origin',
     [string]$Branch = 'main'
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'release_validation.ps1')
+. (Join-Path $PSScriptRoot 'sign_binaries.ps1')
 Push-Location $repoRoot
 try {
     Assert-ReleaseVersion $Version
@@ -115,15 +118,23 @@ try {
         Write-Host '==> native helper build'
         & (Join-Path $repoRoot 'scripts/build_native_reflow.ps1')
         if ($LASTEXITCODE -ne 0) { throw 'native helper build failed' }
+        # 코드 서명 (UX-012): 앱이 헬퍼·업데이터를 빌드 시점에 내장하므로 먼저 서명한다.
+        $signed = Invoke-CodeSign -Path (Join-Path $repoRoot 'target/reflow-helper/qt6-reflow.exe') -Require:$RequireCodeSign
         Write-Host '==> cargo build --release (updater first: app embeds it as fallback)'
         & {
             # cargo의 stderr 진행 출력이 Stop과 만나 종료 오류로 바뀌지 않게 내린다.
             $ErrorActionPreference = 'Continue'
             cargo build --release -p qt6-updater
-            if ($LASTEXITCODE -ne 0) { throw 'updater build failed' }
+        }
+        if ($LASTEXITCODE -ne 0) { throw 'updater build failed' }
+        if ($signed) { [void](Invoke-CodeSign -Path (Join-Path $repoRoot 'target/release/qt6-updater.exe') -Require) }
+        & {
+            $ErrorActionPreference = 'Continue'
             cargo build --release -p qt6-app
         }
         if ($LASTEXITCODE -ne 0) { throw 'release build failed' }
+        # update.json 해시는 서명이 끝난 EXE로 계산한다 (아래 4단계).
+        if ($signed) { [void](Invoke-CodeSign -Path (Join-Path $repoRoot 'target/release/kakaotalk-qt6-adblocker.exe') -Require) }
     }
     $exe = Join-Path $repoRoot 'target/release/kakaotalk-qt6-adblocker.exe'
     $helper = Join-Path $repoRoot 'target/release/qt6-updater.exe'

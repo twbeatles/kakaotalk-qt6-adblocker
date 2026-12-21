@@ -71,9 +71,7 @@ pub fn run_reflow_step(session: &mut WatchSession, menu_round: bool) {
                     "reflow: 같은 카카오톡의 이전 복원 실패 잔재 · 적용 전 검증으로 재시도",
                 );
             } else {
-                session.last_status =
-                    "이전 레이아웃 복원을 확인하지 못했습니다. 카카오톡을 재시작하세요."
-                        .to_string();
+                session.last_status = STALE_RESTORE_STATUS.to_string();
                 return;
             }
         }
@@ -127,7 +125,8 @@ pub fn run_reflow_step(session: &mut WatchSession, menu_round: bool) {
                     && !menu_round
                     && let Some((t, _)) = &session.tray
                 {
-                    t.notify(
+                    t.notify_with(
+                        qt6_win32::NotifyLevel::Background,
                         "카카오톡 Qt6 광고 차단기",
                         "레이아웃 정리 완료 (재시도 성공)",
                     );
@@ -146,6 +145,11 @@ pub fn run_reflow_step(session: &mut WatchSession, menu_round: bool) {
         t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
     }
 }
+
+/// 이전 실행의 레이아웃 복원을 확인하지 못해 새 변경을 보류할 때의 문구.
+/// 사용자 조치(카카오톡 재시작)가 필요하므로 트레이에 "확인 필요"로 올린다.
+pub const STALE_RESTORE_STATUS: &str =
+    "이전 레이아웃 복원을 확인하지 못했습니다. 카카오톡을 재시작하세요.";
 
 /// 메인 콘텐츠가 없는 화면(카카오톡 잠금·로그인 등)일 때의 상태 문구.
 pub const MAIN_CONTENT_ABSENT_STATUS: &str =
@@ -185,13 +189,17 @@ pub const FAILURE_BALLOON_AT: u32 = 2;
 pub fn record_reflow_failure(session: &mut WatchSession, error: &str, now: std::time::Instant) {
     let _ = session.stop_reflow();
     let retry = session.reflow_retry.on_failure(now);
+    // 풍선·메뉴에는 사용자 문구만 보인다. 헬퍼 원문(영문 진단·exit 코드)은
+    // 아래 로그에 남겨 문의 대응에 쓴다.
+    let raw = error;
+    let error = qt6_app::reflow::friendly_failure(raw);
     session.last_status = match retry {
         Some(delay) => format!(
             "레이아웃 정리 중단: {error} · {}초 후 다시 시도",
             delay.as_secs()
         ),
         None => format!(
-            "레이아웃 정리 중단: {error} · 재시도 한도 도달, 트레이 [지금 광고 적용]으로 다시 시도"
+            "레이아웃 정리 중단: {error} · 재시도 한도 도달, 트레이 [지금 광고 정리]로 다시 시도"
         ),
     };
     session.layout_error = Some(session.last_status.clone());
@@ -199,7 +207,7 @@ pub fn record_reflow_failure(session: &mut WatchSession, error: &str, now: std::
     qt6_app::log::log_event(
         &session.paths.log_file,
         &format!(
-            "{} (failures={} halted={})",
+            "{} (failures={} halted={} detail={raw})",
             session.last_status,
             session.reflow_retry.failures(),
             session.reflow_retry.halted(),
@@ -208,7 +216,7 @@ pub fn record_reflow_failure(session: &mut WatchSession, error: &str, now: std::
     if (session.reflow_retry.failures() == FAILURE_BALLOON_AT || retry.is_none())
         && let Some((t, _)) = &session.tray
     {
-        t.notify("레이아웃 정리 실패", &session.last_status);
+        t.warn("레이아웃 정리 실패", &session.last_status);
     }
 }
 

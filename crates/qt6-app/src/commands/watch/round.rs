@@ -50,9 +50,12 @@ pub use reflow_step::{record_reflow_failure, run_reflow_step};
 #[allow(unused_imports)]
 pub use shadow::run_shadow_step;
 #[allow(unused_imports)]
-pub use tray_sync::{dropped_delta, sync_tooltip, tray_snapshot};
+pub use tray_sync::{dropped_delta, sync_tooltip, tray_notice, tray_snapshot};
 #[allow(unused_imports)]
-pub use update_round::{UpdateCheckResult, handle_menu_check_update, poll_update_result};
+pub use update_round::{
+    UpdateCheckResult, auto_check_update_for_unverified, handle_menu_check_update,
+    poll_update_result,
+};
 #[allow(unused_imports)]
 pub use wait::{FALLBACK_IDLE_MS, wait_for_event};
 

@@ -57,7 +57,11 @@ impl WatchSession {
             Ok(true) => {
                 qt6_win32::set_end_session_handler(on_end_session);
                 if let Some((tray, _)) = &self.tray {
-                    tray.notify("카카오톡 Qt6 광고 차단기", &self.last_status);
+                    tray.notify_with(
+                        qt6_win32::NotifyLevel::Background,
+                        "카카오톡 Qt6 광고 차단기",
+                        &self.last_status,
+                    );
                 }
                 qt6_app::log::log_event(&self.paths.log_file, "tray installed late");
             }
@@ -204,8 +208,9 @@ impl WatchSession {
             ),
         );
         if let Some((t, _)) = &self.tray {
-            t.notify("카카오톡 Qt6 광고 차단기", UNVERIFIED_BUILD_STATUS);
+            t.warn("카카오톡 Qt6 광고 차단기", UNVERIFIED_BUILD_STATUS);
         }
+        super::super::round::auto_check_update_for_unverified(self);
     }
 
     /// 타깃이 사라졌을 때: 레이아웃 헬퍼를 정리하고 죽은 세대의 저널을
@@ -224,7 +229,8 @@ impl WatchSession {
         self.last_status = WAITING_STATUS.to_string();
         super::super::round::sync_tooltip(self);
         if let Some((t, _)) = &self.tray {
-            t.notify(
+            t.notify_with(
+                qt6_win32::NotifyLevel::Background,
                 "카카오톡 Qt6 광고 차단기",
                 "카카오톡이 종료됨: 다시 실행되면 이어서 차단합니다",
             );

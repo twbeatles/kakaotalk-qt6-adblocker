@@ -189,7 +189,12 @@ fn reject_second_instance(has_console: bool) -> ! {
             eprintln!("hint: 상주 감시기(트레이)는 `--stop`으로 복원·종료한 뒤 다시 실행하세요");
         }
         RejectionChannel::MessageBox => {
-            qt6_win32::notify_already_running();
+            // 상주 인스턴스가 트레이를 띄웠으면 그 아이콘에서 "이미 실행 중"
+            // 풍선을 보인다 (아이콘 위치를 함께 알려준다). 트레이가 아직
+            // 없거나 찾지 못하면 메시지 박스로 안내한다.
+            if !qt6_win32::signal_running_instance() {
+                qt6_win32::notify_already_running();
+            }
         }
     }
     exit_code_for(6);

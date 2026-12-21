@@ -19,7 +19,7 @@ pub fn set_blocking_intent(session: &mut WatchSession, enabled: bool) {
     if let Some(error) = &session.persistence_error {
         qt6_app::log::log_event(&session.paths.log_file, error);
         if let Some((tray, _)) = &session.tray {
-            tray.notify("설정 저장 실패", "이번 실행에는 반영됐지만 다음 실행에는 유지되지 않을 수 있습니다. 로그를 확인하세요.");
+            tray.warn("설정 저장 실패", "이번 실행에는 반영됐지만 다음 실행에는 유지되지 않을 수 있습니다. 로그를 확인하세요.");
         }
     }
 }
@@ -38,7 +38,7 @@ pub(super) fn report_journal_error(session: &mut WatchSession, error: &str) {
     let message = format!("복원 기록 저장 실패: {error}");
     qt6_app::log::log_event(&session.paths.log_file, &message);
     if let Some((tray, _)) = &session.tray {
-        tray.notify("복원 기록 저장 실패", &message);
+        tray.warn("복원 기록 저장 실패", &message);
     }
     session.persistence_error = Some(message);
 }

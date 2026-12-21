@@ -75,6 +75,7 @@ $fixtureRelease = Join-Path $fixture 'target/release'
 New-Item -ItemType Directory -Path $fixtureScripts,$fixtureConfig,$fixtureRelease -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'new_release.ps1') -Destination $fixtureScripts
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'release_validation.ps1') -Destination $fixtureScripts
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'sign_binaries.ps1') -Destination $fixtureScripts
 [IO.File]::WriteAllText((Join-Path $fixtureConfig 'config.rs'), 'fixture-public-key')
 $fixtureKey = Join-Path $fixture 'test-only.key'
 [IO.File]::WriteAllText($fixtureKey, 'not-a-private-key')

@@ -76,6 +76,10 @@ impl MenuFlags {
 #[cfg(windows)]
 pub const RELEASES_URL: &str = "https://github.com/twbeatles/kakaotalk-qt6-adblocker/releases";
 
+/// 다시 실행했을 때 기존 아이콘이 띄우는 안내 첫 줄.
+#[cfg(windows)]
+pub const ANNOUNCE_RUNNING_HINT: &str = "이 아이콘을 오른쪽 클릭하면 메뉴가 열립니다.";
+
 /// 트레이 메시지 펌프 + 메뉴 명령 수신.
 #[cfg(windows)]
 pub fn pump_tray(session: &WatchSession) -> MenuFlags {
@@ -85,7 +89,9 @@ pub fn pump_tray(session: &WatchSession) -> MenuFlags {
         while let Ok(cmd) = rx.try_recv() {
             if !matches!(
                 cmd,
-                qt6_win32::TrayCommand::ShowStatus | qt6_win32::TrayCommand::Quit
+                qt6_win32::TrayCommand::ShowStatus
+                    | qt6_win32::TrayCommand::Quit
+                    | qt6_win32::TrayCommand::AnnounceRunning
             ) {
                 flags.ordered.push(cmd);
             }
@@ -105,6 +111,16 @@ pub fn pump_tray(session: &WatchSession) -> MenuFlags {
                     t.notify(
                         "카카오톡 Qt6 광고 차단기",
                         &qt6_win32::tray_status_balloon(&tray_snapshot(session)),
+                    );
+                }
+                qt6_win32::TrayCommand::AnnounceRunning => {
+                    // 더블클릭으로 다시 실행됨: 새 창 대신 여기 아이콘을 가리킨다.
+                    t.notify(
+                        "이미 실행 중입니다",
+                        &format!(
+                            "{ANNOUNCE_RUNNING_HINT}\n{}",
+                            qt6_win32::tray_status_balloon(&tray_snapshot(session))
+                        ),
                     );
                 }
                 qt6_win32::TrayCommand::Quit => {
@@ -158,7 +174,12 @@ fn restore_blocking_with(session: &mut WatchSession, backend: &mut impl qt6_win3
         qt6_app::log::log_event(&session.paths.log_file, &session.last_status);
     }
     if let Some((t, _)) = &session.tray {
-        t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
+        let level = if summary.restored_ok {
+            qt6_win32::NotifyLevel::Info
+        } else {
+            qt6_win32::NotifyLevel::Warning
+        };
+        t.notify_with(level, "카카오톡 Qt6 광고 차단기", &session.last_status);
     }
 }
 
@@ -189,12 +210,19 @@ pub(super) fn handle_menu_toggle_enabled_with(
     } else {
         session.suspended = true;
         session.suspend_streak = 0;
-        session.last_status = "빌드 검증 실패: 차단 유지 중지".to_string();
+        session.last_status = BUILD_VERIFY_FAILED_STATUS.to_string();
+        if let Some((t, _)) = &session.tray {
+            t.warn("카카오톡 Qt6 광고 차단기", &session.last_status);
+        }
+        return;
     }
     if let Some((t, _)) = &session.tray {
         t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
     }
 }
+
+/// 메뉴로 차단을 켜거나 다시 정리하려 했지만 카카오톡 빌드 검증에 실패했을 때.
+pub const BUILD_VERIFY_FAILED_STATUS: &str = "지원 확인되지 않은 카카오톡 버전이라 차단을 켜지 않았습니다 · 메뉴 [업데이트 확인]으로 새 차단기를 확인하세요";
 
 /// 전체 빌드 검증을 통과한 뒤 차단을 켠다.
 ///
@@ -208,7 +236,7 @@ pub fn enable_blocking_verified(session: &mut WatchSession) {
     session.layout_error = None;
     session.reflow_retry.reset();
     session.engine.reset_respawn_circuit();
-    session.last_status = "차단 시작".to_string();
+    session.last_status = "차단을 켰습니다".to_string();
 }
 
 /// 트레이 메뉴: 로그인 자동 시작 등록 토글.
@@ -219,20 +247,41 @@ pub fn handle_menu_startup(session: &mut WatchSession) {
     use crate::commands::startup::{
         login_startup_registered, register_login_startup, unregister_login_startup,
     };
-    if login_startup_registered() {
-        match unregister_login_startup() {
-            Ok(()) => session.last_status = "시작프로그램 해제됨".to_string(),
-            Err(error) => session.last_status = format!("시작프로그램 해제 실패: {error}"),
-        }
+    // 사용자 문구에는 등록 명령줄(실행 경로)을 넣지 않는다: 로그에만 남긴다.
+    let result = if login_startup_registered() {
+        unregister_login_startup()
+            .map(|()| "Windows 시작 시 자동 실행을 껐습니다".to_string())
+            .map_err(|error| format!("자동 실행 해제 실패: {error}"))
     } else {
         // 모드는 명령줄에 고정하지 않는다: 재부팅 시 영속 의도를 따른다.
-        match register_login_startup() {
-            Ok(cmd) => session.last_status = format!("시작프로그램 등록됨: {cmd}"),
-            Err(error) => session.last_status = format!("시작프로그램 등록 실패: {error}"),
-        }
-    }
+        register_login_startup()
+            .map(|cmd| {
+                qt6_app::log::log_event(
+                    &session.paths.log_file,
+                    &format!("startup registered: {cmd}"),
+                );
+                "Windows 시작 시 자동 실행을 켰습니다. 로그인하면 트레이에서 조용히 시작합니다"
+                    .to_string()
+            })
+            .map_err(|error| format!("자동 실행 등록 실패: {error}"))
+    };
+    // 다운로드·임시 폴더에서 등록하면 폴더 정리로 경로가 끊긴다 (UX-015).
+    let volatile = result.is_ok() && login_startup_registered();
+    let hint = volatile
+        .then(crate::commands::startup::volatile_location_hint)
+        .flatten();
+    let result = match (result, hint) {
+        (Ok(message), Some(hint)) => Err(format!("{message}\n⚠ {hint}")),
+        (result, _) => result,
+    };
+    let level = if result.is_ok() {
+        qt6_win32::NotifyLevel::Info
+    } else {
+        qt6_win32::NotifyLevel::Warning
+    };
+    session.last_status = result.unwrap_or_else(|error| error);
     if let Some((t, _)) = &session.tray {
-        t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
+        t.notify_with(level, "카카오톡 Qt6 광고 차단기", &session.last_status);
     }
 }
 
@@ -240,7 +289,7 @@ pub fn handle_menu_startup(session: &mut WatchSession) {
 #[cfg(windows)]
 pub fn handle_menu_reset_failures(session: &mut WatchSession) {
     session.restore_failures = 0;
-    session.last_status = "복원 실패 카운터 초기화".to_string();
+    session.last_status = "복원 실패 기록을 지웠습니다".to_string();
     if let Some((t, _)) = &session.tray {
         t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
     }
@@ -258,7 +307,7 @@ pub(crate) fn handle_menu_open_logs_with(session: &mut WatchSession, open: fn(&s
     if !open(&dir) {
         session.last_status = "로그 폴더 열기 실패".to_string();
         if let Some((t, _)) = &session.tray {
-            t.notify("로그 폴더 열기 실패", &session.last_status);
+            t.warn("로그 폴더 열기 실패", &session.last_status);
         }
     }
 }
@@ -274,7 +323,7 @@ pub(crate) fn handle_menu_open_releases_with(session: &mut WatchSession, open: f
     if !open(RELEASES_URL) {
         session.last_status = "릴리스 페이지 열기 실패".to_string();
         if let Some((t, _)) = &session.tray {
-            t.notify("릴리스 페이지 열기 실패", &session.last_status);
+            t.warn("릴리스 페이지 열기 실패", &session.last_status);
         }
     }
 }

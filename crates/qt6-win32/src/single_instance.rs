@@ -87,7 +87,8 @@ pub struct AlreadyRunning;
 
 /// 중복 실행 거부 안내 문구 (콘솔·메시지 박스·로그가 공유).
 pub const ALREADY_RUNNING_TITLE: &str = "카카오톡 Qt6 광고 차단기";
-pub const ALREADY_RUNNING_BODY: &str = "이미 실행 중입니다.\n\n상주 감시기가 동작 중입니다. 트레이 메뉴의 [복원 후 종료] 또는 `--stop`으로 종료한 뒤 다시 실행하세요.";
+/// 더블클릭 사용자용이므로 명령줄 옵션 대신 트레이 위치와 메뉴 이름으로 안내한다.
+pub const ALREADY_RUNNING_BODY: &str = "이미 실행 중입니다.\n\n작업 표시줄 오른쪽 아래 알림 영역(시계 옆, 숨겨진 아이콘 ^ 포함)의 차단기 아이콘을 오른쪽 클릭하면 메뉴가 열립니다.\n종료하려면 메뉴의 [복원 후 종료]를 누르세요.";
 
 /// 콘솔이 없는 GUI 실행(더블클릭·로그인 시작)에서 두 번째 인스턴스가
 /// 조용히 끝나지 않게 메시지 박스로 알린다. 콘솔 실행은 호출자가
@@ -182,7 +183,9 @@ mod tests {
     fn already_running_notice_names_exit_path() {
         assert!(ALREADY_RUNNING_TITLE.contains("광고 차단기"));
         assert!(ALREADY_RUNNING_BODY.contains("이미 실행 중"));
-        assert!(ALREADY_RUNNING_BODY.contains("--stop"));
+        assert!(ALREADY_RUNNING_BODY.contains("[복원 후 종료]"));
+        // GUI 사용자에게 명령줄 옵션을 요구하지 않는다.
+        assert!(!ALREADY_RUNNING_BODY.contains("--"));
     }
 
     #[test]

@@ -46,11 +46,14 @@ pub use snapshot::{
 #[cfg(windows)]
 pub use startup::{
     StartupState, delete_run_command, effective_startup_state, ensure_startup_approved_enabled,
-    get_run_command, probe_run_key_readable, probe_run_key_writable, run_command_exe,
-    same_executable, set_run_command, startup_state_for_current_exe, startup_status_line,
+    get_run_command, known_downloads_dir, probe_run_key_readable, probe_run_key_writable,
+    run_command_exe, same_executable, set_run_command, startup_state_for_current_exe,
+    startup_status_line,
 };
 #[cfg(windows)]
 pub use tray::{
-    TrayCommand, TrayHandle, TraySnapshot, quit_requested, set_end_session_handler,
-    set_tray_snapshot, shell_open, tray_menu_lines, tray_status_balloon, tray_tooltip,
+    NotifyLevel, PURGE_CONFIRM_BODY, TrayCommand, TrayHandle, TraySnapshot, TrayVisual,
+    purge_requested, quit_requested, set_end_session_handler, set_tray_snapshot, shell_open,
+    signal_running_instance, status_headline, tray_menu_lines, tray_status_balloon, tray_tooltip,
+    tray_visual,
 };

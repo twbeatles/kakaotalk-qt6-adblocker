@@ -477,6 +477,19 @@ fn delete_startup_approved() -> bool {
     status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND
 }
 
+/// 사용자의 실제 다운로드 폴더 (Known Folder, 위치를 옮긴 경우 포함).
+#[cfg(windows)]
+pub fn known_downloads_dir() -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    unsafe {
+        let raw = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok()?;
+        let path = raw.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(raw.0 as *const core::ffi::c_void));
+        path
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

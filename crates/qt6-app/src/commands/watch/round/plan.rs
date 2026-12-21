@@ -73,9 +73,9 @@ pub(crate) fn plan_round_with(
             if session.reflow.is_holding() {
                 session.layout_error = session.stop_reflow().err();
             }
-            session.last_status = "빌드 검증 실패: 적용 보류".to_string();
+            session.last_status = super::menu::BUILD_VERIFY_FAILED_STATUS.to_string();
             if let Some((t, _)) = &session.tray {
-                t.notify("카카오톡 Qt6 광고 차단기", &session.last_status);
+                t.warn("카카오톡 Qt6 광고 차단기", &session.last_status);
             }
             session.suspended = true;
             session.suspend_streak = 0;

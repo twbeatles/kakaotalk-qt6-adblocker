@@ -43,6 +43,8 @@ fn idle_session() -> WatchSession {
         restore_failures: 0,
         update_check: None,
         update_available: None,
+        update_check_auto: false,
+        auto_update_checked: false,
         reflow: qt6_app::reflow::ReflowRuntime::default(),
         reflow_retry: qt6_app::reflow::ReflowRetry::default(),
         paths: qt6_app::config::RuntimePaths {
@@ -100,7 +102,7 @@ fn menu_reset_failures_clears_counter_and_reports() {
     session.restore_failures = 3;
     handle_menu_reset_failures(&mut session);
     assert_eq!(session.restore_failures, 0);
-    assert_eq!(session.last_status, "복원 실패 카운터 초기화");
+    assert_eq!(session.last_status, "복원 실패 기록을 지웠습니다");
 }
 
 #[test]
@@ -438,11 +440,15 @@ fn failed_intent_save_is_visible_without_losing_the_session_choice() {
     std::fs::create_dir_all(&session.paths.settings_file).unwrap();
     set_blocking_intent(&mut session, false);
     assert!(!session.apply_mode);
+    // 저장 실패는 트레이 "확인 필요"로 남는다 (툴팁·메뉴·상태 풍선).
+    let snapshot = tray_snapshot(&session);
     assert!(
-        tray_snapshot(&session)
-            .last_status
-            .contains("설정 저장 실패")
+        snapshot
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("설정 저장 실패"))
     );
+    assert!(qt6_win32::tray_tooltip(&snapshot).contains("확인 필요"));
 }
 
 #[test]
@@ -450,10 +456,11 @@ fn layout_mode_snapshot_reports_layout_state() {
     // ISSUE-003: 기본 경로는 창 카운터가 아니라 레이아웃 정리 상태를 보인다.
     let mut session = idle_session();
     session.apply_mode = true;
+    session.pid = 42; // 대기(pid 0)가 아니라 대상이 있는 상태
     let snapshot = tray_snapshot(&session);
     assert!(snapshot.layout_mode);
     assert!(!snapshot.layout_active, "헬퍼가 없으면 정리 대기");
-    assert!(qt6_win32::tray_tooltip(&snapshot).contains("레이아웃 정리 대기"));
+    assert!(qt6_win32::tray_tooltip(&snapshot).contains("광고 영역 정리 대기"));
     session.no_reflow = true;
     assert!(!tray_snapshot(&session).layout_mode);
 }
@@ -555,4 +562,109 @@ fn dropped_delta_is_monotonic() {
     let second = dropped_delta(&mut session);
     assert_eq!(second, 0, "no hook traffic in test");
     assert_eq!(first, second);
+}
+
+#[test]
+fn snapshot_reports_waiting_version_and_no_notice_when_idle() {
+    let session = idle_session();
+    let snapshot = tray_snapshot(&session);
+    assert!(snapshot.waiting, "pid 0은 카카오톡 대기");
+    assert_eq!(snapshot.version, qt6_app::config::VERSION);
+    assert_eq!(snapshot.notice, None);
+}
+
+#[test]
+fn first_transient_layout_failure_is_not_raised_as_notice() {
+    // 첫 실패는 몇 초 뒤 재시도로 성공하는 일이 잦다: 풍선과 같은 기준으로
+    // "확인 필요"를 미룬다. 연속 실패가 기준에 이르면 올린다.
+    let mut session = idle_session();
+    session.pid = 42;
+    session.apply_mode = true;
+    let now = std::time::Instant::now();
+    session.reflow_retry.on_failure(now);
+    session.layout_error = Some("레이아웃 정리 중단: x".to_string());
+    assert_eq!(tray_notice(&session), None);
+    while session.reflow_retry.failures() < reflow_step::FAILURE_BALLOON_AT {
+        session.reflow_retry.on_failure(now);
+    }
+    assert_eq!(
+        tray_notice(&session).as_deref(),
+        Some("레이아웃 정리 중단: x")
+    );
+}
+
+#[test]
+fn restore_error_without_retry_history_is_a_notice() {
+    // 복원 미확인(정지 실패)은 재시도 실패가 아니므로 바로 알린다.
+    let mut session = idle_session();
+    session.layout_error = Some("복원 미확인".to_string());
+    assert_eq!(tray_notice(&session).as_deref(), Some("복원 미확인"));
+}
+
+#[test]
+fn suspended_target_raises_unverified_notice_with_next_step() {
+    let mut session = idle_session();
+    session.pid = 42;
+    session.apply_mode = true;
+    session.suspended = true;
+    let notice = tray_notice(&session).unwrap();
+    assert!(notice.contains("[업데이트 확인]"), "{notice}");
+    // 대기(pid 0)의 suspended는 문제가 아니다.
+    session.pid = 0;
+    assert_eq!(tray_notice(&session), None);
+}
+
+#[test]
+fn stale_restore_status_is_raised_as_notice() {
+    let mut session = idle_session();
+    session.last_status = reflow_step::STALE_RESTORE_STATUS.to_string();
+    assert_eq!(
+        tray_notice(&session).as_deref(),
+        Some(reflow_step::STALE_RESTORE_STATUS)
+    );
+}
+
+#[test]
+fn unverified_build_auto_checks_for_updates_once_per_tray_session() {
+    let mut session = idle_session();
+    let mut started = 0;
+    // 콘솔 실행은 사용자 요청 없는 네트워크 접속을 하지 않는다.
+    assert!(!update_round::auto_check_update_with(&mut session, |_| {
+        started += 1
+    }));
+    session.tray_mode = true;
+    assert!(update_round::auto_check_update_with(&mut session, |_| {
+        started += 1
+    }));
+    assert!(!update_round::auto_check_update_with(&mut session, |_| {
+        started += 1
+    }));
+    assert_eq!(started, 1);
+    // 이미 새 버전을 알고 있으면 다시 확인하지 않는다.
+    let mut known = idle_session();
+    known.tray_mode = true;
+    known.update_available = Some("9.9.9".into());
+    assert!(!update_round::auto_check_update_with(&mut known, |_| {}));
+}
+
+#[test]
+fn automatic_check_is_silent_unless_a_new_version_exists() {
+    let mut session = idle_session();
+    let send = |session: &mut WatchSession, available: Option<&str>| {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        tx.send(UpdateCheckResult {
+            message: "m".into(),
+            available: available.map(str::to_string),
+            up_to_date: available.is_none(),
+        })
+        .unwrap();
+        session.update_check = Some(rx);
+        session.update_check_auto = true;
+        poll_update_result(session);
+    };
+    send(&mut session, None);
+    assert!(!session.update_check_auto, "자동 표식은 결과마다 지운다");
+    assert!(session.update_available.is_none());
+    send(&mut session, Some("2.0.0"));
+    assert_eq!(session.update_available.as_deref(), Some("2.0.0"));
 }

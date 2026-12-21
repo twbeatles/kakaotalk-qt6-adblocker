@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 use qt6_core::LayoutProfile;
 
 use super::WatchSession;
-use super::policy::{WAITING_STATUS, on_end_session, resolve_apply_mode, session_mode_label};
+use super::policy::{
+    TRAY_MENU_HINT, WAITING_STATUS, on_end_session, resolve_apply_mode, session_mode_label,
+    start_notice,
+};
 use crate::cli::Cli;
 
 impl WatchSession {
@@ -157,9 +160,10 @@ impl WatchSession {
                 &format!("multiple targets detected; monitoring pid={pid}"),
             );
             if let Some((t, _)) = &tray {
-                t.notify(
+                t.notify_with(
+                    qt6_win32::NotifyLevel::Background,
                     "카카오톡 Qt6 광고 차단기",
-                    &format!("카카오톡이 2개 이상 실행 중입니다. pid={pid}만 관리합니다"),
+                    "카카오톡이 2개 이상 실행 중입니다. 처음 찾은 카카오톡 1개만 관리합니다",
                 );
             }
         }
@@ -248,19 +252,11 @@ impl WatchSession {
         let last_drift_check = Instant::now();
 
         if let Some((t, _)) = &tray {
-            t.notify(
+            let (level, status) = start_notice(pid, suspended, paused_by_user, apply_mode);
+            t.notify_with(
+                level,
                 "카카오톡 Qt6 광고 차단기",
-                if pid == 0 {
-                    WAITING_STATUS
-                } else if suspended {
-                    "지원 확인되지 않은 카카오톡 빌드: 관찰만 합니다 (변경 없음)"
-                } else if paused_by_user {
-                    "차단이 꺼진 상태로 시작했습니다. 트레이 [차단 켜기]로 다시 켭니다"
-                } else if apply_mode {
-                    "백그라운드에서 광고를 감시·차단합니다"
-                } else {
-                    "백그라운드에서 관찰 중입니다 (변경 없음)"
-                },
+                &format!("{status}\n{TRAY_MENU_HINT}"),
             );
         }
 
@@ -308,6 +304,8 @@ impl WatchSession {
             restore_failures: 0,
             update_check: None,
             update_available: None,
+            update_check_auto: false,
+            auto_update_checked: false,
             reflow,
             reflow_retry: qt6_app::reflow::ReflowRetry::default(),
             paths,

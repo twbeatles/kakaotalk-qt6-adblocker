@@ -64,6 +64,10 @@ pub struct WatchSession {
     pub update_check: Option<crossbeam_channel::Receiver<super::round::UpdateCheckResult>>,
     /// 마지막 확인에서 찾은 새 버전 (트레이 [업데이트 설치] 대상).
     pub update_available: Option<String>,
+    /// 진행 중인 확인이 자동 확인인가 (새 버전이 없으면 풍선 없이 로그만).
+    pub update_check_auto: bool,
+    /// 이번 세션에서 미검증 빌드 자동 확인을 이미 했는가 (세션당 1회).
+    pub auto_update_checked: bool,
     pub reflow: qt6_app::reflow::ReflowRuntime,
     /// 레이아웃 정리 실패 시 백오프 재시도 상태.
     pub reflow_retry: qt6_app::reflow::ReflowRetry,

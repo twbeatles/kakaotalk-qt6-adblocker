@@ -3,6 +3,7 @@
 //! DIP: 오케스트레이션(`run_watch`)은 단계(`round`)와 상태(`session`)의
 //! 좁은 인터페이스에만 의존한다. 단계별 상세는 각 모듈이 소유한다 (OCP).
 
+pub mod purge;
 pub mod round;
 pub mod session;
 
@@ -21,6 +22,10 @@ pub fn run_watch(profile: &LayoutProfile, cli: &Cli) {
     #[cfg(windows)]
     {
         let mut session = session::WatchSession::begin(profile, cli);
+        // 시작부터 미검증 빌드면 새 차단기가 있는지 1회 확인한다 (설치는 사용자 선택).
+        if session.suspended && session.pid != 0 {
+            round::auto_check_update_for_unverified(&mut session);
+        }
         // The event loop is ready even if KakaoTalk is not running yet.
         if qt6_updater::signal_update_readiness_if_requested() {
             qt6_app::log::log_event(
@@ -194,8 +199,24 @@ fn teardown(mut session: session::WatchSession, stop_request: Option<&str>) {
             &format!("exit result write failed: {error}"),
         );
     }
+    // 트레이 "기록 지우고 종료": 복원이 확인된 경우에만 흔적을 지운다.
+    // 이 뒤로는 앱 로그를 쓰지 않는다 (지운 폴더를 다시 만들지 않게).
+    let (message, warn) = if qt6_win32::purge_requested() {
+        let (purged, purge_warn) = purge::finish_purge(&session.paths, summary.restored_ok);
+        (
+            format!("{}\n{purged}", summary.message),
+            purge_warn || !summary.restored_ok,
+        )
+    } else {
+        (summary.message.clone(), !summary.restored_ok)
+    };
     if let Some((t, _)) = &session.tray {
-        t.notify("카카오톡 Qt6 광고 차단기", &summary.message);
+        let level = if warn {
+            qt6_win32::NotifyLevel::Warning
+        } else {
+            qt6_win32::NotifyLevel::Info
+        };
+        t.notify_with(level, "카카오톡 Qt6 광고 차단기", &message);
     }
     if !summary.restored_ok {
         eprintln!("watch: {}", summary.message);

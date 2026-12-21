@@ -52,7 +52,7 @@ pub fn run_legacy_apply_step(session: &mut WatchSession, menu_round: bool) -> bo
             session.rounds, outcome.hidden, outcome.denied
         );
     }
-    session.last_status = format!("차단 중 · 이번 라운드 숨김 {}건", outcome.hidden.len());
+    session.last_status = format!("차단 중 · 이번 점검에서 숨김 {}건", outcome.hidden.len());
     if menu_round && session.tray.is_some() {
         // 메뉴에서 시작한 라운드: 결과를 풍선으로 피드백한다.
         if let Some((t, _)) = &session.tray {

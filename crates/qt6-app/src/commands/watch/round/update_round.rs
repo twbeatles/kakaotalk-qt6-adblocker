@@ -14,11 +14,59 @@ pub struct UpdateCheckResult {
     pub up_to_date: bool,
 }
 
+impl UpdateCheckResult {
+    /// 확인 자체가 실패했는가 (새 버전도, 최신 확인도 아님).
+    pub fn failed(&self) -> bool {
+        self.available.is_none() && !self.up_to_date
+    }
+}
+
 /// 트레이 메뉴: 백그라운드 업데이트 확인. 결과는 다음 틱에 풍선으로 알린다.
 #[cfg(windows)]
 pub fn handle_menu_check_update(session: &mut WatchSession) {
+    start_update_check(session, false);
+}
+
+/// 카카오톡이 지원 확인되지 않은 빌드로 바뀌었을 때 새 차단기가 있는지
+/// 세션당 1회 자동으로 확인한다 (UX-013).
+///
+/// 카카오톡 업데이트 뒤에는 차단기도 새 버전이 필요한 경우가 많지만, 사용자는
+/// 관찰 모드로 멈춘 이유를 모른다. 확인만 하고 설치는 사용자가 메뉴에서
+/// 누를 때만 한다. 새 버전이 없거나 확인에 실패하면 풍선 없이 로그만 남긴다.
+/// 트레이 상주에서만 동작한다 (콘솔 실행은 사용자 요청 없는 네트워크 접속 없음).
+#[cfg(windows)]
+pub fn auto_check_update_for_unverified(session: &mut WatchSession) {
+    auto_check_update_with(session, |session| start_update_check(session, true));
+}
+
+#[cfg(windows)]
+pub(crate) fn auto_check_update_with(
+    session: &mut WatchSession,
+    start: impl FnOnce(&mut WatchSession),
+) -> bool {
+    if !session.tray_mode
+        || session.auto_update_checked
+        || session.update_available.is_some()
+        || session.update_check.is_some()
+    {
+        return false;
+    }
+    session.auto_update_checked = true;
+    qt6_app::log::log_event(
+        &session.paths.log_file,
+        "update: unverified KakaoTalk build — checking for a newer blocker once",
+    );
+    start(session);
+    true
+}
+
+#[cfg(windows)]
+fn start_update_check(session: &mut WatchSession, auto: bool) {
     use crossbeam_channel::bounded;
     if session.update_check.is_some() {
+        if auto {
+            return;
+        }
         if let Some((t, _)) = &session.tray {
             t.notify(
                 "업데이트 확인",
@@ -28,18 +76,19 @@ pub fn handle_menu_check_update(session: &mut WatchSession) {
         return;
     }
     if !qt6_app::update::try_begin_update() {
-        if let Some((t, _)) = &session.tray {
+        if !auto && let Some((t, _)) = &session.tray {
             t.notify("업데이트 확인", "업데이트 작업이 이미 진행 중입니다.");
         }
         return;
     }
     let (tx, rx) = bounded::<UpdateCheckResult>(1);
     session.update_check = Some(rx);
+    session.update_check_auto = auto;
     std::thread::spawn(move || {
         let result = match qt6_app::update::check_for_update() {
             Ok(manifest) => UpdateCheckResult {
                 message: format!(
-                    "새 버전 v{}가 출시되었습니다. 트레이 [업데이트 설치]로 복원·종료 후 업데이트합니다.",
+                    "새 버전 v{}가 출시되었습니다. 메뉴 [업데이트 설치]를 누르면 잠시 원래 화면으로 복원한 뒤 새 버전으로 다시 시작합니다.",
                     manifest.version
                 ),
                 available: Some(manifest.version),
@@ -68,19 +117,36 @@ pub fn poll_update_result(session: &mut WatchSession) {
         .update_check
         .as_ref()
         .and_then(|rx| rx.try_recv().ok());
-    if let Some(UpdateCheckResult {
-        message,
-        available,
-        up_to_date,
-    }) = result
-    {
+    if let Some(result) = result {
         session.update_check = None;
+        let auto = std::mem::take(&mut session.update_check_auto);
+        let level = if result.failed() {
+            qt6_win32::NotifyLevel::Warning
+        } else {
+            qt6_win32::NotifyLevel::Info
+        };
         // 확인 실패는 이전에 찾은 새 버전을 지우지 않는다 (일시 네트워크 오류).
-        if available.is_some() || up_to_date {
-            session.update_available = available;
+        if !result.failed() {
+            session.update_available = result.available.clone();
         }
+        if auto && result.available.is_none() {
+            // 자동 확인은 새 버전을 찾았을 때만 알린다 (최신·실패는 조용히 기록).
+            qt6_app::log::log_event(
+                &session.paths.log_file,
+                &format!("update: automatic check: {}", result.message),
+            );
+            return;
+        }
+        let message = if auto {
+            format!(
+                "카카오톡 업데이트에 맞춘 새 차단기일 수 있습니다. {}",
+                result.message
+            )
+        } else {
+            result.message
+        };
         if let Some((t, _)) = &session.tray {
-            t.notify("업데이트 확인", &message);
+            t.notify_with(level, "업데이트 확인", &message);
         }
         println!("watch: {message}");
     }
@@ -110,7 +176,7 @@ pub(crate) fn handle_menu_install_update_with(
     spawn: fn() -> std::io::Result<()>,
 ) {
     let Some(version) = session.update_available.clone() else {
-        session.last_status = "먼저 [업데이트 확인]으로 새 버전을 확인하세요".to_string();
+        session.last_status = "먼저 메뉴 [업데이트 확인]으로 새 버전을 확인하세요".to_string();
         if let Some((t, _)) = &session.tray {
             t.notify("업데이트 설치", &session.last_status);
         }
@@ -122,11 +188,18 @@ pub(crate) fn handle_menu_install_update_with(
                 &session.paths.log_file,
                 &format!("update install requested from tray: v{version}"),
             );
-            format!("v{version} 설치를 시작합니다: 복원 후 종료하고 새 버전으로 다시 시작합니다")
+            format!(
+                "v{version} 설치를 시작합니다: 원래 화면으로 복원하고 새 버전으로 다시 시작합니다"
+            )
         }
         Err(error) => format!("업데이트 설치 시작 실패: {error}"),
     };
     if let Some((t, _)) = &session.tray {
-        t.notify("업데이트 설치", &session.last_status);
+        let level = if session.last_status.contains("실패") {
+            qt6_win32::NotifyLevel::Warning
+        } else {
+            qt6_win32::NotifyLevel::Info
+        };
+        t.notify_with(level, "업데이트 설치", &session.last_status);
     }
 }

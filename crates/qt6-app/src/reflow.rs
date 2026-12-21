@@ -17,7 +17,7 @@ pub mod retry;
 pub mod runtime;
 pub mod state;
 
-pub use diagnosis::main_content_absent;
+pub use diagnosis::{friendly_failure, main_content_absent};
 pub use protocol::{REFLOW_PROTOCOL, bundled_helper_available};
 pub use retry::{ABSENT_LIMIT, ABSENT_RECHECK, RETRY_DELAYS, RETRY_STABLE_RESET, ReflowRetry};
 pub use runtime::{FORCED_CLOSE_WAIT, ImagePins, RESTORE_WAIT, ReflowRuntime};

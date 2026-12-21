@@ -76,6 +76,10 @@ main.rs (CLI 분기, 종료 코드 0~6)
   synthetic fixture만으로 실기 성공을 주장하지 않는다. 실기 E2E는 현재 NOT_RUN.
 - `docs/` — 타당성·실측·출시·인수인계 기록. `PROJECT_AUDIT.md` — 최신 기능 감사 + 조치 상태(§10).
   카카오톡 업데이트 대응은 `docs/PROFILE_UPDATE.md` 플레이북을 따른다.
+- `docs/UX_AUDIT_2026-12-21.md` — 트레이·알림·메뉴 UX 점검과 조치(UX-001~019).
+  사용자 문구는 `tray/status.rs`의 상태 요약·notice를 거치고 내부 용어를 쓰지 않는다.
+  메뉴 항목은 `tray/menu_model.rs`(단축키 중복 금지 테스트), 헬퍼 실패문은
+  `reflow::friendly_failure`를 거친다. 코드 서명은 `scripts/sign_binaries.ps1`.
 - `profiles/beta-26.9.2.447.json` — 검증된 프로파일. `schema.json` — 프로파일 스키마.
 
 ## 작업 시 주의
