@@ -81,10 +81,19 @@ fn start_update_check(session: &mut WatchSession, auto: bool) {
         }
         return;
     }
+    /// 스레드가 패닉해도 다음 확인을 막지 않게 진행 표식을 반드시 푼다.
+    struct UpdateSlot;
+    impl Drop for UpdateSlot {
+        fn drop(&mut self) {
+            qt6_app::update::end_update();
+        }
+    }
+    let slot = UpdateSlot;
     let (tx, rx) = bounded::<UpdateCheckResult>(1);
     session.update_check = Some(rx);
     session.update_check_auto = auto;
     std::thread::spawn(move || {
+        let slot = slot;
         let result = match qt6_app::update::check_for_update() {
             Ok(manifest) => UpdateCheckResult {
                 message: format!(
@@ -105,7 +114,7 @@ fn start_update_check(session: &mut WatchSession, auto: bool) {
                 up_to_date: false,
             },
         };
-        qt6_app::update::end_update();
+        drop(slot);
         let _ = tx.send(result);
     });
 }
@@ -113,10 +122,17 @@ fn start_update_check(session: &mut WatchSession, auto: bool) {
 /// 백그라운드 업데이트 확인 결과를 풍선으로 전달한다.
 #[cfg(windows)]
 pub fn poll_update_result(session: &mut WatchSession) {
-    let result = session
-        .update_check
-        .as_ref()
-        .and_then(|rx| rx.try_recv().ok());
+    use crossbeam_channel::TryRecvError;
+    let result = match session.update_check.as_ref().map(|rx| rx.try_recv()) {
+        None | Some(Err(TryRecvError::Empty)) => None,
+        Some(Ok(result)) => Some(result),
+        // 결과 없이 끝난 확인: "확인 중"에 머물지 않고 실패로 알린다.
+        Some(Err(TryRecvError::Disconnected)) => Some(UpdateCheckResult {
+            message: "업데이트 확인 실패: 확인 작업이 중단되었습니다. 다시 시도하세요".into(),
+            available: None,
+            up_to_date: false,
+        }),
+    };
     if let Some(result) = result {
         session.update_check = None;
         let auto = std::mem::take(&mut session.update_check_auto);
@@ -152,28 +168,31 @@ pub fn poll_update_result(session: &mut WatchSession) {
     }
 }
 
+/// 설치 프로세스가 아직 실행 중인지 묻는 함수 (테스트에서 주입한다).
+pub type UpdateInstaller = Box<dyn FnMut() -> bool>;
+
 /// 업데이트 설치 프로세스(`--update`)를 띄운다. 그 프로세스가 이 상주
 /// 감시기에 복원·종료를 요청하고(`watch-stop.request`), 교체 뒤 새 버전을
 /// 다시 실행한다. 실패하면 이전 버전 상주를 다시 띄운다 (`update_cmd`).
 #[cfg(windows)]
-pub(crate) fn spawn_update_process() -> std::io::Result<()> {
+pub(crate) fn spawn_update_process() -> std::io::Result<UpdateInstaller> {
     use std::os::windows::process::CommandExt;
     let exe = std::env::current_exe()?;
-    std::process::Command::new(exe)
+    let mut child = std::process::Command::new(exe)
         .arg("--update")
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|_| ())
+        .spawn()?;
+    Ok(Box::new(move || matches!(child.try_wait(), Ok(None))))
 }
 
 /// 트레이 메뉴: 확인된 새 버전 설치. `spawn` 주입으로 프로세스 없이 테스트한다.
 #[cfg(windows)]
 pub(crate) fn handle_menu_install_update_with(
     session: &mut WatchSession,
-    spawn: fn() -> std::io::Result<()>,
+    spawn: impl FnOnce() -> std::io::Result<UpdateInstaller>,
 ) {
     let Some(version) = session.update_available.clone() else {
         session.last_status = "먼저 메뉴 [업데이트 확인]으로 새 버전을 확인하세요".to_string();
@@ -182,8 +201,25 @@ pub(crate) fn handle_menu_install_update_with(
         }
         return;
     };
+    // 내려받는 동안에는 메뉴가 살아 있다. 두 번째 설치를 띄우면 설치 락에
+    // 걸려 거짓 "업데이트 실패" 창이 뜬다 (ISSUE-040). 끝난 뒤에는 다시 허용한다.
+    if session
+        .update_installer
+        .as_mut()
+        .is_some_and(|running| running())
+    {
+        session.last_status =
+            "이미 업데이트를 설치하고 있습니다. 안내 창이 떠 있으면 확인 후 다시 시도하세요"
+                .to_string();
+        if let Some((t, _)) = &session.tray {
+            t.notify("업데이트 설치", &session.last_status);
+        }
+        return;
+    }
+    session.update_installer = None;
     session.last_status = match spawn() {
-        Ok(()) => {
+        Ok(installer) => {
+            session.update_installer = Some(installer);
             qt6_app::log::log_event(
                 &session.paths.log_file,
                 &format!("update install requested from tray: v{version}"),

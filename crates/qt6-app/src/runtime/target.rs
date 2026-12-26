@@ -4,12 +4,48 @@
 
 use qt6_core::LayoutProfile;
 
+/// 관리 대상 후보. 조회하지 못한 값은 `None`이다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TargetCandidate {
+    pub pid: u32,
+    pub session: Option<u32>,
+    pub start: Option<u64>,
+}
+
+/// 현재 로그인 세션의 후보만 우선순위대로 고른다 (순수 함수, ISSUE-035).
+///
+/// 다른 사용자의 카카오톡은 검증도 변경도 할 수 없으므로 대상이 아니다.
+/// 시작시각을 읽을 수 있는 후보가 먼저이고, 그 안에서는 PID 순서다.
+/// 현재 세션을 알 수 없을 때만 세션을 가리지 않는다.
+pub fn rank_session_targets(
+    mut candidates: Vec<TargetCandidate>,
+    current_session: Option<u32>,
+) -> Vec<u32> {
+    candidates.retain(|c| current_session.is_none() || c.session == current_session);
+    candidates.sort_by_key(|c| (c.start.is_none(), c.pid));
+    candidates.into_iter().map(|c| c.pid).collect()
+}
+
+/// 현재 로그인 세션에서 실행 중인 카카오톡 PID (관리 우선순위 순).
+///
+/// 생존 판정에는 쓰지 않는다: 그쪽은 모든 세션을 보는 `try_process_ids`다.
+#[cfg(windows)]
+pub fn session_target_pids() -> Vec<u32> {
+    let candidates = qt6_win32::find_pids_by_name(qt6_win32::KAKAO_QT6_EXE)
+        .into_iter()
+        .map(|pid| TargetCandidate {
+            pid,
+            session: qt6_win32::session_id_of_pid(pid),
+            start: qt6_win32::process_start_time(pid),
+        })
+        .collect();
+    rank_session_targets(candidates, qt6_win32::session_id_of_pid(std::process::id()))
+}
+
 pub fn discover_target_pid() -> Option<u32> {
     #[cfg(windows)]
     {
-        qt6_win32::find_pids_by_name("KakaoTalkUI.exe")
-            .into_iter()
-            .next()
+        session_target_pids().into_iter().next()
     }
     #[cfg(not(windows))]
     {
@@ -325,6 +361,47 @@ mod tests {
         let line = describe_observed(&observed);
         assert!(line.contains(&observed.exe_name));
         assert!(line.contains(&observed.sha256));
+    }
+
+    fn candidate(pid: u32, session: Option<u32>, start: Option<u64>) -> TargetCandidate {
+        TargetCandidate {
+            pid,
+            session,
+            start,
+        }
+    }
+
+    /// 입력 조건: 다른 세션의 PID가 더 작다. 기대 결과: 현재 세션의
+    /// 카카오톡만 고르고, 없으면 대상이 없다 (ISSUE-035).
+    #[test]
+    fn target_selection_stays_in_the_current_session() {
+        let both = vec![
+            candidate(100, Some(1), Some(5)),
+            candidate(900, Some(2), Some(6)),
+        ];
+        assert_eq!(rank_session_targets(both.clone(), Some(2)), [900]);
+        assert_eq!(rank_session_targets(both.clone(), Some(1)), [100]);
+        assert!(rank_session_targets(both.clone(), Some(3)).is_empty());
+        // 세션을 읽지 못한 후보는 다른 사용자의 것으로 본다.
+        assert!(rank_session_targets(vec![candidate(7, None, None)], Some(2)).is_empty());
+        // 현재 세션을 모르면 기존처럼 PID 순서로 고른다.
+        assert_eq!(rank_session_targets(both, None), [100, 900]);
+    }
+
+    #[test]
+    fn target_selection_prefers_an_identifiable_process() {
+        let same = vec![
+            candidate(100, Some(2), None),
+            candidate(300, Some(2), Some(6)),
+            candidate(200, Some(2), Some(9)),
+        ];
+        assert_eq!(rank_session_targets(same, Some(2)), [200, 300, 100]);
+    }
+
+    #[test]
+    fn own_session_is_known() {
+        assert!(qt6_win32::session_id_of_pid(std::process::id()).is_some());
+        assert_eq!(qt6_win32::session_id_of_pid(u32::MAX - 3), None);
     }
 
     #[test]

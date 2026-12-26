@@ -20,6 +20,15 @@ pub(super) static UPDATE_IN_PROGRESS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 pub(super) static STAGING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// `%TEMP%` 스테이징 이름의 앞부분. 만드는 쪽(`helper`·`launch`)과 청소하는
+/// 쪽(`sweep`)이 공유해 한쪽만 바뀌는 일을 막는다 (ISSUE-041).
+pub(super) const REPLACEMENT_PREFIX: &str = "kakaotalk-qt6-adblocker-update";
+pub(super) const HELPER_PREFIX: &str = "qt6-updater";
+/// 옆 폴더 업데이터의 사본.
+pub(super) const HELPER_ADJACENT: &str = "helper";
+/// 앱에 내장된 업데이터의 사본.
+pub(super) const HELPER_EMBEDDED: &str = "embedded";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateManifest {
     pub version: String,

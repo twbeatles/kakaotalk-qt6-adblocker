@@ -9,6 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static SIGNAL_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+/// 신호 임시파일 이름 표식 (`<stem>.signal-<id>.tmp`). 청소도 같은 값을 쓴다.
+pub(crate) const SIGNAL_TMP_MARKER: &str = ".signal-";
+
 const RESTORED: &str = "restored";
 const UNCONFIRMED: &str = "restore-unconfirmed";
 
@@ -121,7 +124,11 @@ fn write_signal(path: &Path, body: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let temp = path.with_extension(format!("signal-{}.tmp", signal_id()));
+    let temp = path.with_extension(format!(
+        "{}{}.tmp",
+        SIGNAL_TMP_MARKER.trim_start_matches('.'),
+        signal_id()
+    ));
     let result = std::fs::write(&temp, body).and_then(|()| std::fs::rename(&temp, path));
     if result.is_err() {
         let _ = std::fs::remove_file(temp);

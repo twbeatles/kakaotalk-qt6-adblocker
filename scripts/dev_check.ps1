@@ -19,6 +19,8 @@ try {
   cargo test -p qt6-app --example sign_update
   if ($LASTEXITCODE -ne 0) { throw 'Signer tests failed' }
   & "$PSScriptRoot/test_release_validation.ps1"
+  & "$PSScriptRoot/test_privacy_scan.ps1"
+  & "$PSScriptRoot/privacy_scan.ps1"
   cargo build --release --locked -p qt6-app -p qt6-updater
   if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
   Write-Host 'dev_check: ALL GREEN'

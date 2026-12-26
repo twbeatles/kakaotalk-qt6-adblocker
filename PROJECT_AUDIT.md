@@ -1,158 +1,313 @@
 # PROJECT_AUDIT.md — 기능 구현·런타임 안정성 감사
 
-- 감사일: 2026-12-17 (UTC)
-- 대상 리비전: 작업 트리 clean (`git status` 무변경), `Cargo.toml` 버전 0.1.14
-- 범위: 기능 정확성·입력 검증·예외 처리, 상태 관리·동시성·멱등성, 저널·설정·업데이트 무결성, 네트워크·복구, 경로·인코딩·OS 호환성, 보안, 테스트, 문서 정합성
-- 원칙: 제품 코드를 수정하지 않고 보고서만 작성한다. 스타일 취향은 결함으로 분류하지 않고, 도달하지 않는 코드는 과장하지 않으며, 실행하지 못한 검증은 사실대로 표기한다.
+- 감사일: 2026-12-25
+- 대상: `771f0ef` (v0.1.17). 추적 파일은 변경이 없는 상태였다.
+- 원칙: 제품 코드는 수정하지 않았다. 재현은 저장소 밖 복사본에서만 했다. 실행하지 못한 검증은 NOT_RUN으로 적는다.
+- 조치: 2026-12-25에 §4의 7건과 §5·§6·§8의 제안을 반영했다. 결과와 남은 항목은 §10에 있다. §1~§9는 조치 전 `771f0ef` 기준의 감사 기록이며 줄 번호도 그 시점의 것이다.
+- 이슈 번호: 이전 감사에 이어 ISSUE-035부터 쓴다. 이전 번호의 상태는 §3.4에 있다.
 
 ## 1. Executive Summary
 
-전체 상태는 양호하다. 이번 감사에서 Critical·High에 해당하는 결함을 찾지 못했고, 번호를 부여한 새 이슈는 Low 1건뿐이다. 데이터 유실·파괴로 이어지는 경로도 확인되지 않았다.
+**전체 상태는 양호하고 런타임 위험도는 낮음~보통이다.** Critical·High 결함은 찾지 못했다. 새 이슈는 7건이다(Medium 2, Low 5).
 
-가장 중요한 결과는 다음과 같다.
+| 이슈 | 내용 | 심각도 | 우선순위 | 신뢰도 |
+|---|---|---|---|---|
+| ISSUE-035 | 다른 Windows 세션의 카카오톡을 관리 대상으로 고를 수 있다 | Medium | 1 | Likely |
+| ISSUE-036 | 시작시각을 읽을 수 없는 대상에서 재식별과 경고 풍선이 매 라운드 반복된다 | Medium | 1 | Confirmed (반복 동작) |
+| ISSUE-037 | CI가 버전을 고정하지 않은 stable을 써서 현재 stable에서 clippy가 실패한다 | Low | 1 | Confirmed |
+| ISSUE-038 | CI privacy scan이 파일 내용을 검사하지 않는다 | Low | 2 | Confirmed |
+| ISSUE-039 | 살아 있는 다른 카카오톡의 복원 기록을 폐기한다 (레거시 경로) | Low | 2 | Confirmed |
+| ISSUE-040 | [업데이트 설치]를 거듭 누르면 거짓 "업데이트 실패" 창이 뜬다 | Low | 3 | Confirmed |
+| ISSUE-041 | 청소 대상에서 빠진 임시파일 이름이 있다 | Low | 3 | Confirmed |
 
-1. [ISSUE-031](#issue-031-크래시-시점-임시파일-잔재에-청소기가-없다) — Confirmed / Low. 설정·저널·리플로우 헬퍼 스테이징이 크래시로 중단되면 `%APPDATA%`와 제어 디렉터리에 임시파일이 남고, 이를 치우는 청소기가 없다. 기능 영향은 없고 디스크 litter에 그친다.
-2. 문서 불일치 1건 — `AGENTS.md`가 읽으라고 지시하는 `GEMINI.md`가 저장소에 없다.
-3. 긍정 확인 — `cargo test --workspace` 약 293건 전부 통과, `cargo fmt --check`, `cargo clippy -D warnings` 통과를 본 세션에서 직접 실행해 확인했다. 서명자 신뢰 경로(해시 핀 불일치 + `Kakao Corp.` 신뢰)는 실행 중인 실제 카카오톡(PID 8344)에 대한 격리 자가 점검으로 `verified=true`를 확인했다. 배포 바이너리(`dist/`)의 SHA-256·크기가 서명 매니페스트와 바이트 단위로 일치함도 독립 계산으로 대조했다.
-4. 이전 감사 지적(N-001, 네이티브 스택 버퍼 오버플로우)은 코드상 수정돼 있으나, 본 세션에 MSVC가 없어 컴파일·셀프테스트 실행 검증은 하지 못했다.
+사용자가 가장 크게 겪을 문제는 ISSUE-035와 036이다. 한 PC에 두 사용자가 동시에 로그인해 각자 카카오톡을 쓰면 한쪽의 차단이 동작하지 않고 경고가 반복될 수 있다. 혼자 쓰는 PC에서는 발생 조건이 성립하지 않는다.
 
-데이터 손상 가능성: 낮음. 설정·저널은 원자 저장(임시파일 + fsync + rename)과 손상 격리(`.corrupt-<ts>.bak`, 상한 3개)를 쓰고, 업데이트는 백업·해시 사이드카·pending 마커·설치 락으로 감싼다. 강제 종료처럼 복원을 못 끝내는 경로는 문서에 고지돼 있고 다음 실행의 잔재 감지가 흡수한다.
+**데이터 손상 가능성은 낮다.** 카카오톡의 대화 데이터나 파일을 쓰는 경로는 없다. 유일하게 확인된 데이터 유실은 ISSUE-039의 복원 기록이며, 카카오톡을 재시작하면 화면이 돌아온다.
 
 ## 2. Project Understanding
 
-카카오톡 PC 최신 정식 버전(Qt6, `KakaoTalkUI.exe`) 전용 초경량 광고 차단기다. Windows 10/11 64-bit 전용이며, 원본 바이너리·시스템 설정 무변조, 관리자 권한 불필요, 종료 시 원복이 제품 약속이다. 기본 적용 경로는 네이티브 리플로우 헬퍼(QML Loader 정리)이고, 레거시 경로(`--no-reflow`)는 검증된 독립 광고 HWND만 `SW_HIDE`로 숨긴다.
+### 목적과 구조
 
-| 영역 | 구성 | 역할 |
-|---|---|---|
-| 진입·명령 | [main.rs](D:\twbeatles-repos\kakaotalk-qt-adblocker\crates\qt6-app\src\main.rs), [commands/](D:\twbeatles-repos\kakaotalk-qt-adblocker\crates\qt6-app\src\commands) | CLI 분기, 종료 코드 0~6 |
-| 판정 | [qt6-core](D:\twbeatles-repos\kakaotalk-qt-adblocker\crates\qt6-core\src) | 순수 판정·프로파일, I/O 금지 |
-| 관찰 | [qt6-win32](D:\twbeatles-repos\kakaotalk-qt-adblocker\crates\qt6-win32\src) | Win32 백엔드, 뮤텍스, 트레이, 시작프로그램 |
-| 안전·복원 | [qt6-engine](D:\twbeatles-repos\kakaotalk-qt-adblocker\crates\qt6-engine\src) | 게이트, 타깃 검증, 저널 상태기계 |
-| 생명주기 | [.runtime/reflow/update](D:\twbeatles-repos\kakaotalk-qt-adblocker\crates\qt6-app\src) | 상주 세션, 헬퍼 기동, 서명 업데이트 |
-| 교체 | [qt6-updater](D:\twbeatles-repos\kakaotalk-qt-adblocker\crates\qt6-updater\src) | 원자 교체·백업·롤백 |
-| 네이티브 | [native/reflow](D:\twbeatles-repos\kakaotalk-qt-adblocker\native\reflow) | 주입·QML 검증 헬퍼 (C) |
+카카오톡 PC Qt6판(`KakaoTalkUI.exe`)의 광고 영역을 접는 Windows 10/11 64-bit 전용 도구다. 원본 파일 무변조, 관리자 권한 불필요, 종료 시 원상 복구가 제품 약속이다.
 
-핵심 사용자 흐름은 `입력 → 검증 → 핵심 로직 → 상태 변경 → 영속화 → 결과·오류` 순이다. 단발 적용은 `run_apply`가 타깃 발견 → 1회 관측 스냅샷으로 검증·적용 세대 고정 → `prepare_generation` → `Engine::apply`(게이트 통과분만 저널 선기록 후 은닉) → 결과 JSON 순으로 진행한다. 상주는 `WatchSession::begin`(단일 인스턴스 → 중단된 업데이트 복구 → 설정 가드 → 트레이 → 타깃 탐색) 뒤 이벤트 루프를 돌고, 종료는 `teardown`이 미확인 결과 선기록 → 레거시 저널 복원·저장 → 리플로우 복원 대기 → 최종 결과 기록 순으로 정리한다. 업데이트는 매니페스트 서명 검증 → 스테이징 다운로드·해시 검증 → 상주 중지 → 헬퍼 인계 → 교체·백업·준비 handshake 순이다.
+| 구성 | 역할 |
+|---|---|
+| [qt6-core](crates/qt6-core/src) | 광고 창 판정과 프로파일 (I/O 없음) |
+| [qt6-win32](crates/qt6-win32/src) | 프로세스·창·뮤텍스·트레이·시작프로그램 |
+| [qt6-engine](crates/qt6-engine/src) | 변경 게이트, 대상 검증, 복원 저널 |
+| [qt6-app](crates/qt6-app/src) | CLI, 상주 세션, 레이아웃 헬퍼 관리, 업데이트, 설정 |
+| [qt6-updater](crates/qt6-updater/src) | 실행 파일 교체·백업·복구 |
+| [native/reflow](native/reflow) | 카카오톡에 주입되어 QML Loader를 숨기고 되돌리는 C 헬퍼 |
 
-영속 상태는 `%APPDATA%\KakaoTalkQt6AdBlocker\` 아래 `qt6_settings.json`, `restore_journal.json`, `watch-stop.request`, `watch-exit.result`, `reflow-runtime/`에 둔다. 외부 의존성은 GitHub Releases 채널(서명 매니페스트·아티팩트)과 OS 신뢰 체인(Authenticode 검증)뿐이며, 네트워크 호출은 업데이트 확인·다운로드로 한정된다.
+### 핵심 실행 흐름
 
-알려진 수락된 제한(결함이 아니라 문서화된 동작): 카카오톡이 2개 이상이면 첫 번째 PID 1개만 관리한다. 강제 종료(OS 종료·로그오프·작업 관리자) 시 OS 유예(약 4~5초) 안에 복원이 안 끝날 수 있고 다음 실행의 잔재 감지가 흡수한다. 버전 무관 서명자 신뢰(D1)는 의도된 정책이다. 파일명 + 유효 Authenticode 체인 + (해시 핀 또는 `Kakao Corp.` 신뢰)로 판정하고 `product_version`은 호출자가 `None`으로 둬 검사하지 않는다.
+| 흐름 | 입력·검증 | 상태 변경 | 결과·오류 처리 |
+|---|---|---|---|
+| 상주 차단 (기본) | 단일 인스턴스 → 설정 읽기 → PID 탐색 → 서명·해시 검증 | 헬퍼가 이미지 해시를 재대조하고 구조·크기를 확인한 뒤 Loader를 숨김 | 상태 파일로 확인. 실패 시 5~900초 백오프, 메인 화면이 없으면 30초 간격 대기 |
+| 레거시 적용 (`--apply`, `--no-reflow`) | 1회 관측으로 검증과 적용의 세대를 고정 | 저널을 먼저 저장하고 창을 재확인한 뒤 `SW_HIDE` | 저장 실패 시 숨기지 않음, 종료 코드 5 |
+| 복원·종료 | 중지 요청 ID, PID·시작시각·창 식별자 | Loader 또는 창 복원 | 요청 ID와 일치하는 결과만 인정. 미확인은 종료 코드 5 |
+| 업데이트 | ed25519 매니페스트 → 크기·SHA-256 | 설치 락 인계 → 백업 → 교체 → 새 버전 준비 확인 | 준비 실패 시 롤백, 중단 시 다음 시작에서 복구 |
+| 자동 시작 | 레지스트리와 설정 스냅샷 | pending 파일 → 레지스트리 → 설정 | 실패·중단 시 이전 값으로 보상 |
+
+### 저장 방식과 외부 의존성
+
+- DB는 없다. SQL, 트랜잭션 격리, 마이그레이션 항목은 해당 사항이 없다.
+- 상태는 `%APPDATA%\KakaoTalkQt6AdBlocker\`의 JSON·신호 파일에 둔다. 설정과 저널은 임시파일, fsync, rename 순서로 저장한다.
+- 외부 의존성은 GitHub Releases, Windows Authenticode, 카카오톡의 Qt6 DLL과 QML 구조다.
 
 ## 3. Audit Coverage & Limitations
 
-### 3.1 분석 도구
+### 3.1 방법과 범위
 
-CodeGraph CLI를 우선 사용했다. `codegraph status` 기준 인덱스는 파일 136개·노드 1947개·엣지 6197개로 최신 트리를 담고 있었다. 다만 `MutationSafetyGate`라는 심벌명은 색인에 없어 해당 게이트(`crates/qt6-engine/src/gate.rs`의 `decide`)와 호출부는 직접 열람으로 교차 검증했다. CodeGraph 출력의 비영어 주석이 깨져 보이는 구간도 원문 파일을 다시 읽어 확정했다. 대체 분석 방법은 ripgrep 성격의 직접 검색(`muse.search`)과 파일 전수 열람이다.
+- 확인한 문서: `README.md`, `AGENTS.md`, `CLAUDE.md`, `NATIVE_AUDIT.md` 일부, 워크스페이스 설정, CI·릴리스 워크플로, 네이티브 빌드 스크립트. `GEMINI.md`는 저장소에 없다.
+- CodeGraph MCP로 상주 흐름의 호출 관계와 영향 범위를 확인했다. 나머지 호출자 확인은 원문 열람과 텍스트 검색으로 했다.
+- 집중해서 읽은 코드: 상주 세션, 적용·복원·중지·업데이트·시작프로그램 명령, 엔진, 프로세스·뮤텍스·후크·트레이, 업데이트 통신·스테이징, 업데이터, 네이티브 `injector.c`·`payload.c`·`qtlive.c`.
+- 일부만 읽은 코드: 진단 출력, 트레이 문구 모델, 아이콘 처리, 네이티브 셀프테스트, 릴리스 스크립트, `docs/`.
 
 ### 3.2 직접 실행한 검증
 
 | 검증 | 결과 |
 |---|---|
-| `cargo test --workspace` | 전 스위트 통과, 0 실패 (약 293건; 본 세션 Windows 호스트에서 2회 재확인) |
+| `cargo test --workspace --locked` (x64, Rust 1.101.0) | **330건 통과, 0 실패** |
+| `sign_update` 예제 테스트 | 4건 통과 |
 | `cargo fmt --all -- --check` | 통과 |
-| `cargo clippy --workspace --all-targets -- -D warnings` | 통과 |
-| 격리 자가 점검 (`APPDATA`를 `%TEMP%` 격리 폴더로 돌린 `--self-check`) | `runtime_target: pid=8344 verified=true hash_match=false signer_trusted=true`, `runtime_reflow: clean`, 종료 코드 0. 격리 폴더에 쓰기 흔적 없음(읽기 전용 확인 후 삭제) |
-| 배포 정합성 대조 (`Get-FileHash` 독립 계산) | `dist/kakaotalk-qt6-adblocker.exe`의 SHA-256·크기가 서명 매니페스트(`update.json`, v0.1.14)와 정확히 일치. 루트·`dist/` 매니페스트 태그 일치 |
-| 프라이버시 스캔 (CI 게이트와 동등한 패턴) | 추적 파일 중 로컬 사용자 경로를 포함한 파일 없음 |
-| 네이티브 빌드·셀프테스트 (`build_native_reflow.ps1`, MSVC 14.52) | 빌드 성공, 셀프테스트 4종 + `--protocol-version`(qt6-reflow/3) + `--test-gates` + sha256 oracle + marshal 자가진단 전부 통과. `profile_pins.h` 재생성 diff 없음 |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | **실패 1건** (ISSUE-037). 해당 린트만 허용하면 나머지는 통과 |
+| `build_native_reflow.ps1` (저장소 밖 복사본) | 빌드와 셀프테스트 통과 (`--protocol-version`, `--test-gates`, SHA-256 대조, GUI 마샬 포함) |
+| 재현 테스트 4건 (저장소 밖 복사본) | 036, 039, 041 재현. 035는 구성 동작만 확인 |
+| CI privacy scan 명령을 로컬에서 실행 | 검출 0건. 파일 내용을 읽게 바꾸면 검출됨 (ISSUE-038) |
+| `v0.1.17`의 GitHub Actions 기록 | `ci`와 `release` 모두 성공 (Rust 1.100.1) |
 
-첫 번째 `cargo test` 호출이 tail은 전부 통과인데 종료 코드 1을 냈다. 같은 명령을 조건만 바꿔 2회 재실행하면 전 스위트 `ok`·0 실패이므로, 첫 호출의 코드는 파이프라인 절단면(`Select-Object -Last`) 쪽 인공물로 판단한다. 이를 근거로 실패가 있다고 기록하지 않는다.
+- 감사 호스트는 ARM64 Windows 11이다. ARM64용 MSVC 링커가 없어 기본 툴체인으로는 빌드되지 않았고, 이미 설치된 x64 툴체인으로 실행했다. 앞선 실패는 환경 문제이며 제품 결함으로 세지 않았다.
+- `cargo test`는 `sweep_stale_staging`을 실제 `%TEMP%`에 대해 호출한다. 이번 실행도 제품 접두사가 붙은 24시간 지난 파일이 있었다면 지웠을 수 있다(§8).
 
 ### 3.3 미확인 영역 (NOT_RUN)
 
-실행하지 못한 검증은 다음과 같고, 보고서 어디에서도 실행한 것처럼 서술하지 않는다. 실제 카카오톡 대상 변경(`--apply`, `--watch`, `--stop`, `--restore`, `--update`, `--inspect`, `--shadow`의 실기). 사용자 실사용 레지스트리·Windows 10 실기·다중 로그인 세션·강제 종료 실기. 서명 릴리스 예제(`sign_update`, 비밀키 필요)와 릴리스 사전 검증 픽스처. 본 세션 호스트 커널은 10.0.26300(Windows 11 계열)이다. 네이티브 빌드·셀프테스트는 MSVC 확인 뒤 실행 검증했다(§3.2).
+- 실제 카카오톡 대상의 적용·복원·업데이트. 호스트에는 `KakaoTalkUI.exe`가 실행 중이지 않았다.
+- 두 사용자가 동시에 로그인한 환경, Windows 10, 절전 복귀, 강제 종료 중 복원.
+- 실제 네트워크 장애와 전체 업데이트 사이클.
 
-### 3.4 이전 감사 기록과의 관계
+### 3.4 이전 감사 이슈
 
-종전 누적 감사(ISSUE-001~030, 네이티브 N-001~N-002와 조치 이력)는 git 이력에 그대로 보존되며, 본서는 그 위에 새로 쓰는 감사다. 번호 충돌을 피하려고 새 이슈는 ISSUE-031부터 부여한다. 이전 조치가 코드에 살아 있음은 본 감사에서 재확인한 것만 인용한다. `AGENTS.md`의 "감사 문서 이슈 번호·상태(§10)" 관례는 본서 구조와 어긋나므로 §6에 후속 정리 과제로 남긴다.
+| 번호 | 상태 |
+|---|---|
+| ISSUE-001~030, N-001~002 | 조치 이력은 이 파일의 git 이력과 [NATIVE_AUDIT.md](NATIVE_AUDIT.md)에 있다. 이번에 전수 재검증하지 않았다 |
+| ISSUE-031 크래시 임시파일 청소 | 조치됨. 빠진 이름은 ISSUE-041로 분리 |
+| ISSUE-032 절전 복귀 뒤 차단 중단 | 조치 코드 확인. 실기 미검증 |
+| ISSUE-033 잠금·로그인 화면에서 재시도 소진 | 조치 코드와 테스트 확인 |
+| ISSUE-034 최소화 창에서 재시도 소진 | 조치됨 (2026-12-18 기록 기준) |
 
 ## 4. Findings
 
-### [ISSUE-031] 크래시 시점 임시파일 잔재에 청소기가 없다
+### [ISSUE-035] 다른 Windows 세션의 카카오톡을 관리 대상으로 고를 수 있다
 
-- 위치: [settings.rs](D:\twbeatles-repos\kakaotalk-qt-adblocker\crates\qt6-app\src\settings.rs) `save_json`·`unique_tmp`, [journal.rs](D:\twbeatles-repos\kakaotalk-qt-adblocker\crates\qt6-engine\src\journal.rs) `save`·`unique_tmp`, [runtime.rs](D:\twbeatles-repos\kakaotalk-qt-adblocker\crates\qt6-app\src\reflow\runtime.rs) `ensure_running`의 `helper-<pid>.tmp`
-- 심각도 및 우선순위: Low / 후순위 (기능 영향 없음, 다음 실행을 막지 않음)
-- 신뢰도: Confirmed (실행 경로가 코드상 확정적이고, 청소기 부재는 전수 검색으로 확인)
-- 문제 및 발생 조건: 원자 저장은 `create_new` 임시파일 → 쓰기 → fsync → rename 순이다. 쓰기와 rename 사이, 또는 `fs::write`와 rename 사이에 프로세스가 죽으면 임시파일(`qt6_settings.tmp-<pid>-<seq>`, `restore_journal.tmp-<pid>-<seq>`, `helper-<pid>.tmp`)이 남는다. 정상·오류 종료 경로는 실패 시 임시파일을 지우지만, kill·전원 차단·크래시 잔재는 치우는 코드가 어디에도 없다.
-- 실제 영향: `%APPDATA%\KakaoTalkQt6AdBlocker\`와 `reflow-runtime/`에 크래시 1회당 최대 수 개 파일이 쌓인다. 설정·저널 판독은 고정 파일명만 보므로 잔재를 오독하지 않고, 다음 저장이 같은 이름 패턴을 재사용하지 않아 덮어쓰지도 않는다. 디스크 litter가 전부다.
-- 코드·테스트 근거: `save_json`과 `RestoreJournal::save`는 오류 분기에서만 `remove_file(&tmp)`를 호출한다. [sweep.rs](D:\twbeatles-repos\kakaotalk-qt-adblocker\crates\qt6-app\src\update\staging\sweep.rs)의 청소 범위는 `%TEMP%` 스테이징 접두사와 설치 폴더의 `.qt6adb-install-*.tmp`뿐이라 APPDATA 잔재에 닿지 않는다. 관련 회귀 테스트는 없다.
-- 반증 검토 및 보호 장치: 잔재가 판독·복원 경로를 오염시킬 수 있는지는 전수 확인했다. 설정 로더는 고정 파일명만 읽고, 저널 로더도 고정 파일명만 읽으며, 리플로우 헬퍼 파일명은 다이제스트 고정명이라 잔재 tmp와 충돌하지 않는다. `helper-<pid>.tmp`는 다음 `ensure_running`이 해시 대조를 통과한 기존 파일을 재사용하므로 고아 tmp를 참조하지 않는다.
-- 호출 관계 및 영향 범위: `AppSettings::save`·`RestoreJournal::save`를 호출하는 모든 저장 경로(설정 변경, 라운드별 저널 영속, 종료 정리)와 헬퍼 기동 경로에 공통으로 해당한다. 영향은 저장소 위생으로 한정되고 복원 정확도에는 닿지 않는다.
-- 권장 수정 방향: 부팅 시점에 자기 소유 tmp 패턴 1회 청소(예: `*.tmp-<자신과 무관한 pid>-*` 전체가 아니라, 수정시각이 24시간을 넘긴 것만)를 `sweep` 모듈에 추가한다. 실행 중인 프로세스의 tmp를 지우지 않게 이름의 pid가 살아있는지는 확인하지 말고, 시간 기준으로만 자른다(살아있는 프로세스의 tmp도 24시간을 넘기면 이미 고아다).
-- 회귀 테스트: 격리 폴더에 가짜 잔재(`qt6_settings.tmp-999999-0`, 25시간 전 mtime) 1개와 신선한 tmp 1개를 두고 청소 함수를 호출한 뒤, 오래된 것만 사라지고 설정 판독이 정상임을 단언한다. mtime 조작은 `filetime` 의존 없이 표준 라이브러리만으로 어려우므로, 테스트용 주입(시각 매개변수) 또는 잔재 판정 함수의 순수 분리를 권장한다.
-- 조치 (2026-12-17): `sweep_stale_appdata_tmps`를 `update::staging::sweep`에 추가하고 `WatchSession::begin`에서 상주 시작 시 1회 호출한다(읽기 전용 진단에서는 호출하지 않음). 이름 판정(`is_atomic_tmp`)과 스윕 동작을 분리해 각각 회귀 테스트했다. 전 스위트·fmt·clippy 통과.
+- **위치:** [target.rs:7](crates/qt6-app/src/runtime/target.rs#L7) `discover_target_pid`, [process.rs:130](crates/qt6-win32/src/process.rs#L130) `try_process_ids`
+- **심각도 및 우선순위:** Medium / 1순위
+- **신뢰도:** Likely. 세션을 구분하지 않는 열거는 확인했지만, 두 사용자가 로그인한 실기에서는 재현하지 않았다.
+- **문제 및 발생 조건:** 대상 탐색은 시스템 전체에서 이름이 `KakaoTalkUI.exe`인 프로세스를 모아 PID가 가장 작은 것을 고른다. 세션이나 소유자는 보지 않는다. 사용자 전환으로 두 명이 동시에 로그인해 있고 다른 사용자의 PID가 더 작으면 그 프로세스를 고른다.
+- **실제 영향:** 권한이 없는 프로세스이므로 검증이 실패하고 관찰 상태에 머문다. 현재 사용자의 카카오톡은 정상인데도 차단되지 않고, "지원 확인되지 않은 카카오톡 빌드"라는 잘못된 안내가 나온다. 이어서 ISSUE-036이 발생한다.
+- **코드·테스트 근거:** 저장소에 세션 ID를 조회하는 코드가 없다. 같은 열거 함수로 `csrss.exe`를 조회하자 여러 세션에 속하는 2개가 반환됐고, 둘 다 시작시각 조회는 실패했다.
+- **반증 검토 및 보호 장치:** 검증이 fail-closed라 다른 사용자의 카카오톡을 변경하지는 않는다. `Global\` 뮤텍스는 이 상황을 막지 못한다. 차단기 중복만 다루고 카카오톡의 세션은 보지 않는다. README의 "2개 이상이면 1개만 관리" 고지는 다른 사용자의 프로세스를 고르는 경우를 설명하지 않는다.
+- **호출 관계 및 영향 범위:** 상주 시작, 재탐색, `--apply`, `--off`가 이 함수를 쓴다. 열거 결과는 생존 PID 판정에도 쓰인다.
+- **권장 수정 방향:** 현재 프로세스와 세션 ID가 같은 후보만 고른다. 생존 확인용 열거는 전체 범위를 유지해야 다른 세션의 기록을 죽은 것으로 오판하지 않는다.
+- **회귀 테스트:** 후보 `(PID 100, 세션 1)`, `(PID 900, 세션 2)`를 세션 2에서 고르면 900이어야 한다. 같은 세션 후보가 없으면 `None`이어야 한다.
 
-### [ISSUE-032] 절전 복귀 뒤 복원 실패 잔재로 차단이 카카오톡 재시작까지 멈춘다
+### [ISSUE-036] 시작시각을 읽을 수 없는 대상에서 재식별과 경고가 매 라운드 반복된다
 
-- 위치: [injector.c](native/reflow/injector.c) 홀딩 루프·`restore_tail`, [reflow_step.rs](crates/qt6-app/src/commands/watch/round/reflow_step.rs) 잔재 가드
-- 심각도: Medium (광고 차단이 조용히 멈추고 수동 조치가 필요)
-- 신뢰도: Confirmed (실사용 로그 2026-12-18)
-- 경위: 12:42 Modern Standby 진입, 13:09:22 복귀. 13:10:18 홀딩 헬퍼의 `OP_MAINTAIN`이 소유 Loader 계보 상실을 보고했다. 직후 단 1회 시도한 `OP_RESTORE`가 재구성 중인 트리에서 `RES_STALE`이 아닌 사유로 거부되어 `RESTORE_FAILED`가 확정됐다. 같은 PID가 살아 있으면 잔재 가드가 재적용을 막으므로 "카카오톡을 재시작하세요" 상태로 고정됐다. 재조사 시점의 inspect는 정상 트리와 새로 보이는 `bannerLoader`를 보였다. 즉 숨겨진 채 남은 Loader가 없었다.
-- 정적 근거(REA): `KakaoTalkUI.exe`는 Themida로 패킹되어 QML 본문은 볼 수 없다. `appUI.onlineMain` 모듈에 `LockModeView`와 `MainWindowContent`가 형제 타입으로 등록되어 있어 잠금 화면 전환 중 메인 콘텐츠가 재생성된다는 가설과 맞는다. 확정 근거는 아니다.
-- 부수 결함: 헬퍼 stdout이 파일 버퍼링되어 stderr 진단보다 늦게 기록됐다. 그 결과 호스트가 인용하는 runtime.log 마지막 줄이 "Holding native QML reflow…"가 되어 실제 사유가 가려졌다. maintain·restore 거부 사유도 남지 않았다.
-- 조치 (2026-12-18):
-  1. 계보 상실 경로에서만 복원을 최대 8초(1초 간격) 재시도한다(`RESTORE_SETTLE_MS`, 호스트 `RESTORE_WAIT` 15초 미만). 메인 HWND가 재생성됐으면 대상의 유일한 메인 창으로 재시도한다. 복원 대상은 여전히 소유 Loader 포인터 하나뿐이다. 대상 종료 시 `TARGET_DETACHED`로 끝낸다.
-  2. 거부 블록(구조 단계명만 포함)을 stderr에 남기고 stdout을 즉시 flush한다.
-  3. 같은 세대(PID + 시작 시각)의 `RESTORE_FAILED`·`REIDENTIFY_REQUIRED` 잔재는 헬퍼의 적용 전 게이트에 맡겨 재시도한다(`settled_failure_for_generation`). 게이트는 숨겨진 Loader가 남아 있거나 후보가 모호하면 Qt 속성을 쓰지 않고 거부한다. `APPLIED_EXPERIMENT`·`APPLY_PENDING` 잔재는 종전대로 재시작을 안내한다.
-- 회귀 테스트: `settled_failure_is_retryable_only_for_the_same_generation`, `interrupted_hold_or_apply_is_not_a_settled_failure`.
-- 미검증: 실제 절전·복귀 사이클에서 재시도 경로가 `LOADER_REPLACED`로 끝나는지는 실기 미실행(NOT_RUN)이다.
+- **위치:** [lifecycle.rs:108](crates/qt6-app/src/commands/watch/session/lifecycle.rs#L108) `refresh_target_on_restart`, [lifecycle.rs:196](crates/qt6-app/src/commands/watch/session/lifecycle.rs#L196) `announce_unverified_build`
+- **심각도 및 우선순위:** Medium / 1순위 (ISSUE-035와 함께)
+- **신뢰도:** Confirmed (반복 동작). 실사용 트리거는 ISSUE-035이며 Likely다.
+- **문제 및 발생 조건:** 시작시각 조회가 실패하면 `0`으로 저장한다. `same_known_generation`은 `0`을 항상 다른 세대로 보므로, 같은 PID인데도 라운드마다 새 대상으로 처리한다.
+- **실제 영향:** 상주의 재평가 간격 하한인 약 1초마다 로그 2줄과 경고 풍선이 나올 수 있다. 로그는 회전하므로 디스크를 채우지는 않지만, 이전 진단 기록이 빨리 밀려난다. 재시도 상태도 매번 초기화된다.
+- **코드·테스트 근거:** 복사본에서 접근할 수 없는 프로세스를 대상으로 4회 호출하자 `unverified build`와 `target re-identified`가 각각 4회 기록됐다. 트레이가 없는 테스트이므로 풍선 표시는 코드 경로로만 확인했다([lifecycle.rs:210](crates/qt6-app/src/commands/watch/session/lifecycle.rs#L210)).
+- **반증 검토 및 보호 장치:** `0`을 같은 세대로 보지 않는 것은 의도된 안전 규칙이고 테스트도 있다. 문제는 판정이 아니라 알림에 중복 제거가 없는 점이다. 자동 업데이트 확인은 실행당 1회로 제한되어 반복되지 않는다.
+- **호출 관계 및 영향 범위:** `run_watch` 루프 → `refresh_target_on_restart` → `announce_unverified_build`. 기본 경로와 레거시 상주가 모두 해당한다.
+- **권장 수정 방향:** 세대 판정은 그대로 둔다. 같은 PID에서 시작시각을 계속 읽지 못하면 "확인 불가" 상태로 한 번만 알리고, 재확인 간격을 늘린다.
+- **회귀 테스트:** 시작시각이 계속 `None`인 같은 PID로 4회 재확인하면 알림은 1회, 변경은 0회여야 한다. 이후 시작시각을 읽게 되면 즉시 재식별해야 한다.
 
-### [ISSUE-033] 메인 콘텐츠 없는 화면(잠금·로그인)이 길어지면 재시도 한도를 소진해 멈춘다
+### [ISSUE-037] 버전을 고정하지 않은 stable 때문에 품질 게이트가 현재 실패한다
 
-- 위치: [validate.c](native/reflow/validate.c), [retry.rs](crates/qt6-app/src/reflow/retry.rs)
-- 심각도: Medium / 신뢰도: Confirmed (코드 경로. 12-17 로그의 `validate:ambiguous::n=145`가 같은 형태)
-- 문제: `mainWindowContent`가 아예 없는 화면도 중복 후보와 똑같이 `RES_AMBIGUOUS`로 거부됐다. 이 경우도 실패 예산을 써서 5→15→60→300→900초 뒤 멈췄으므로, 약 21분 넘는 잠금은 수동 재적용이 필요했다.
-- 조치 (2026-12-18): 메인 콘텐츠가 0개면 사유를 `no-main-content`로 구분한다(`--test-gates` 9·10번 케이스). 호스트는 이를 실패로 세지 않고 30초 간격으로 다시 확인한다(`ABSENT_RECHECK`). 약 2시간(`ABSENT_LIMIT` 240회) 넘게 이어지면 구조 변경 신호로 보고 일반 실패로 센다. 회귀 테스트: `absent_main_content_waits_without_spending_the_failure_budget`, `lock_screen_refusal_is_recognized_from_the_helper_tail`.
+- **위치:** [helper.rs:125](crates/qt6-app/src/update/staging/helper.rs#L125), [rust-toolchain.toml](rust-toolchain.toml), [ci.yml:15](.github/workflows/ci.yml#L15), [release.yml:34](.github/workflows/release.yml#L34)
+- **심각도 및 우선순위:** Low (런타임 영향 없음) / 1순위 (다음 배포를 막음)
+- **신뢰도:** Confirmed (로컬 실행). 1.101.0을 쓰는 CI 실행 기록은 아직 없다.
+- **문제 및 발생 조건:** Rust 1.101.0의 clippy가 `.and_then(&verified)`를 `needless_borrows_for_generic_args`로 거부한다. 마지막 CI는 1.100.1에서 통과했다. 두 워크플로 모두 최신 stable을 설치하므로 코드가 같아도 다음 실행은 실패할 것으로 보인다.
+- **실제 영향:** 제품 동작은 정상이다. 다음 푸시와 릴리스 빌드가 clippy 단계에서 멈춰 긴급 수정 배포가 늦어질 수 있다.
+- **코드·테스트 근거:** `cargo clippy ... -D warnings`가 이 1건으로 종료 코드 101을 냈다. 해당 린트를 허용하면 전체가 통과했다.
+- **반증 검토 및 보호 장치:** 의존성은 `Cargo.lock`으로 고정되지만 컴파일러는 고정되지 않는다. `rust-toolchain.toml`도 `stable`만 지정한다.
+- **호출 관계 및 영향 범위:** `ci`와 `release` 워크플로 전체.
+- **권장 수정 방향:** 이 줄을 `.and_then(verified)`로 고친다. `rust-toolchain.toml`과 두 워크플로의 버전을 같은 값으로 고정하고, 버전 올리기는 별도 변경으로 다룬다.
+- **회귀 테스트:** 고정한 버전에서 clippy가 종료 코드 0이어야 한다. 기존 헬퍼 선택 테스트도 통과해야 한다.
 
-### [ISSUE-034] 최소화된 카카오톡에 적용을 시도해 재시도 한도를 소진한다
+### [ISSUE-038] CI privacy scan이 파일 내용을 검사하지 않는다
 
-- 위치: [reflow_step.rs](crates/qt6-app/src/commands/watch/round/reflow_step.rs) `visible_main_window_count`
-- 심각도: Low~Medium / 신뢰도: Confirmed (2026-12-18 실기 재현)
-- 문제: 최소화된 창도 `IsWindowVisible`이 참이라 헬퍼가 기동됐다. 최소화 중에는 Qt가 레이아웃을 갱신하지 않아 적용 후 지오메트리 검증이 매번 실패한다("Reflow geometry verification failed"). 기존 v0.1.15 헬퍼로도 같은 결과를 재현해 회귀가 아님을 확인했다.
-- 조치 (2026-12-18): `WS_MINIMIZE` 메인 창은 표시 전 창과 같이 대기한다(실패로 세지 않음). 회귀 테스트: `minimized_main_window_is_not_counted`.
+- **위치:** [ci.yml:76-82](.github/workflows/ci.yml#L76-L82)
+- **심각도 및 우선순위:** Low / 2순위
+- **신뢰도:** Confirmed
+- **문제 및 발생 조건:** `git ls-files`의 출력을 `Select-String`에 바로 넘긴다. PowerShell은 이 입력을 파일이 아니라 문자열로 취급하므로 파일 **이름**만 검사한다.
+- **실제 영향:** 로컬 사용자 경로가 커밋돼도 CI가 "clean"으로 통과한다. 개인정보 보호 게이트가 있다고 믿게 되는 점이 문제다.
+- **코드·테스트 근거:** 같은 명령은 0건을 냈지만, 각 항목을 파일로 읽게 바꾸자 이 감사 이전의 `PROJECT_AUDIT.md`에서 로컬 저장소 경로 11줄이 나왔다. 그 버전이 포함된 커밋의 CI는 성공으로 기록돼 있다.
+- **반증 검토 및 보호 장치:** 확장자로 민감 파일을 막는 앞 단계는 파일명을 보는 것이 맞으므로 정상이다. 이번 검색에서 실제 사용자명이나 토큰 노출은 찾지 못했다. 이번 개정으로 해당 경로 11줄은 현재 파일에서 사라지지만 git 이력에는 남는다.
+- **호출 관계 및 영향 범위:** `ci` 워크플로만 해당한다. 앱의 로그 마스킹([redact.rs](crates/qt6-app/src/runtime/redact.rs))과는 별개다.
+- **권장 수정 방향:** `ForEach-Object { Get-Item -LiteralPath $_ }`를 거쳐 파일 내용을 읽게 한다. 수정하면 패턴을 정의한 `ci.yml`과 예시 경로를 적은 `RELEASE.md`가 검출되므로 예외를 좁게 둔다.
+- **회귀 테스트:** 금지 경로가 든 임시 `.md`는 실패하고, 정상 파일은 통과해야 한다.
 
-### 준수 확인된 보호 장치 (이슈로 올리지 않은 항목)
+### [ISSUE-039] 살아 있는 다른 카카오톡의 복원 기록을 폐기한다
 
-이슈 수를 늘리지 않기 위해, 의심 후보였으나 코드·테스트로 반증된 항목은 결과만 기록한다. `Engine::apply`의 선기록(write-ahead)은 창 단위로 저장 성공 뒤에만 은닉하고, 저장 실패 시 해당 창 이전 상태로 메모리를 되돌린 뒤 라운드를 중단한다. 디스크와 메모리가 어긋나 다음 저장이 덮어쓰는 누수 경로는 없다. 레거시 상주 경로는 저널 오류 시 세션을 중단(`suspended`)시켜 오염된 메모리 상태로 다음 라운드를 돌지 않는다. 중단 요청 파일은 세션 id 대조로 소비되고, 네이티브 헬퍼는 기동 시 자신과 무관한 `qt-reflow.stop` 잔재를 삭제하므로 고아 중단 파일이 다음 세션을 detach시키지 않는다. 시작프로그램 변경은 pending 파일 + 레지스트리 스냅샷 트랜잭션이라, 설정 저장과 pending 제거 사이에 죽어도 다음 실행이 변경 전후 일관 상태로 복구한다(의도한 변경이 소실될 수는 있으나 손상은 없다). 업데이트는 다운로드 시·교체 직전 2회 해시 대조, 크기 정확 일치 요구, 아티팩트 URL 고정, 만료 시각 fail-closed, 버전 비교 downgrade 거부를 모두 갖추고, 인접 헬퍼 원본은 스테이징 사본으로만 다루어 `discard_staged`가 원본을 지우지 않는다.
+- **위치:** [journal.rs:236](crates/qt6-engine/src/journal.rs#L236) `retire_stale_generations`, [state.rs:410](crates/qt6-engine/src/state.rs#L410) `prepare_generation`
+- **심각도 및 우선순위:** Low (레거시 경로와 다중 실행이 겹쳐야 함) / 2순위
+- **신뢰도:** Confirmed (`FakeWin32` 재현)
+- **문제 및 발생 조건:** 카카오톡 A의 광고 창을 레거시 방식으로 숨긴 뒤, PID가 더 작은 카카오톡 B가 실행된 상태에서 `--off`나 `--apply`를 실행하면 발생한다. 현재 대상과 PID가 다르다는 이유만으로 A의 기록을 종료 처리한다. A가 살아 있는지는 보지 않는다.
+- **실제 영향:** A의 창은 숨겨진 채 남고, 이후 A를 대상으로 다시 복원해도 기록이 없어 복원되지 않는다. `--off`는 `NotOwned`를 실패로 세지 않으므로 다른 실패가 없으면 종료 코드 0이다. A를 재시작하면 회복된다.
+- **코드·테스트 근거:** 실제 `Engine::apply`로 창을 숨긴 뒤 두 PID를 모두 생존 목록에 넣고 재현했다. 기록은 `NotOwned`로 끝났고, A로 돌아간 복원 결과는 0건, 창은 숨김 상태였다. 종료 코드 판정은 [restore.rs:100](crates/qt6-app/src/commands/restore.rs#L100)에 있다.
+- **반증 검토 및 보호 장치:** `prune_dead_entries`는 살아 있는 PID를 남기지만 바로 뒤의 폐기 단계가 이를 무효로 만든다. 기본 레이아웃 경로는 이 저널로 복원하지 않으므로 영향이 없다.
+- **호출 관계 및 영향 범위:** `apply`, `restore`, 상주 재탐색, 메뉴 복원, 종료가 `prepare_generation`을 공유한다.
+- **권장 수정 방향:** 생존 목록이 있고 PID가 살아 있는 기록은 남긴다. 같은 PID에서 시작시각만 다르면 지금처럼 폐기한다. 처리하지 못한 기록이 남으면 `--off`가 성공으로 끝나지 않게 한다.
+- **회귀 테스트:** A를 숨긴 뒤 A·B가 살아 있는 상태에서 B로 세대를 준비하면 A 기록이 남아야 한다. 이어서 A를 복원하면 창이 보여야 한다. A가 종료됐으면 `AlreadyGone`이어야 한다.
 
-이전 감사에서 확정된 네이티브 결함 N-001(`describe_deepest` 스택 버퍼 오버플로우)은 본 리비전에서 fit-or-stop 가드로 수정돼 있음을 코드로 확인했고, 조치 과정에서 MSVC BuildTools(14.52)가 확인돼 네이티브 빌드·셀프테스트 실행 검증까지 마쳤다([payload.c](D:\twbeatles-repos\kakaotalk-qt-adblocker\native\reflow\payload.c) 217~231행, §3.2 빌드 행 참조). 제품 코드 변경 없이 검증만 수행했으며 부수 diff는 없다.
+### [ISSUE-040] [업데이트 설치]를 거듭 누르면 거짓 실패 창이 뜬다
+
+- **위치:** [update_round.rs:174](crates/qt6-app/src/commands/watch/round/update_round.rs#L174) `handle_menu_install_update_with`
+- **심각도 및 우선순위:** Low / 3순위
+- **신뢰도:** Confirmed (실행 경로)
+- **문제 및 발생 조건:** 설치 메뉴는 누를 때마다 `--update` 프로세스를 띄운다. 첫 프로세스가 내려받는 동안 상주와 메뉴가 그대로 살아 있으므로 다시 누를 수 있다.
+- **실제 영향:** 두 번째 프로세스가 설치 락을 얻지 못해 "업데이트 실패" 메시지 상자를 띄운다. 첫 업데이트는 정상으로 진행되므로 사용자가 결과를 오해한다.
+- **코드·테스트 근거:** 중복 방지 플래그 [lock.rs:7](crates/qt6-app/src/update/staging/lock.rs#L7)은 프로세스 안에서만 유효하다. 기존 테스트 `install_update_requires_a_found_version`도 연속 호출에서 매번 실행을 시도하는 동작을 허용한다.
+- **반증 검토 및 보호 장치:** 설치 락이 파일 교체를 한 번으로 제한하므로 실행 파일 손상으로 이어지지 않는다.
+- **호출 관계 및 영향 범위:** 트레이 메뉴 → `spawn_update_process` → `run_update` → `prepare_update`.
+- **권장 수정 방향:** 세션이 자식 프로세스 핸들을 보관하고, 살아 있으면 "이미 설치 중"이라고 안내한다. 자식이 실패로 끝나면 다시 누를 수 있어야 한다.
+- **회귀 테스트:** 첫 자식이 실행 중일 때 두 번 누르면 실행은 1회여야 한다. 자식이 실패한 뒤 누르면 2회째 실행을 허용해야 한다.
+
+### [ISSUE-041] 청소 대상에서 빠진 임시파일 이름이 있다
+
+- **위치:** [sweep.rs:21](crates/qt6-app/src/update/staging/sweep.rs#L21) `sweep_stale_staging`, [sweep.rs:55](crates/qt6-app/src/update/staging/sweep.rs#L55) `is_atomic_tmp`
+- **심각도 및 우선순위:** Low / 3순위
+- **신뢰도:** Confirmed
+- **문제 및 발생 조건:** 만드는 이름과 청소하는 이름이 다르다.
+  - 내장 업데이터 사본 `qt6-updater_embedded_*.exe`: 옆 폴더에 업데이터가 없는 사용자가 업데이트할 때마다 생긴다([helper.rs:100](crates/qt6-app/src/update/staging/helper.rs#L100)).
+  - 신호 임시파일 `*.signal-<id>.tmp`: 쓰기와 rename 사이에 강제 종료되면 남는다([exit_report.rs:124](crates/qt6-app/src/exit_report.rs#L124)).
+- **실제 영향:** 디스크에 작은 파일이 쌓인다. 기능이나 복원 판정에는 영향이 없다.
+- **코드·테스트 근거:** 25시간 지난 파일로 재현했다. `helper` 사본은 지워졌고 `embedded` 사본과 신호 임시파일은 남았다.
+- **반증 검토 및 보호 장치:** 실패 경로는 사본을 직접 지우지만, 성공 경로에서는 업데이터가 자기 파일을 지우지 않는다. 트레이의 [기록 지우고 종료]는 `%APPDATA%` 폴더를 비우지만 `%TEMP%`는 대상이 아니다.
+- **호출 관계 및 영향 범위:** `prepare_update`, `launch_pending_recovery`, 중지 요청·결과 저장.
+- **권장 수정 방향:** 두 이름을 청소 목록에 더한다. 만드는 쪽과 청소하는 쪽이 접두사 상수를 공유하게 한다.
+- **회귀 테스트:** 격리 폴더에서 25시간 지난 두 종류는 지워지고, 새 파일과 다른 프로그램의 파일은 남아야 한다.
+
+### 검토 후 결함으로 올리지 않은 항목
+
+| 후보 | 판단 |
+|---|---|
+| 저널 저장 뒤 은닉이 취소되면 재등장 차단기가 잘못 열림 | 다음 라운드에 다시 숨긴다. 60초 안에 좁은 경합이 5번 반복돼야 해서 현실성이 낮다 |
+| 해시 읽기 실패 시 서명만으로 검증 통과 | 기본 경로는 헬퍼에 넘길 해시를 만들지 못해 적용되지 않는다 |
+| 검증과 주입 사이 PID 재사용 | 프로세스를 연 뒤 이미지 이름과 해시를 다시 확인한다 |
+| 원격 작업 시간 초과 뒤 DLL 해제로 카카오톡 충돌 | 작업이 끝나지 않으면 DLL과 메모리를 해제하지 않는다 |
+| 업데이트 도중 중단으로 실행 파일 유실 | 백업, 해시, pending 표식, 설치 락으로 복구한다. 관련 교체 테스트 32건 통과 |
+| SQL·셸·경로 조작 | SQL이 없다. 하위 프로세스는 셸 없이 인자 배열로 실행하고, 내려받는 주소는 서명과 고정 URL로 제한한다 |
 
 ## 5. Potential Functional Gaps
 
-- 확인된 공백: 없음. 목적상 필요한 핵심 흐름(탐지·검증·적용·복원·업데이트·시작프로그램·트레이)은 모두 구현돼 있고, 끊기는 구간을 찾지 못했다.
-- 확인된 운영 유의점 (결함이 아니라 만료·환경 관리 항목): 서명 매니페스트의 `expires_at`은 2027-12-15이다. 만료 시각 검증은 fail-closed라 만료 후에는 업데이트 채널이 거부로 멈춘다. 조치 (2026-12-17): `Assert-UpdateManifestExpiry` 게이트를 릴리스 검증에 추가해 만료·비정상 시각은 실패, 90일 이내는 경고, 실제 `update.json`도 매번 점검한다.
-- 가능성 높은 공백: 없음. 근거가 약한 가설을 공백으로 올리지 않는다.
-- 사용자 경험(트레이·알림·메뉴·제거·업데이트 안내) 점검은 별도 문서
-  [docs/UX_AUDIT_2026-12-21.md](docs/UX_AUDIT_2026-12-21.md)에서 다루며, UX-001~019를 v0.1.17에서 조치했다.
-- 검증 필요 가설: Windows 10 실기 검증, 다중 로그인 세션에서 `Local` 폴백 + 공유 파일락 조합의 실제 배타성, 강제 종료 유예 내 복원 완료율. 셋 다 본 세션에서 실행하지 못했고, 코드상으로는 방어(로그 기록·파일락 유지·잔재 감지)가 갖춰져 있다.
+**확인된 공백**
+
+- 여러 카카오톡을 동시에 관리하지 못한다. README에 고지된 제한이지만, 다른 세션을 고르는 문제(ISSUE-035)는 별개로 고쳐야 한다.
+- 상주 중에는 설정 락을 상주가 계속 쥐고 있어, 다른 콘솔에서 `--register-startup`을 실행하면 5초 뒤 실패한다. 트레이 메뉴로는 바꿀 수 있다.
+
+**가능성 높은 공백**
+
+- `--update`가 상주 종료를 45초 안에 확인하지 못하면 종료 코드 6으로 끝나지만 중지 요청은 남는다([update_cmd.rs:72](crates/qt6-app/src/commands/update_cmd.rs#L72)). 상주가 뒤늦게 종료하면 아무도 다시 시작하지 않아 차단이 꺼진 채 남는다. [기록 지우고 종료] 확인 창이 열려 있으면 메인 루프가 멈추므로 이 조건이 성립할 수 있다. 실행으로 확인하지는 않았다.
+
+**검증이 필요한 가설**
+
+- 업데이트 확인 스레드가 패닉하면 채널 단절을 처리하지 않아 "이미 확인 중"에 머물 수 있다([update_round.rs:115](crates/qt6-app/src/commands/watch/round/update_round.rs#L115)). 패닉을 일으키는 입력은 찾지 못했다.
+- `qt6_settings.startup-pending.json`이 손상되면 격리하지 않으므로 설정 읽기와 저장이 계속 실패할 수 있다([startup.rs:179](crates/qt6-app/src/commands/startup.rs#L179)). 원자 저장이라 앱 자체의 중단만으로는 생기기 어렵다.
+- 창 제목 `카카오톡`이 고정값이다. 카카오톡이 언어 설정에 따라 메인 창 제목을 바꾼다면 창을 찾지 못한다. 실제 동작은 확인하지 못했다.
 
 ## 6. Documentation Mismatches
 
-- 조치됨 (2026-12-17): [AGENTS.md](D:\twbeatles-repos\kakaotalk-qt-adblocker\AGENTS.md)는 공통 작업 규칙에서 `GEMINI.md`를 읽으라고 지시했지만 해당 파일은 저장소에 존재한 적이 없었다(`git log -- GEMINI.md` 빈 결과). 최소 수정으로 지시문에서 참조를 제거했다.
-- 조치됨 (2026-12-17): 같은 `AGENTS.md`의 "감사 문서 이슈 번호·상태(§10)" 관례는 본서가 §10 없는 9절 구조로 대체되면서 dangling 참조가 됐으므로 "이슈 번호(§4)"로 고쳤다.
-- 일치 확인 샘플 (불일치 없음): README의 종료 코드 5(저널 판독 실패 시 적용·복원 중단), 업데이터 프로토콜 3, `Global` 우선·`Local` 폴백 + 공유 파일락, `Kakao Corp.` 서명자 신뢰, `--stop` 동시 요청 결과 공유, 26.10.0.492 동작 확인 문구는 각각 코드·서명 매니페스트·실측 기록(`evidence/public/reflow-2026-12-15.json`, `docs/` 11-18 대응 기록)과 어긋나지 않는다. 특히 버전 무관 신뢰 정책(D1)은 본 세션의 격리 자가 점검(`hash_match=false, signer_trusted=true, verified=true`)으로 실제 동작을 뒷받침했다.
+| 문서 | 불일치 | 권장 |
+|---|---|---|
+| [CLAUDE.md](CLAUDE.md) 문서 포인터 | 감사 문서의 조치 상태를 §10이라 하지만 §10이 없다 | §3.4와 §4로 수정 |
+| [CLAUDE.md](CLAUDE.md) 종료 코드 | 4를 "관심 오류"로 적었다. [main.rs:13](crates/qt6-app/src/main.rs#L13)은 "관찰 오류"다 | 오타 수정 |
+| [CLAUDE.md](CLAUDE.md) 종료 코드 | 6을 "권한·잠금 실패"로 적었다. 코드는 "권한·타깃 검증 실패"이고 실제로는 대상 미실행과 잠금 실패에도 쓴다 | 세 경우를 모두 적기 |
+| [AGENTS.md:41](AGENTS.md#L41) | 이 파일의 ISSUE-003을 먼저 읽으라고 하지만 본문은 git 이력에만 있다 | 규칙의 핵심을 `AGENTS.md`에 직접 적기 |
+| [README.md:93](README.md#L93) | "처음 찾은 프로세스"가 다른 로그인 사용자의 것일 수 있음을 알리지 않는다 | ISSUE-035 수정 후 "현재 로그인 세션"으로 명시 |
+| [ci.yml:67](.github/workflows/ci.yml#L67) | 단계 이름은 로컬 경로를 막는다고 하지만 내용은 검사하지 않는다 | ISSUE-038 수정 |
 
 ## 7. Recommended Fix Plan
 
-- 즉시 (낮은 난이도, 의존성 없음): ISSUE-031의 tmp 청소기를 `sweep` 모듈에 추가하고 회귀 테스트를 둔다. `AGENTS.md`의 `GEMINI.md`·§10 참조 문구를 정리한다. → 조치됨 (2026-12-17).
-- 안정성 개선 (중간 난이도): 만료 임박 매니페스트를 CI나 릴리스 절차에서 경고하도록 `update.json`의 `expires_at` 검사를 `test_release_validation` 성격의 점검에 추가한다. → 조치됨 (2026-12-17, `Assert-UpdateManifestExpiry` + 픽스처 5건). MSVC가 있는 환경에서 N-001 수정분의 네이티브 빌드·셀프테스트 통과를 1회 명시적으로 재확인하고 기록한다. → 조치됨 (2026-12-17, 전부 통과).
-- 구조 개선 (이번 감사에서 요구하지 않음): 새로 드러난 구조 결함이 없으므로 구조 변경을 제안하지 않는다. 다중 카카오톡 프로세스 관리나 강제 종료 예산 확대는 제품 정책 변경이므로 요구가 있을 때 별도 설계로 다룬다.
+| 단계 | 작업 | 의존 관계 | 난이도 |
+|---|---|---|---|
+| 즉시 수정 | 1. ISSUE-037 린트 수정과 툴체인 고정 | 없음. 이후 변경의 CI를 위해 먼저 한다 | 낮음 |
+| 즉시 수정 | 2. ISSUE-035 같은 세션의 대상만 선택 | 1 이후 | 낮음~중간 |
+| 즉시 수정 | 3. ISSUE-036 알림 중복 제거 | 2와 함께 검증 | 낮음 |
+| 안정성 개선 | 4. ISSUE-039 살아 있는 프로세스의 기록 보존 | 2 이후 | 중간 |
+| 안정성 개선 | 5. ISSUE-038 privacy scan 수정 | 이 보고서 개정본이 먼저 반영돼야 통과 | 낮음 |
+| 안정성 개선 | 6. ISSUE-040 설치 중복 방지, `--update` 시간 초과 처리 | 없음 | 낮음~중간 |
+| 안정성 개선 | 7. ISSUE-041 청소 목록 보완 | 없음 | 낮음 |
+| 구조 개선 | 8. 대상 선택을 `(PID, 세션, 시작시각)` 후보를 받는 순수 함수로 분리 | 2와 함께 하면 효율적 | 중간 |
+
+문서 수정(§6)은 관련 코드 변경과 함께 처리한다.
 
 ## 8. Test Recommendations
 
-- 단위: ISSUE-031 회귀(오래된 tmp만 제거, 판독 정상). 이미 있는 안전·저널·설정·업데이트 테스트는 전부 통과하므로 추가 단위는 이 1건이면 된다.
-- 통합: 스테이징 수명(성공·실패·kill 경로의 `%TEMP%` 잔재 상한)은 기존 sweep 테스트가 24시간 기준만 다루므로, kill 잔재를 가정한 정리는 선택 사항이다.
-- E2E: 실제 카카오톡 대상 적용·복원, `--update` 전체 사이클, 강제 종료 복원은 본 세션 NOT_RUN이므로 실기 환경에서만 보충한다. 광고 미노출 실행을 성공으로 기록하지 않는다는 `QT6_QUALITY_GATES.md` 금지 조항을 유지한다.
-- 동시성: 설정·락·중지 공유 테스트가 이미 있어 추가보다 유지가 중요하다. 다중 세션 실기는 NOT_RUN으로 남는다.
-- 플랫폼: Windows 10 실기 1회. 디버그 빌드는 내장 리플로우 헬퍼가 없어(`bundled_runtime: false` 실측) 기본 경로를 탈 수 없으므로, 개발 루프용 문서 한 줄(릴리스 빌드 또는 네이티브 선빌드 필요)을 `CLAUDE.md`에 덧붙이는 편이 실수를 줄인다. → 조치됨 (2026-12-17).
+- **단위:** §4의 회귀 테스트. 특히 세션별 대상 선택, 시작시각 조회 실패, 살아 있는 두 PID의 저널.
+- **통합:** 설치 프로세스의 실행 중·실패·재시도 상태. `--update` 시간 초과 뒤 상주가 늦게 종료하는 경우.
+- **테스트 격리:** `sweep_stale_staging_never_panics`가 실제 `%TEMP%`를 청소한다([sweep.rs](crates/qt6-app/src/update/staging/sweep.rs)). 폴더를 인자로 받게 해 격리하고, 무엇을 지우고 남기는지 검증한다.
+- **동시성:** 상주 루프(`run_watch`), 종료(`teardown`), 헬퍼 기동(`ensure_running`)은 CodeGraph에서 가까운 테스트 호출자가 확인되지 않았다. 가짜 헬퍼로 기동 중 중지, 헬퍼 조기 종료, 응답 시간 초과를 검증한다.
+- **실기 E2E:** 적용 → 복원 → 카카오톡 재시작 → 절전 복귀. 업데이트 전체 사이클.
+- **플랫폼:** 두 사용자가 동시에 로그인한 Windows 11, Windows 10 x64.
+- **CI:** privacy scan에 일부러 실패하는 입력을 넣어 게이트가 동작하는지 확인한다.
 
 ## 9. Final Assessment
 
-- 기능 정확성: 높음. 판정·게이트·검증·적용·복원 경로가 코드·테스트·실측(격리 자가 점검)으로 삼각 확인된다.
-- 안정성: 높음. 단일 인스턴스·설정 직렬화·중지-결과 id 대조·백오프·회로 차단기가 갖춰져 있고, 전 스위트가 녹색이다.
-- 데이터 무결성: 높음. 원자 저장·격리·상한, 백업·사이드카·pending 마커, 교체 전후 2회 해시 대조가 겹겹이 있다. 남은 구멍은 크래시 tmp litter뿐이다.
-- 오류 복구: 보통~높음. 문서화된 강제 종료 한계와 다중 세션·Win10 미검증을 빼면, 잔재 감지·복구·재시작 안내가 닫혀 있다.
-- 호환성: 보통. Windows 11 계열 호스트에서 검증했고, Windows 10·다중 세션은 코드상 대응 + 미실측이다.
-- 테스트 신뢰도: 높음. 약 293건이 실측 통과하고, 오라클 계약·회귀 테스트가 불변조건을 직접 단언한다. 네이티브·실기 E2E만 비어 있다.
+| 항목 | 평가 | 근거 |
+|---|---|---|
+| 기능 정확성 | 양호 | 판정·검증·복원 테스트 통과. 다른 세션 대상 선택은 결함 |
+| 안정성 | 양호 | 백오프, 시간 제한, 단일 실행 보호가 있다. 시작시각 조회 실패 시 알림이 반복된다 |
+| 데이터 무결성 | 양호 | 원자 저장과 선기록이 있다. 다중 실행 시 레거시 복원 기록이 유실된다 |
+| 오류 복구 | 양호 | 업데이트 롤백과 잔재 감지가 있다. 강제 종료와 절전 복귀는 실기 미검증 |
+| 호환성 | 보통 | x64 빌드와 테스트는 Windows 11에서 통과. Windows 10과 다중 사용자는 미검증 |
+| 테스트 신뢰도 | 보통~양호 | 330건 통과. 상주 루프와 실제 카카오톡 E2E가 비어 있고 CI 게이트 2개에 문제가 있다 |
 
-가장 먼저 수정할 문제 3개는 모두 조치했다 (2026-12-17): ISSUE-031 tmp 청소기 + 회귀 테스트. `AGENTS.md`의 `GEMINI.md`·§10 참조 정리. N-001 수정의 MSVC 빌드·셀프테스트 재확인 기록.
+**가장 먼저 수정할 문제**
+
+1. **ISSUE-037:** 다음 배포를 막을 수 있고 수정이 작다.
+2. **ISSUE-035:** 사용자 전환 환경에서 핵심 기능이 동작하지 않을 수 있다.
+3. **ISSUE-036:** 같은 상황에서 반복 경고로 문제를 키운다.
+
+## 10. 조치 결과 (2026-12-25, 미출시)
+
+| 항목 | 조치 | 회귀 테스트 |
+|---|---|---|
+| ISSUE-035 | 현재 로그인 세션의 후보만 고르는 순수 함수 `rank_session_targets`로 분리. 생존 판정은 전체 세션을 유지 | `target_selection_stays_in_the_current_session`, `target_selection_prefers_an_identifiable_process` |
+| ISSUE-036 | 시작시각을 읽지 못하는 같은 PID는 1회만 알리고 관찰 모드를 유지. 읽게 되면 바로 재식별 | `unreadable_target_is_announced_once_until_it_becomes_readable` |
+| ISSUE-037 | 린트 수정. `rust-toolchain.toml`과 두 워크플로를 1.101.0으로 고정 | clippy 종료 코드 0 |
+| ISSUE-038 | 내용을 읽는 `scripts/privacy_scan.ps1`로 교체. 예외는 `<이름>` 형식과 픽스처 사용자 `me`뿐이다 | `scripts/test_privacy_scan.ps1` (유출 4종과 로그 파일 거부, 정상 파일 통과) |
+| ISSUE-039 | 죽었다고 확인된 다른 PID의 기록만 닫음. 처리하지 못한 기록이 남으면 `--off`가 종료 코드 5와 안내를 냄 | `another_live_process_keeps_its_restore_record` |
+| ISSUE-040 | 세션이 설치 프로세스를 보관하고 실행 중이면 안내만 함 | `install_update_runs_one_installer_at_a_time` |
+| ISSUE-041 | 빠진 이름 2종 추가. 만드는 쪽과 청소하는 쪽이 접두사 상수를 공유 | `stale_staging_copies_are_swept_only_from_the_given_folder`, `sweep_stale_appdata_tmps_keeps_fresh_foreign_and_managed_files` |
+| §5 `--update` 시간 초과 | 자기가 낸 중지 요청을 거둬 상주를 유지. 이미 종료 중이면 최대 30초 더 기다려 이어서 진행 | `only_an_abandoned_update_withdraws_its_own_stop_request`, `update_waits_for_a_watcher_that_is_already_shutting_down` |
+| §5 업데이트 확인 중단 | 결과 없이 끝난 확인을 실패로 처리해 재시도 허용 | `update_check_that_ends_without_a_result_can_be_retried` |
+| §5 손상된 pending 파일 | 격리하고 1회만 오류로 알림 | `damaged_pending_change_is_quarantined_and_does_not_block_settings` |
+| §5 상주 중 시작프로그램 등록 | 잠금 구조는 유지. 오류와 README에 트레이 메뉴와 `--stop`을 안내 | `busy_settings_error_names_the_available_alternatives` |
+| §6 문서 불일치 | `CLAUDE.md`, `AGENTS.md`, `README.md`, `docs/RELEASE.md` 수정. 감사 문서의 조치 상태는 이 절이다 | 해당 없음 |
+| §8 헬퍼 생명주기 | 적용 대기를 분리하고 가짜 헬퍼 프로세스로 검증 | `reflow::runtime::tests`의 5건 (적용·복원, 기동 중 중지, 조기 종료, 기동 시간 초과, 무응답) |
+| §8 테스트 격리 | 청소 테스트가 실제 `%TEMP%`를 건드리지 않게 폴더를 주입 | ISSUE-041과 같음 |
+
+권장안과 다르게 한 점이 하나 있다. ISSUE-036의 재확인 간격은 늘리지 않았다. 조회 비용이 카카오톡을 기다릴 때와 같고, 간격을 늘리면 읽을 수 있게 된 시점의 재식별이 늦어진다.
+
+### 검증
+
+| 검증 | 결과 |
+|---|---|
+| `cargo test --workspace --locked` (x64, Rust 1.101.0) | 347건 통과, 0 실패 |
+| `sign_update` 예제 테스트 | 4건 통과 |
+| `cargo fmt --check`, `cargo clippy ... -D warnings` | 통과 |
+| `test_privacy_scan.ps1`, `privacy_scan.ps1` | 통과 |
+| 네이티브 헬퍼 | C 코드 변경이 없어 다시 빌드하지 않음 |
+| 수정한 GitHub Actions 워크플로 | NOT_RUN (푸시 전) |
+
+### 남은 항목
+
+- 실제 카카오톡 적용·복원, 두 사용자 동시 로그인, Windows 10, 절전 복귀, 전체 업데이트 사이클은 여전히 NOT_RUN이다. ISSUE-035는 합성 후보로만 검증했다.
+- 상주 루프 전체(`run_watch`, `teardown`)는 프로세스를 끝내는 구조라 통합 테스트가 없다.
+- 여러 카카오톡 동시 관리는 고지된 제한으로 유지한다.
+- 창 제목 `카카오톡` 고정은 실제 동작을 확인하지 못해 바꾸지 않았다.
+- `--update`가 거둔 요청에 다른 `--stop`이 합류해 있었다면 그 `--stop`은 시간 초과(종료 코드 5)로 끝난다.

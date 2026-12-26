@@ -7,7 +7,7 @@
 use super::super::session::WatchSession;
 use super::*;
 
-fn idle_session() -> WatchSession {
+pub(crate) fn idle_session() -> WatchSession {
     let (stop_tx, _) = crossbeam_channel::bounded::<()>(1);
     let profile = qt6_core::LayoutProfile::parse_json(include_str!(
         "../../../../../../profiles/beta-26.9.2.447.json"
@@ -59,6 +59,8 @@ fn idle_session() -> WatchSession {
         next_tray_retry: None,
         stop_tx,
         tray: None,
+        unidentified_pid: None,
+        update_installer: None,
         last_dropped: 0,
         max_round_ms: 0,
     }
@@ -465,11 +467,12 @@ fn layout_mode_snapshot_reports_layout_state() {
     assert!(!tray_snapshot(&session).layout_mode);
 }
 
-fn spawn_ok() -> std::io::Result<()> {
-    Ok(())
+/// 바로 끝난 설치 프로세스.
+fn spawn_ok() -> std::io::Result<UpdateInstaller> {
+    Ok(Box::new(|| false))
 }
 
-fn spawn_fail() -> std::io::Result<()> {
+fn spawn_fail() -> std::io::Result<UpdateInstaller> {
     Err(std::io::Error::other("denied"))
 }
 
@@ -495,6 +498,50 @@ fn install_update_requires_a_found_version() {
         "{}",
         session.last_status
     );
+}
+
+/// 입력 조건: 첫 설치가 실행 중일 때 다시 누른다. 기대 결과: 실행은 1회이고,
+/// 끝난 뒤에는 다시 실행할 수 있다 (ISSUE-040).
+#[test]
+fn install_update_runs_one_installer_at_a_time() {
+    use std::{cell::Cell, rc::Rc};
+    let mut session = idle_session();
+    session.update_available = Some("9.9.9".into());
+    let running = Rc::new(Cell::new(true));
+    let spawned = Rc::new(Cell::new(0));
+    let press = |session: &mut WatchSession| {
+        let (running, spawned) = (running.clone(), spawned.clone());
+        handle_menu_install_update_with(session, move || {
+            spawned.set(spawned.get() + 1);
+            Ok(Box::new(move || running.get()))
+        });
+    };
+    press(&mut session);
+    press(&mut session);
+    assert_eq!(spawned.get(), 1);
+    assert!(
+        session.last_status.contains("이미 업데이트를 설치"),
+        "{}",
+        session.last_status
+    );
+    running.set(false);
+    press(&mut session);
+    assert_eq!(spawned.get(), 2);
+    assert!(session.last_status.contains("설치를 시작"));
+}
+
+#[test]
+fn update_check_that_ends_without_a_result_can_be_retried() {
+    let mut session = idle_session();
+    let (tx, rx) = crossbeam_channel::bounded::<UpdateCheckResult>(1);
+    session.update_check = Some(rx);
+    session.update_available = Some("1.0.0".into());
+    poll_update_result(&mut session);
+    assert!(session.update_check.is_some(), "아직 확인 중");
+    drop(tx);
+    poll_update_result(&mut session);
+    assert!(session.update_check.is_none());
+    assert_eq!(session.update_available.as_deref(), Some("1.0.0"));
 }
 
 #[test]

@@ -155,12 +155,23 @@ fn register_login_startup_with_mode(observe_only: bool) -> Result<String, String
         },
         || qt6_win32::set_run_command(&command),
     )
-    .map_err(|error| format!("시작프로그램 등록을 완료하지 못했습니다: {error}"))?;
+    .map_err(|error| startup_change_error("등록", &error))?;
     qt6_app::log::log_event(
         &qt6_app::config::runtime_paths().log_file,
         "startup registered (tray)",
     );
     Ok(command)
+}
+
+/// 상주가 설정을 쥐고 있어 실패했으면 바로 쓸 수 있는 방법을 함께 알린다.
+#[cfg(windows)]
+fn startup_change_error(action: &str, error: &std::io::Error) -> String {
+    let hint = if error.kind() == std::io::ErrorKind::WouldBlock {
+        ". 차단기가 실행 중이면 트레이 메뉴에서 자동 시작을 바꾸거나 `--stop` 후 다시 실행하세요"
+    } else {
+        ""
+    };
+    format!("시작프로그램 {action}을 완료하지 못했습니다: {error}{hint}")
 }
 
 #[cfg(windows)]
@@ -186,8 +197,18 @@ fn recover_pending(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    let pending: PendingStartupChange =
-        serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
+    // 손상된 기록으로는 되돌릴 수 없다. 격리하지 않으면 설정 읽기와 저장이
+    // 계속 실패하므로, 이번 한 번만 오류로 알리고 다음부터 진행하게 한다.
+    let pending: PendingStartupChange = match serde_json::from_slice(&bytes) {
+        Ok(pending) => pending,
+        Err(_) => {
+            qt6_app::settings::quarantine_corrupt(&pending_path)?;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "중단된 시작프로그램 변경 기록이 손상되어 격리했습니다",
+            ));
+        }
+    };
     restore(&pending.registry)?;
     match pending.settings {
         Some(settings) => settings.save(path)?,
@@ -282,7 +303,7 @@ pub fn unregister_login_startup() -> Result<(), String> {
             |settings| settings.watch_on_startup = false,
             qt6_win32::delete_run_command,
         )
-        .map_err(|error| format!("시작프로그램 해제를 완료하지 못했습니다: {error}"))
+        .map_err(|error| startup_change_error("해제", &error))
     }
 }
 
@@ -486,6 +507,40 @@ mod tests {
         assert!(!pending_startup_path(&path).exists());
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn damaged_pending_change_is_quarantined_and_does_not_block_settings() {
+        use qt6_app::settings::AppSettings;
+        let dir =
+            std::env::temp_dir().join(format!("qt6adb-startup-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.json");
+        AppSettings::default().save(&path).unwrap();
+        std::fs::write(pending_startup_path(&path), b"{broken").unwrap();
+        let untouched = |_: &_| panic!("손상된 기록으로 레지스트리를 바꾸면 안 된다");
+        assert_eq!(
+            recover_pending(&path, untouched).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        assert!(!pending_startup_path(&path).exists());
+        recover_pending(&path, untouched).unwrap();
+        // 설정 자체의 손상으로 오인되지 않는다 (차단 의도 유지).
+        assert!(AppSettings::load(&path).unwrap().blocking_enabled);
+        assert!(!qt6_app::settings::has_corrupt_backup(&path));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn busy_settings_error_names_the_available_alternatives() {
+        let busy = std::io::Error::from(std::io::ErrorKind::WouldBlock);
+        assert!(startup_change_error("등록", &busy).contains("--stop"));
+        let other = std::io::Error::other("denied");
+        assert!(!startup_change_error("등록", &other).contains("--stop"));
     }
 
     #[cfg(windows)]

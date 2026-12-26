@@ -42,6 +42,18 @@ fn prune_corrupt_backups(path: &Path) {
     }
 }
 
+/// 손상 파일을 `<stem>.corrupt-<ts>.bak`으로 옮기고 오래된 백업을 정리한다.
+#[doc(hidden)]
+pub fn quarantine_corrupt(path: &Path) -> std::io::Result<()> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    std::fs::rename(path, path.with_extension(format!("corrupt-{stamp}.bak")))?;
+    prune_corrupt_backups(path);
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub schema_version: u32,
@@ -181,12 +193,7 @@ impl AppSettings {
                 "unsupported settings schema",
             ));
         }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        std::fs::rename(path, path.with_extension(format!("corrupt-{stamp}.bak")))?;
-        prune_corrupt_backups(path);
+        quarantine_corrupt(path)?;
         Err(std::io::Error::new(
             ErrorKind::InvalidData,
             "settings are damaged or unsupported and were quarantined",

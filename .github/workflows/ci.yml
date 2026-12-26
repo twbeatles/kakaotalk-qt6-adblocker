@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.101.0
         with:
           components: clippy, rustfmt
 
@@ -67,17 +67,5 @@ jobs:
       - name: Privacy scan (no PII dumps, installers, logs, or local paths tracked)
         shell: pwsh
         run: |
-          $bad = @()
-          $bad += git ls-files | Where-Object { $_ -match '^(evidence/private/|.*\.log$|.*\.bak$|.*\.key$|.*\.zip$|KakaoTalk_Setup\.exe$)' }
-          if ($bad.Count -gt 0) {
-            Write-Error "privacy gate failed: tracked sensitive artifacts:`n$($bad -join "`n")"
-            exit 1
-          }
-          $pii = git ls-files -- '*.rs' '*.md' '*.ps1' '*.json' '*.toml' '*.yml' |
-            Select-String -Pattern 'soulb|C:\\Users\\|D:\\twbeatles-repos' |
-            Select-Object -ExpandProperty Path -Unique
-          if ($pii.Count -gt 0) {
-            Write-Error "privacy gate failed: local user paths in tracked files:`n$($pii -join "`n")"
-            exit 1
-          }
-          Write-Host "privacy gate: clean"
+          ./scripts/test_privacy_scan.ps1
+          ./scripts/privacy_scan.ps1

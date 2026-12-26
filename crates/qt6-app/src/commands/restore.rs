@@ -89,6 +89,8 @@ pub fn run_restore(profile: &LayoutProfile, cli: &Cli, exit_after: bool) {
         // 같은 NotOwned 항목이 다시 저장·재보고되며 저널이 커지는 것을 막는다.
         let mut records = engine.prepare_generation(current_pid, current_start, live.as_ref());
         records.extend(engine.restore(&mut backend, current_pid, current_start));
+        // 살아 있는 다른 카카오톡의 기록은 남겨 두었으므로 성공이 아니다.
+        let unresolved = engine.journal.unresolved_for(current_pid, current_start);
         let save_err = engine
             .save_journal(&paths.journal_file)
             .err()
@@ -109,6 +111,7 @@ pub fn run_restore(profile: &LayoutProfile, cli: &Cli, exit_after: bool) {
                     "journal_loaded": loaded,
                     "journal": qt6_app::config::JOURNAL_FILE,
                     "records": records,
+                    "unresolved_records": unresolved,
                     "journal_save_error": save_err,
                     "reflow_state": reflow_state,
                     "reflow_session": reflow_session,
@@ -125,6 +128,11 @@ pub fn run_restore(profile: &LayoutProfile, cli: &Cli, exit_after: bool) {
                 println!("hwnd={} {:?}: {}", r.hwnd, r.status, r.detail);
             }
         }
+        if unresolved > 0 {
+            eprintln!(
+                "restore: 현재 관리 대상이 아닌 카카오톡의 숨긴 창 {unresolved}개를 복원하지 못했습니다. 그 카카오톡을 재시작하면 원래 화면으로 돌아갑니다"
+            );
+        }
         // R05: 복원 실패가 있으면 종료 코드 5. 리플로우 미확인도 `--stop`
         // 미확인 보고와 같이 5로 끝내고 재시작을 안내한다 (양쪽 종료 경로).
         if reflow_unclean {
@@ -134,12 +142,14 @@ pub fn run_restore(profile: &LayoutProfile, cli: &Cli, exit_after: bool) {
             );
         }
         if exit_after {
-            std::process::exit(if restore_failed(failed, &save_err, reflow_unclean) {
-                5
-            } else {
-                0
-            });
-        } else if restore_failed(failed, &save_err, reflow_unclean) {
+            std::process::exit(
+                if restore_failed(failed + unresolved, &save_err, reflow_unclean) {
+                    5
+                } else {
+                    0
+                },
+            );
+        } else if restore_failed(failed + unresolved, &save_err, reflow_unclean) {
             exit_code_for(5);
         }
     }

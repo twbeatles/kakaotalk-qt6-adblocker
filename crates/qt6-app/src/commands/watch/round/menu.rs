@@ -146,11 +146,12 @@ fn restore_blocking_with(session: &mut WatchSession, backend: &mut impl qt6_win3
     session.layout_error =
         qt6_app::reflow::confirm_restore(&session.paths.appdata_dir, stop_result).err();
     session.reflow_retry.reset();
-    session.retired.extend(
-        session
-            .engine
-            .prepare_generation(session.pid, session.start, None),
-    );
+    let live = qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE);
+    session.retired.extend(session.engine.prepare_generation(
+        session.pid,
+        session.start,
+        live.as_ref(),
+    ));
     let recs = session.engine.restore(backend, session.pid, session.start);
     let saved = persist_journal(session);
     let restored = recs

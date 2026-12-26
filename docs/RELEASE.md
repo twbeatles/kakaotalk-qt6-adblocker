@@ -6,7 +6,8 @@
 ## 1. 준비물 (최초 1회)
 
 - Windows 10/11 64-bit, PowerShell 5.1+
-- Rust stable (rustup): `rust-toolchain.toml`이 stable 채널을 선택한다. compiler 버전 고정은 아니므로 릴리스 로그에 `rustc --version`을 남긴다
+- Rust (rustup): `rust-toolchain.toml`이 컴파일러 버전을 고정한다. rustup이 없는 버전은 처음 빌드할 때 내려받는다.
+  버전을 올릴 때는 `.github/workflows/`의 `ci.yml`·`release.yml`도 같은 값으로 바꾸고 별도 변경으로 검증한다
   - 확인: `rustc --version`, `cargo --version`
 - MSVC C++ 빌드 도구 (`scripts/build_native_reflow.ps1`이 `vcvarsall.bat`을 찾는다)
   - Visual Studio Build Tools "C++ 빌드 도구" 워크로드
@@ -96,6 +97,7 @@ $env:QT6ADB_SIGN_THUMBPRINT = '<인증서 지문 40 hex>'   # 또는 아래 두 
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+.\scripts\privacy_scan.ps1
 .\scripts\smoke_check.ps1
 ```
 
@@ -188,7 +190,7 @@ CI에는 넣지 않는다 (품질 게이트 §4 원칙: 실기 카카오톡 테�
 - `Cargo.lock`은 추적한다 (바이너리 재현 빌드용). 버전 상향 후 변경분은 함께 커밋한다.
 
 관련 문서: [packaging/README.md](../packaging/README.md),
-[privacy 게이트](../.github/workflows/ci.yml), [프로파일](../profiles/beta-26.9.2.447.json).
+[privacy 게이트](../scripts/privacy_scan.ps1), [프로파일](../profiles/beta-26.9.2.447.json).
 
 ## 릴리스 입력 회귀 검사
 

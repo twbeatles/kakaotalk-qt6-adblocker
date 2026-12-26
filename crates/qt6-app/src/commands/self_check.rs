@@ -143,7 +143,7 @@ pub fn run_self_check(cli: &Cli) {
         .map(|_| "ok")
         .unwrap_or("unavailable");
     #[cfg(windows)]
-    let targets = qt6_win32::find_pids_by_name("KakaoTalkUI.exe").len();
+    let targets = crate::runtime::session_target_pids().len();
     #[cfg(not(windows))]
     let targets = 0usize;
     #[cfg(windows)]

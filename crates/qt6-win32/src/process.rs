@@ -171,6 +171,15 @@ fn eq_wide_ascii_case(buf: &[u16], target: &[u16]) -> bool {
     name.eq_ignore_ascii_case(&target)
 }
 
+/// 프로세스가 속한 로그인 세션 ID. 조회 권한이 없거나 종료됐으면 `None`.
+pub fn session_id_of_pid(pid: u32) -> Option<u32> {
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    let mut session = 0u32;
+    unsafe { ProcessIdToSessionId(pid, &mut session) }
+        .ok()
+        .map(|()| session)
+}
+
 /// 프로세스 생성시각(FILETIME u64). 핸들 재사용 펜스(I09)용.
 pub fn process_start_time(pid: u32) -> Option<u64> {
     use windows::Win32::System::Threading::GetProcessTimes;

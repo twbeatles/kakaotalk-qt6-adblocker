@@ -78,6 +78,10 @@ pub struct WatchSession {
     pub next_tray_retry: Option<Instant>,
     pub stop_tx: Sender<()>,
     pub tray: Option<(qt6_win32::TrayHandle, Receiver<qt6_win32::TrayCommand>)>,
+    /// 시작시각을 읽지 못한다고 이미 알린 대상 PID (반복 알림 방지, ISSUE-036).
+    pub unidentified_pid: Option<u32>,
+    /// 트레이에서 시작한 설치 프로세스 (중복 실행 방지, ISSUE-040).
+    pub update_installer: Option<super::round::UpdateInstaller>,
 }
 
 #[cfg(test)]

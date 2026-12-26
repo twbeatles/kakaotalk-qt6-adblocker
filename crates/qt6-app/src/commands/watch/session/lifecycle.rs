@@ -106,13 +106,32 @@ impl WatchSession {
     /// 반환 `true`면 타깃이 사라져 루프를 종료해야 한다.
     #[cfg(windows)]
     pub fn refresh_target_on_restart(&mut self) -> bool {
+        self.refresh_target_with(
+            |pid| qt6_win32::process_start_time(pid).unwrap_or(0),
+            crate::runtime::discover_target_pid,
+        )
+    }
+
+    /// 시작시각 조회(`0` = 읽지 못함)와 대상 탐색을 주입받는 본체.
+    #[cfg(windows)]
+    fn refresh_target_with(
+        &mut self,
+        start_of: impl Fn(u32) -> u64,
+        discover: impl Fn() -> Option<u32>,
+    ) -> bool {
         use crossbeam_channel::bounded;
 
-        let cur_start = qt6_win32::process_start_time(self.pid).unwrap_or(0);
+        let cur_start = start_of(self.pid);
         if same_known_generation(self.start, cur_start) {
             return false;
         }
-        let found = crate::runtime::discover_target_pid();
+        let found = discover();
+        // 시작시각을 읽지 못하는 같은 대상은 이미 관찰 모드로 멈추고 알렸다.
+        // 읽을 수 있게 되거나 대상이 바뀔 때까지 되풀이하지 않는다 (ISSUE-036).
+        if cur_start == 0 && found == Some(self.pid) && self.unidentified_pid == found {
+            return false;
+        }
+        self.unidentified_pid = None;
         if found.is_none() && self.tray_mode {
             if self.pid != 0 {
                 self.release_target();
@@ -145,11 +164,15 @@ impl WatchSession {
                     }
                     self.pid = p;
                 }
-                self.start = qt6_win32::process_start_time(self.pid).unwrap_or(0);
-                // 구세대 저널 정리: 현 세대가 복원할 수 없는 항목은
-                // NotOwned으로 종료하고 보고는 teardown에 합친다.
-                // (`live` 없음 → prune 생략, 퇴역만 수행.)
-                let retired = self.engine.prepare_generation(self.pid, self.start, None);
+                self.start = start_of(self.pid);
+                self.unidentified_pid = (self.start == 0).then_some(self.pid);
+                // 구세대 저널 정리: 현 세대가 복원할 수 없는 항목은 종료하고
+                // 보고는 teardown에 합친다. 살아 있는 다른 카카오톡의 기록은
+                // 남긴다 (ISSUE-039).
+                let live = qt6_win32::try_process_ids(qt6_win32::KAKAO_QT6_EXE);
+                let retired = self
+                    .engine
+                    .prepare_generation(self.pid, self.start, live.as_ref());
                 if !retired.is_empty() {
                     println!(
                         "watch: retired {} stale journal entries from previous generation",
@@ -249,6 +272,36 @@ mod tests {
         assert!(!same_known_generation(99, 0));
         assert!(!same_known_generation(99, 100));
         assert!(same_known_generation(99, 99));
+    }
+
+    /// 입력 조건: 같은 PID의 시작시각을 계속 읽지 못한다. 기대 결과: 알림
+    /// 1회, 관찰 모드 유지. 읽게 되면 바로 다시 식별한다 (ISSUE-036).
+    #[test]
+    fn unreadable_target_is_announced_once_until_it_becomes_readable() {
+        // 존재할 수 없는 PID: 실제 프로세스를 검증·후크하지 않는다.
+        const PID: u32 = u32::MAX - 3;
+        let mut session = crate::commands::watch::round::tests::idle_session();
+        session.pid = PID;
+        session.apply_mode = true;
+        let count = |session: &WatchSession, needle: &str| {
+            std::fs::read_to_string(&session.paths.log_file)
+                .unwrap_or_default()
+                .matches(needle)
+                .count()
+        };
+        for _ in 0..4 {
+            assert!(!session.refresh_target_with(|_| 0, || Some(PID)));
+            assert!(session.suspended, "식별할 수 없는 대상은 변경하지 않는다");
+        }
+        assert_eq!(count(&session, "unverified build"), 1);
+        assert_eq!(count(&session, "target re-identified"), 1);
+        assert!(session.engine.journal.pending().is_empty());
+
+        assert!(!session.refresh_target_with(|_| 77, || Some(PID)));
+        assert_eq!(session.start, 77);
+        assert_eq!(count(&session, "target re-identified"), 2);
+        assert_eq!(session.unidentified_pid, None);
+        let _ = std::fs::remove_dir_all(&session.paths.appdata_dir);
     }
 
     #[test]

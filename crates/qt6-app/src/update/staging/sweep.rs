@@ -6,10 +6,25 @@
 use std::path::Path;
 use std::time::SystemTime;
 
+use super::super::model::{HELPER_ADJACENT, HELPER_EMBEDDED, HELPER_PREFIX, REPLACEMENT_PREFIX};
+use crate::exit_report::SIGNAL_TMP_MARKER;
+
 /// 24시간 이상 된 스테이징 잔재를 치운다. 사용 중인 파일은 건너뛴다.
 pub fn sweep_stale_staging() {
-    let dir = std::env::temp_dir();
-    let entries = std::fs::read_dir(&dir)
+    sweep_stale_staging_in(&std::env::temp_dir());
+}
+
+/// 이 앱이 `%TEMP%`에 만드는 스테이징 이름인가.
+fn is_staging_name(name: &str) -> bool {
+    name.starts_with(&format!("{REPLACEMENT_PREFIX}_"))
+        || [HELPER_ADJACENT, HELPER_EMBEDDED]
+            .iter()
+            .any(|kind| name.starts_with(&format!("{HELPER_PREFIX}_{kind}_")))
+        || name.starts_with(".qt6adb-install-")
+}
+
+fn sweep_stale_staging_in(dir: &Path) {
+    let entries = std::fs::read_dir(dir)
         .map(|r| r.collect::<Vec<_>>())
         .unwrap_or_default();
     for entry in entries {
@@ -18,10 +33,7 @@ pub fn sweep_stale_staging() {
             Err(_) => continue,
         };
         let name = entry.file_name().to_string_lossy().into_owned();
-        let is_ours = name.starts_with("kakaotalk-qt6-adblocker-update_")
-            || name.starts_with("qt6-updater_helper_")
-            || name.starts_with(".qt6adb-install-");
-        if !is_ours {
+        if !is_staging_name(&name) {
             continue;
         }
         let stale = entry
@@ -37,7 +49,6 @@ pub fn sweep_stale_staging() {
     }
 }
 
-/// 24시간 이상 된 설치 임시본(`.qt6adb-install-*.tmp`)을 치운다.
 /// 24시간 이상 된 원자 저장 잔재를 치운다.
 ///
 /// `AppSettings::save`·`RestoreJournal::save`·리플로우 헬퍼 스테이징은
@@ -51,17 +62,20 @@ pub fn sweep_stale_appdata_tmps(appdata: &Path) -> usize {
     sweep_stale_tmps_in(appdata) + sweep_stale_tmps_in(&appdata.join("reflow-runtime"))
 }
 
-/// 원자 저장 tmp 이름인가 (`<stem>.tmp-<pid>-<seq>`, `helper-<pid>.tmp`).
+/// 원자 저장 tmp 이름인가 (`<stem>.tmp-<pid>-<seq>`, `helper-<pid>.tmp`,
+/// 중지·종료 신호의 `<stem>.signal-<pid>-<stamp>-<seq>.tmp`).
 fn is_atomic_tmp(name: &str) -> bool {
+    let numeric = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if let Some((_, rest)) = name.split_once(SIGNAL_TMP_MARKER) {
+        return rest.strip_suffix(".tmp").is_some_and(|id| {
+            let parts: Vec<&str> = id.split('-').collect();
+            parts.len() == 3 && parts.into_iter().all(numeric)
+        });
+    }
     if let Some((_, rest)) = name.split_once(".tmp-") {
         let mut parts = rest.split('-');
         return match (parts.next(), parts.next(), parts.next()) {
-            (Some(pid), Some(seq), None) => {
-                !pid.is_empty()
-                    && !seq.is_empty()
-                    && pid.bytes().all(|b| b.is_ascii_digit())
-                    && seq.bytes().all(|b| b.is_ascii_digit())
-            }
+            (Some(pid), Some(seq), None) => numeric(pid) && numeric(seq),
             _ => false,
         };
     }
@@ -69,7 +83,7 @@ fn is_atomic_tmp(name: &str) -> bool {
         .strip_prefix("helper-")
         .and_then(|s| s.strip_suffix(".tmp"))
     {
-        return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
+        return numeric(rest);
     }
     false
 }
@@ -136,9 +150,47 @@ mod tests {
     use super::*;
     use std::time::{Duration, UNIX_EPOCH};
 
+    fn age_25_hours(path: &Path) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(25 * 3600))
+            .unwrap();
+    }
+
+    /// 입력 조건: 실제 발급 함수로 만든 이름의 오래된 사본 3종, 새 사본,
+    /// 오래된 다른 프로그램 파일. 기대 결과: 오래된 사본만 사라진다
+    /// (ISSUE-041). 실제 `%TEMP%`는 청소하지 않는다.
     #[test]
-    fn sweep_stale_staging_never_panics() {
-        sweep_stale_staging();
+    fn stale_staging_copies_are_swept_only_from_the_given_folder() {
+        use super::super::helper::unique_staging_path;
+        let dir = std::env::temp_dir().join(format!("qt6adb-staging-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let issue = |prefix: &str, kind: &str| {
+            dir.join(unique_staging_path(prefix, kind).file_name().unwrap())
+        };
+        let stale = [
+            issue(REPLACEMENT_PREFIX, "0.1.0"),
+            issue(HELPER_PREFIX, HELPER_ADJACENT),
+            issue(HELPER_PREFIX, HELPER_EMBEDDED),
+        ];
+        let fresh = issue(HELPER_PREFIX, HELPER_EMBEDDED);
+        let foreign = dir.join("other-app_embedded_1_2.exe");
+        for path in stale.iter().chain([&fresh, &foreign]) {
+            std::fs::write(path, b"x").unwrap();
+        }
+        for path in stale.iter().chain([&foreign]) {
+            age_25_hours(path);
+        }
+        sweep_stale_staging_in(&dir);
+        for path in &stale {
+            assert!(!path.exists(), "stale copy must be swept: {path:?}");
+        }
+        assert!(fresh.exists(), "fresh copy must survive");
+        assert!(foreign.exists(), "foreign file must survive");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -168,9 +220,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 입력 조건: 고아 tmp(25시간 전) 3종 + 신선한 tmp + 관리 파일(설정 본체·
-    /// 손상 백업·중지 요청·최종 헬퍼 EXE). 기대 결과: 오래된 tmp 3개만
-    /// 사라지고 나머지는 그대로이며 치운 수가 3이다 (ISSUE-031).
+    /// 입력 조건: 고아 tmp(25시간 전) 4종 + 신선한 tmp + 관리 파일(설정 본체·
+    /// 손상 백업·중지 요청·최종 헬퍼 EXE). 기대 결과: 오래된 tmp 4개만
+    /// 사라지고 나머지는 그대로이며 치운 수가 4이다 (ISSUE-031).
     #[test]
     fn sweep_stale_appdata_tmps_keeps_fresh_foreign_and_managed_files() {
         let stamp = SystemTime::now()
@@ -187,6 +239,8 @@ mod tests {
         let stale_settings = dir.join("qt6_settings.tmp-999999-0");
         let stale_journal = dir.join("restore_journal.tmp-999999-1");
         let stale_helper = control.join("helper-999999.tmp");
+        let stale_signal = dir.join("watch-stop.signal-999999-123-0.tmp");
+        let fresh_signal = dir.join("watch-exit.signal-1-123-0.tmp");
         let fresh = dir.join("qt6_settings.tmp-1-2");
         let fresh_helper = control.join("helper-1.tmp");
         let managed = [
@@ -200,8 +254,10 @@ mod tests {
             &stale_settings,
             &stale_journal,
             &stale_helper,
+            &stale_signal,
             &fresh,
             &fresh_helper,
+            &fresh_signal,
         ]
         .into_iter()
         .chain(managed.iter())
@@ -210,7 +266,12 @@ mod tests {
         }
         // 고아 tmp만 25시간 전으로 되돌린다.
         let old = SystemTime::now() - Duration::from_secs(25 * 3600);
-        for path in [&stale_settings, &stale_journal, &stale_helper] {
+        for path in [
+            &stale_settings,
+            &stale_journal,
+            &stale_helper,
+            &stale_signal,
+        ] {
             std::fs::File::options()
                 .write(true)
                 .open(path)
@@ -218,7 +279,9 @@ mod tests {
                 .set_modified(old)
                 .unwrap();
         }
-        assert_eq!(sweep_stale_appdata_tmps(&dir), 3);
+        assert_eq!(sweep_stale_appdata_tmps(&dir), 4);
+        assert!(!stale_signal.exists(), "stale signal tmp must be swept");
+        assert!(fresh_signal.exists(), "fresh signal tmp must survive");
         assert!(!stale_settings.exists(), "stale settings tmp must be swept");
         assert!(!stale_journal.exists(), "stale journal tmp must be swept");
         assert!(!stale_helper.exists(), "stale helper tmp must be swept");
@@ -248,5 +311,8 @@ mod tests {
         assert!(!is_atomic_tmp("helper-.tmp"));
         assert!(!is_atomic_tmp("x.tmp--1"));
         assert!(!is_atomic_tmp("x.tmp-1-2-3"));
+        assert!(is_atomic_tmp("watch-exit.signal-12-345-6.tmp"));
+        assert!(!is_atomic_tmp("watch-exit.signal-12-345.tmp"));
+        assert!(!is_atomic_tmp("watch-exit.signal-12-345-6.bak"));
     }
 }

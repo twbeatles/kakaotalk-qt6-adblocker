@@ -4,7 +4,7 @@
 //! 실패는 설치본을 건드리지 않고, 실행 실패는 스테이징을 치운다.
 
 use super::super::error::UpdateError;
-use super::super::model::{StagedUpdate, UpdateManifest};
+use super::super::model::{REPLACEMENT_PREFIX, StagedUpdate, UpdateManifest};
 use super::helper::relaunch_args_from;
 use super::sweep::{sweep_stale_install_temps, sweep_stale_staging};
 
@@ -56,8 +56,7 @@ pub fn prepare_update(
     // 옆 폴더 사본 우선, 없으면 앱 내장 사본으로 복구한다.
     // 호환성은 아래 프로토콜 프로브가 보증한다.
     let helper = super::helper::ensure_staged_helper(&current_exe)?;
-    let replacement =
-        super::helper::unique_staging_path("kakaotalk-qt6-adblocker-update", &manifest.version);
+    let replacement = super::helper::unique_staging_path(REPLACEMENT_PREFIX, &manifest.version);
     if let Err(err) = download_and_verify(manifest, &replacement) {
         let _ = std::fs::remove_file(&helper);
         let _ = std::fs::remove_file(&replacement);

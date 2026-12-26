@@ -38,10 +38,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 - `restore_journal`·설정 파일은 원자 저장(임시파일 + rename + fsync) + 손상 시
   `.corrupt-<ts>.bak` 격리 + 보관 상한 패턴을 따른다.
 - 뮤텍스·잠금은 `Global\` 우선 + `Local\` 폴백(`MutexScope`) 패턴을 따른다.
-  세션 범위를 축소하는 변경은 `PROJECT_AUDIT.md` ISSUE-003을 먼저 읽는다.
+  `%APPDATA%`의 저널·설정은 같은 사용자의 모든 로그인 세션이 공유한다. 잠금을 세션 범위로만
+  줄이면 상주 2개가 서로의 복원 기록을 덮어써 창이 숨겨진 채 남으므로, `Local\` 폴백에서도
+  공유 폴더의 배타 파일 핸들을 함께 유지한다.
 - 종료 코드는 `main.rs` 규격(0~6)을 유지하고, 새 실패 모드에는 4·5·6 중 하나를 배정한다.
 - 로그·JSON 출력·테스트 픽스처에 창 제목·채팅·경로 등 PII를 포함하지 않는다
-  (CI privacy scan이 추적 파일을 검사한다).
+  (`scripts/privacy_scan.ps1`이 추적 파일의 이름과 내용을 검사한다).
 
 ## 4. 테스트 규칙
 

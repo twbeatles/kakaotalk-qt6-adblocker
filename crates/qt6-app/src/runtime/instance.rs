@@ -207,19 +207,44 @@ pub enum StopOutcome {
     NotRunning { reflow_pending: bool },
     /// 요청 후 인스턴스가 종료했다.
     Stopped { restored: bool },
-    /// 요청은 남겼지만 대기 시간 안에 종료를 확인하지 못했다.
-    TimedOut,
+    /// 대기 시간 안에 종료를 확인하지 못했다. `withdrawn`이면 요청을 거둬
+    /// 상주가 계속 실행되고, 아니면 요청이 남아 뒤늦게 종료할 수 있다.
+    TimedOut { withdrawn: bool },
 }
 
 /// 상주 감시기에 복원 후 종료를 요청하고, 단일 인스턴스 뮤텍스가 풀릴
 /// 때까지 `wait`만큼 기다린다. `hold`면 확보한 뮤텍스를 프로세스 끝까지
-/// 유지한다 (이어서 변경 작업을 하는 `--update` 등).
+/// 유지한다 (이어서 변경 작업을 하는 `--update` 등). 이 호출자는 시간 안에
+/// 확보하지 못하면 작업을 포기하므로 자기가 낸 요청도 거둔다: 남겨 두면
+/// 상주가 뒤늦게 종료해 차단이 꺼진 채 남는다. `--stop`은 요청을 유지한다.
 #[cfg(windows)]
 pub fn stop_running_watcher(wait: std::time::Duration, hold: bool) -> std::io::Result<StopOutcome> {
     let paths = qt6_app::config::runtime_paths();
     stop_running_watcher_with(&paths, wait, hold, || {
         acquire_runtime_guard(&paths).map(|guard| guard.map(|(guard, _)| guard))
     })
+}
+
+/// 이미 종료 중인 상주를 더 기다려 주는 시간 (헬퍼 복원 최대 15초 포함).
+#[cfg(windows)]
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+/// 요청을 거두기 직전에 상주가 읽었는지 확인하는 시간.
+#[cfg(windows)]
+const WITHDRAW_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// 자기 요청을 거둔다. 새 요청으로 바뀌었으면 손대지 않는다.
+#[cfg(windows)]
+fn withdraw_stop_request(
+    paths: &qt6_app::config::RuntimePaths,
+    request: &str,
+) -> std::io::Result<bool> {
+    let _signal = lock_stop_signal(paths)?;
+    let current = qt6_app::exit_report::take_stop_request(&paths.watch_stop_request());
+    if current.as_deref() != Some(request) {
+        return Ok(false);
+    }
+    remove_stop_request(paths)?;
+    Ok(true)
 }
 
 #[cfg(windows)]
@@ -234,7 +259,7 @@ fn stop_running_watcher_with<G>(
             std::mem::forget(guard);
         }
     };
-    let request = {
+    let (request, shared) = {
         let _signal = lock_stop_signal(paths)?;
         if let Some(guard) = acquire()? {
             remove_stop_request(paths)?;
@@ -250,9 +275,17 @@ fn stop_running_watcher_with<G>(
             keep(guard);
             return Ok(StopOutcome::NotRunning { reflow_pending });
         }
-        qt6_app::exit_report::write_stop_request(&paths.watch_stop_request())?
+        let path = paths.watch_stop_request();
+        // 먼저 있던 요청(`--stop` 등)에 합류했으면 거둘 권한이 없다.
+        let shared = qt6_app::exit_report::take_stop_request(&path).is_some();
+        (qt6_app::exit_report::write_stop_request(&path)?, shared)
     };
-    let deadline = std::time::Instant::now() + wait;
+    // 상주는 종료를 시작하면 요청 ID가 든 잠정 결과를 먼저 기록한다.
+    let shutting_down =
+        || qt6_app::exit_report::read_exit_result(&paths.watch_exit_result(), &request).is_some();
+    let mut deadline = std::time::Instant::now() + wait;
+    let mut withdrawn = false;
+    let mut extended = false;
     loop {
         std::thread::sleep(std::time::Duration::from_millis(250));
         if let Some(guard) = acquire()? {
@@ -262,8 +295,23 @@ fn stop_running_watcher_with<G>(
             keep(guard);
             return Ok(StopOutcome::Stopped { restored });
         }
-        if std::time::Instant::now() >= deadline {
-            return Ok(StopOutcome::TimedOut);
+        if std::time::Instant::now() < deadline {
+            continue;
+        }
+        if !hold || shared || extended {
+            return Ok(StopOutcome::TimedOut { withdrawn: false });
+        }
+        if shutting_down() {
+            extended = true;
+            deadline = std::time::Instant::now() + SHUTDOWN_GRACE;
+        } else if withdrawn {
+            return Ok(StopOutcome::TimedOut { withdrawn: true });
+        } else {
+            withdrawn = withdraw_stop_request(paths, &request)?;
+            if !withdrawn {
+                return Ok(StopOutcome::TimedOut { withdrawn: false });
+            }
+            deadline = std::time::Instant::now() + WITHDRAW_SETTLE;
         }
     }
 }
@@ -293,6 +341,72 @@ mod tests {
         drop(exclusive_file(&dir, name).unwrap());
         std::fs::remove_file(dir.join(name)).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    fn stop_fixture(label: &str) -> qt6_app::config::RuntimePaths {
+        let folder =
+            std::env::temp_dir().join(format!("qt6adb-stop-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir(&folder).unwrap();
+        qt6_app::config::RuntimePaths {
+            settings_file: folder.join("settings.json"),
+            profiles_file: folder.join("profiles.json"),
+            log_file: folder.join("test.log"),
+            journal_file: folder.join("journal.json"),
+            appdata_dir: folder,
+        }
+    }
+
+    /// 입력 조건: 상주가 요청을 읽지 못한 채 시간이 지난다. 기대 결과:
+    /// `--update`(hold)는 자기 요청을 거두고, `--stop`과 이미 있던 요청은 남긴다.
+    #[test]
+    fn only_an_abandoned_update_withdraws_its_own_stop_request() {
+        let paths = stop_fixture("withdraw");
+        let request = paths.watch_stop_request();
+        let wait = std::time::Duration::from_millis(50);
+        let busy = || Ok(None::<()>);
+        assert_eq!(
+            stop_running_watcher_with(&paths, wait, true, busy).unwrap(),
+            StopOutcome::TimedOut { withdrawn: true }
+        );
+        assert!(!request.exists());
+        assert_eq!(
+            stop_running_watcher_with(&paths, wait, false, busy).unwrap(),
+            StopOutcome::TimedOut { withdrawn: false }
+        );
+        assert!(request.exists());
+        assert_eq!(
+            stop_running_watcher_with(&paths, wait, true, busy).unwrap(),
+            StopOutcome::TimedOut { withdrawn: false }
+        );
+        assert!(request.exists(), "`--stop`이 낸 요청은 거두지 않는다");
+        std::fs::remove_dir_all(&paths.appdata_dir).unwrap();
+    }
+
+    /// 입력 조건: 상주가 종료를 시작했지만 대기 시간이 먼저 끝난다.
+    /// 기대 결과: 요청을 거두지 않고 종료를 기다려 이어서 진행한다.
+    #[test]
+    fn update_waits_for_a_watcher_that_is_already_shutting_down() {
+        use qt6_app::exit_report;
+        let paths = stop_fixture("late-exit");
+        let calls = std::cell::Cell::new(0);
+        let outcome =
+            stop_running_watcher_with(&paths, std::time::Duration::from_millis(50), true, || {
+                calls.set(calls.get() + 1);
+                let Some(id) = exit_report::take_stop_request(&paths.watch_stop_request()) else {
+                    return Ok(None);
+                };
+                let restored = calls.get() >= 4;
+                let summary = exit_report::ExitSummary {
+                    restored_ok: restored,
+                    message: "fixture".into(),
+                };
+                exit_report::write_exit_result(&paths.watch_exit_result(), &summary, Some(&id))?;
+                Ok(restored.then_some(()))
+            })
+            .unwrap();
+        assert_eq!(outcome, StopOutcome::Stopped { restored: true });
+        std::fs::remove_dir_all(&paths.appdata_dir).unwrap();
     }
 
     #[test]

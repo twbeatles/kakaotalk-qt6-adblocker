@@ -190,8 +190,12 @@ fn acquire_instance_for_update() -> Result<bool, String> {
                 }
                 Ok(true)
             }
-            Ok(StopOutcome::TimedOut) => Err(
-                "상주 감시기가 종료되지 않았습니다. 트레이 [복원 후 종료] 후 다시 실행하세요"
+            Ok(StopOutcome::TimedOut { withdrawn: true }) => Err(
+                "상주 감시기가 응답하지 않아 업데이트를 취소했습니다. 차단은 계속됩니다. 열려 있는 확인 창을 닫거나 트레이 [복원 후 종료] 후 다시 시도하세요"
+                    .into(),
+            ),
+            Ok(StopOutcome::TimedOut { withdrawn: false }) => Err(
+                "상주 감시기의 종료를 확인하지 못해 업데이트를 취소했습니다. 트레이 아이콘이 사라졌으면 앱을 다시 실행하세요"
                     .into(),
             ),
             Err(error) => Err(format!("상주 감시기 중지 요청 실패: {error}")),

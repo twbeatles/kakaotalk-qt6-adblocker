@@ -35,7 +35,7 @@ pub fn run_stop() {
                 );
                 exit_code_for(5);
             }
-            Ok(StopOutcome::TimedOut) => {
+            Ok(StopOutcome::TimedOut { .. }) => {
                 eprintln!(
                     "stop: 요청을 보냈지만 {}초 안에 종료를 확인하지 못했습니다",
                     STOP_WAIT.as_secs()

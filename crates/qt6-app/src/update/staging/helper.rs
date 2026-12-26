@@ -10,7 +10,9 @@ use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::error::UpdateError;
-use super::super::model::{HELPER_FILE_NAME, STAGING_SEQ};
+use super::super::model::{
+    HELPER_ADJACENT, HELPER_EMBEDDED, HELPER_FILE_NAME, HELPER_PREFIX, STAGING_SEQ,
+};
 
 /// 업데이트 후 재실행에 넘길 플래그. 현재는 전달하지 않는다.
 /// `--apply` 같은 변경 플래그가 업데이트를 계기로 자동 재개되면 안 된다.
@@ -97,7 +99,7 @@ fn stage_embedded_bytes(bytes: &[u8]) -> Result<PathBuf, UpdateError> {
             "내장 업데이터가 없습니다 (릴리스 빌드가 아닙니다).".into(),
         ));
     }
-    let dest = unique_staging_path("qt6-updater", "embedded");
+    let dest = unique_staging_path(HELPER_PREFIX, HELPER_EMBEDDED);
     std::fs::write(&dest, bytes)
         .map_err(|err| UpdateError::Message(format!("내장 업데이터 준비 실패: {err}")))?;
     Ok(dest)
@@ -122,7 +124,7 @@ fn stage_compatible_helper(
     };
     let adjacent = resolve_helper(current_exe)
         .and_then(|path| stage_helper(&path))
-        .and_then(&verified);
+        .and_then(verified);
     match adjacent {
         Ok(path) => Ok(path),
         Err(error) if embedded.len() < 2 => Err(error),
@@ -154,7 +156,7 @@ fn unix_now_nanos(seq: u64) -> u128 {
 }
 
 pub fn stage_helper(src: &Path) -> Result<PathBuf, UpdateError> {
-    let dest = unique_staging_path("qt6-updater", "helper");
+    let dest = unique_staging_path(HELPER_PREFIX, HELPER_ADJACENT);
     std::fs::copy(src, &dest)
         .map_err(|err| UpdateError::Message(format!("업데이트 헬퍼 준비 실패: {err}")))?;
     Ok(dest)

@@ -153,7 +153,7 @@ impl WatchSession {
                 crate::runtime::exit_code_for(6);
             }
         };
-        if qt6_win32::find_pids_by_name(qt6_win32::KAKAO_QT6_EXE).len() > 1 {
+        if crate::runtime::session_target_pids().len() > 1 {
             println!("watch: multiple KakaoTalkUI.exe instances; monitoring pid={pid}");
             qt6_app::log::log_event(
                 &paths.log_file,
@@ -314,6 +314,8 @@ impl WatchSession {
             next_tray_retry,
             stop_tx,
             tray,
+            unidentified_pid: None,
+            update_installer: None,
         }
     }
 }

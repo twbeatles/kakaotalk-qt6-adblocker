@@ -69,7 +69,7 @@ impl ReflowRuntime {
         start: u64,
         pins: impl FnOnce() -> Result<ImagePins, String>,
         appdata: &Path,
-        mut idle: impl FnMut() -> bool,
+        idle: impl FnMut() -> bool,
     ) -> Result<(), String> {
         if self.target == Some((pid, start))
             && let Some(child) = &mut self.child
@@ -143,7 +143,18 @@ impl ReflowRuntime {
             .map_err(|e| e.to_string())?;
         self.child = Some(child);
         self.target = Some((pid, start));
-        let deadline = Instant::now() + Duration::from_secs(30);
+        self.wait_until_applied(Duration::from_secs(30), idle)
+    }
+
+    /// 방금 띄운 헬퍼가 적용을 보고할 때까지 기다린다. 중지 요청·조기 종료·
+    /// 시간 초과는 오류다. 중지 요청 때는 복원을 맡을 `stop`이 이어받도록
+    /// 헬퍼를 계속 쥐고 있는다.
+    fn wait_until_applied(
+        &mut self,
+        budget: Duration,
+        mut idle: impl FnMut() -> bool,
+    ) -> Result<(), String> {
+        let deadline = Instant::now() + budget;
         let appdata = self.control_dir.parent().unwrap_or(Path::new("."));
         loop {
             if stop_requested(appdata) || idle() {
@@ -288,6 +299,128 @@ mod tests {
                 "embedded helper lacks its build artifact"
             );
         }
+    }
+
+    const FAKE_MODE: &str = "QT6ADB_FAKE_HELPER_MODE";
+    const FAKE_DIR: &str = "QT6ADB_FAKE_HELPER_DIR";
+    const FAKE_SESSION: &str = "fixture-session";
+
+    fn report(control: &Path, status: &str) {
+        let state = serde_json::json!({"session_id": FAKE_SESSION, "status": status});
+        // 읽는 쪽이 쓰다 만 파일을 보지 않게 실제 헬퍼처럼 교체한다.
+        let temporary = control.join("fixture-state.tmp");
+        fs::write(&temporary, state.to_string()).unwrap();
+        fs::rename(temporary, control.join("qt-reflow-state.json")).unwrap();
+    }
+
+    /// 자식 프로세스로만 동작하는 가짜 헬퍼 (평소 실행에서는 바로 끝난다).
+    #[test]
+    fn fake_helper_child() {
+        let Some(mode) = std::env::var_os(FAKE_MODE) else {
+            return;
+        };
+        let control = PathBuf::from(std::env::var_os(FAKE_DIR).unwrap());
+        let mode = mode.into_string().unwrap();
+        match mode.as_str() {
+            "exit" => std::process::exit(9),
+            "apply" => report(&control, "APPLIED_EXPERIMENT"),
+            _ => {}
+        }
+        // 테스트가 실패해도 남지 않게 수명을 제한한다.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if mode != "hang" && control.join("qt-reflow.stop").exists() {
+                report(&control, "RESTORED");
+                std::process::exit(0);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn fake_runtime(mode: &str) -> (ReflowRuntime, PathBuf) {
+        // 병렬 테스트가 폴더를 공유하지 않게 번호를 붙인다.
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let appdata = std::env::temp_dir().join(format!(
+            "qt6adb-fake-helper-{mode}-{seq}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&appdata);
+        let control = appdata.join("reflow-runtime");
+        fs::create_dir_all(&control).unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "reflow::runtime::tests::fake_helper_child"])
+            .env(FAKE_MODE, mode)
+            .env(FAKE_DIR, &control)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let runtime = ReflowRuntime {
+            child: Some(child),
+            target: Some((42, 100)),
+            control_dir: control,
+            session_id: FAKE_SESSION.into(),
+        };
+        (runtime, appdata)
+    }
+
+    const FIXTURE_WAIT: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn applied_helper_is_held_and_then_confirms_restore() {
+        let (mut runtime, appdata) = fake_runtime("apply");
+        runtime.wait_until_applied(FIXTURE_WAIT, || false).unwrap();
+        assert!(runtime.is_holding());
+        runtime.stop_with_deadline(FIXTURE_WAIT, || {}).unwrap();
+        assert!(!runtime.is_holding());
+        fs::remove_dir_all(appdata).unwrap();
+    }
+
+    #[test]
+    fn stop_request_during_startup_keeps_the_helper_for_restore() {
+        let (mut runtime, appdata) = fake_runtime("slow");
+        fs::write(appdata.join(crate::config::WATCH_STOP_FILE), "x").unwrap();
+        let error = runtime
+            .wait_until_applied(FIXTURE_WAIT, || false)
+            .unwrap_err();
+        assert!(error.contains("중지 요청"), "{error}");
+        assert!(runtime.is_holding(), "복원을 요청할 헬퍼를 놓치면 안 된다");
+        runtime.stop_with_deadline(FIXTURE_WAIT, || {}).unwrap();
+        fs::remove_dir_all(appdata).unwrap();
+    }
+
+    #[test]
+    fn helper_that_exits_early_is_an_unconfirmed_failure() {
+        let (mut runtime, appdata) = fake_runtime("exit");
+        assert!(runtime.wait_until_applied(FIXTURE_WAIT, || false).is_err());
+        assert!(runtime.stop().is_err(), "복원 확인 없이 성공하면 안 된다");
+        assert!(!runtime.is_holding());
+        fs::remove_dir_all(appdata).unwrap();
+    }
+
+    #[test]
+    fn startup_timeout_stops_the_helper() {
+        let (mut runtime, appdata) = fake_runtime("slow");
+        let error = runtime
+            .wait_until_applied(Duration::from_millis(200), || false)
+            .unwrap_err();
+        assert!(error.contains("시간 초과"), "{error}");
+        assert!(!runtime.is_holding());
+        fs::remove_dir_all(appdata).unwrap();
+    }
+
+    #[test]
+    fn unresponsive_helper_is_killed_after_the_restore_budget() {
+        let (mut runtime, appdata) = fake_runtime("hang");
+        let error = runtime
+            .stop_with_deadline(Duration::from_millis(300), || {})
+            .unwrap_err();
+        assert!(error.contains("시간 초과"), "{error}");
+        assert!(!runtime.is_holding());
+        let _ = fs::remove_dir_all(appdata);
     }
 
     #[test]

@@ -288,7 +288,7 @@ fn stale_generation_is_retired_once_not_reported_twice() {
     let mut fake = backend_with_banner();
     let mut journal = RestoreJournal::new();
     journal.record_hide(199652, 1111, 22222, "Qt6103QWindowIcon", true, 1);
-    let retired = journal.retire_stale_generations(5708, 99999);
+    let retired = journal.retire_stale_generations(5708, 99999, Some(&Default::default()));
     assert_eq!(retired.len(), 1);
     assert_eq!(retired[0].status, RestoreStatus::NotOwned);
     let records = journal.restore_all(&mut fake, 5708, 99999);
@@ -449,14 +449,14 @@ fn retire_stale_generations_bounds_journal_across_restarts() {
     j.record_hide(199652, 5708, 111, "Qt6103QWindowIcon", true, 1); // 구세대
     j.record_hide(134160, 5708, 222, "Qt6103QWindowIcon", true, 2); // 현세대
     // 현 세대가 아닌 항목만 NotOwned로 종료된다 (restore_all 판정과 동일).
-    let retired = j.retire_stale_generations(5708, 222);
+    let retired = j.retire_stale_generations(5708, 222, None);
     assert_eq!(retired.len(), 1);
     assert_eq!(retired[0].hwnd, 199652);
     assert_eq!(retired[0].status, RestoreStatus::NotOwned);
     assert_eq!(j.pending().len(), 1);
     assert_eq!(j.pending()[0].hwnd, 134160);
     // 멱등: 재실행해도 추가 정리 없음.
-    assert!(j.retire_stale_generations(5708, 222).is_empty());
+    assert!(j.retire_stale_generations(5708, 222, None).is_empty());
     // 현 세대 항목은 종료 시 정상 복원된다.
     let mut fake = backend_with_banner();
     let stamp = fake.stamp_window(134160).unwrap();
@@ -500,10 +500,16 @@ fn legacy_journal_without_instance_stamp_fails_closed() {
 fn unknown_process_generation_does_not_retire_recovery_records() {
     let mut journal = qt6_engine::RestoreJournal::new();
     journal.record_hide(77, 42, 123, "Qt6QWindowIcon", true, 1);
-    assert!(journal.retire_stale_generations(0, 0).is_empty());
-    assert!(journal.retire_stale_generations(42, 0).is_empty());
+    assert!(journal.retire_stale_generations(0, 0, None).is_empty());
+    assert!(journal.retire_stale_generations(42, 0, None).is_empty());
     assert_eq!(journal.pending().len(), 1);
-    assert_eq!(journal.retire_stale_generations(43, 124).len(), 1);
+    // 생존 여부를 모르면(열거 실패) 다른 PID의 기록을 닫지 않는다.
+    assert!(journal.retire_stale_generations(43, 124, None).is_empty());
+    let dead = std::collections::HashSet::from([43]);
+    assert_eq!(
+        journal.retire_stale_generations(43, 124, Some(&dead)).len(),
+        1
+    );
 }
 
 #[cfg(windows)]
@@ -682,6 +688,42 @@ fn apply_after_restart_restores_current_generation_despite_pid_reuse() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].status, RestoreStatus::Restored);
     assert!(engine.journal.pending().is_empty());
+}
+
+/// 입력 조건: A(5708)의 창을 숨긴 뒤 다른 카카오톡 B(42)가 현재 대상이 된다.
+/// 기대 결과: A가 살아 있으면 기록이 남아 나중에 복원되고, 죽었으면
+/// `AlreadyGone`으로 닫힌다 (ISSUE-039).
+#[test]
+fn another_live_process_keeps_its_restore_record() {
+    use std::collections::HashSet;
+    let mut engine = Engine::new();
+    let mut fake = backend_with_banner();
+    assert_eq!(engine.apply(&mut fake, 5708, 12345, true).mutations, 1);
+    let live = HashSet::from([42, 5708]);
+    assert!(engine.prepare_generation(42, 999, Some(&live)).is_empty());
+    assert_eq!(
+        engine.restore(&mut fake, 42, 999)[0].status,
+        RestoreStatus::NotOwned
+    );
+    assert_eq!(engine.journal.unresolved_for(42, 999), 1);
+    assert!(!fake.window_detail(199652).unwrap().visible);
+
+    assert!(
+        engine
+            .prepare_generation(5708, 12345, Some(&live))
+            .is_empty()
+    );
+    assert_eq!(engine.journal.unresolved_for(5708, 12345), 0);
+    let records = engine.restore(&mut fake, 5708, 12345);
+    assert_eq!(records[0].status, RestoreStatus::Restored);
+    assert!(fake.window_detail(199652).unwrap().visible);
+
+    let mut engine = Engine::new();
+    assert_eq!(engine.apply(&mut fake, 5708, 12345, true).mutations, 1);
+    let retired = engine.prepare_generation(42, 999, Some(&HashSet::from([42])));
+    assert_eq!(retired.len(), 1);
+    assert_eq!(retired[0].status, RestoreStatus::AlreadyGone);
+    assert_eq!(engine.journal.unresolved_for(42, 999), 0);
 }
 
 #[test]

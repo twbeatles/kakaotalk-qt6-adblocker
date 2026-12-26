@@ -418,10 +418,11 @@ impl Engine {
             .unwrap_or_default();
         // Missing/unknown target identity is not evidence of a new generation.
         if current_pid != 0 && current_process_start != 0 {
-            records.extend(
-                self.journal
-                    .retire_stale_generations(current_pid, current_process_start),
-            );
+            records.extend(self.journal.retire_stale_generations(
+                current_pid,
+                current_process_start,
+                live,
+            ));
         }
         records
     }

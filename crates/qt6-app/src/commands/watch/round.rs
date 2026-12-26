@@ -53,7 +53,7 @@ pub use shadow::run_shadow_step;
 pub use tray_sync::{dropped_delta, sync_tooltip, tray_notice, tray_snapshot};
 #[allow(unused_imports)]
 pub use update_round::{
-    UpdateCheckResult, auto_check_update_for_unverified, handle_menu_check_update,
+    UpdateCheckResult, UpdateInstaller, auto_check_update_for_unverified, handle_menu_check_update,
     poll_update_result,
 };
 #[allow(unused_imports)]

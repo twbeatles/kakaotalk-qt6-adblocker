@@ -28,7 +28,7 @@ pub use hook::{WinEvent, WinEventHook, dropped_count, run_message_pump, spawn_ho
 pub use process::{
     KAKAO_QT6_EXE, KNOWN_COMPETING_MUTATORS, PidWatch, find_conflicting_mutators,
     image_path_of_pid, is_process_alive, kakaotalk_ui_pids, process_ids, process_start_time,
-    try_process_ids,
+    session_id_of_pid, try_process_ids,
 };
 #[cfg(windows)]
 pub use real::{RealWin32, find_pids_by_name};

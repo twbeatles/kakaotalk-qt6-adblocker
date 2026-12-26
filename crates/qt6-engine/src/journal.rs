@@ -233,10 +233,15 @@ impl RestoreJournal {
     /// `NotOwned`로 종료한다. `restore_all`이 재시작 뒤에 내놓을 판정과
     /// 동일하므로 보고 의미가 바뀌지 않고, 저널이 세대마다 커지는 것을
     /// 막는다. 반환된 보고는 호출자가 최종 복원 보고에 합친다.
+    ///
+    /// 다른 PID의 항목은 그 프로세스가 죽었다고 확인된 때(`live_pids`에
+    /// 없음)만 닫는다. 살아 있는 다른 카카오톡의 기록이나 생존을 모르는
+    /// (`None`) 기록을 닫으면 숨긴 창을 되돌릴 근거가 사라진다 (ISSUE-039).
     pub fn retire_stale_generations(
         &mut self,
         current_pid: u32,
         current_process_start: u64,
+        live_pids: Option<&std::collections::HashSet<i64>>,
     ) -> Vec<RestoreRecord> {
         if current_pid == 0 || current_process_start == 0 {
             return Vec::new();
@@ -244,6 +249,10 @@ impl RestoreJournal {
         let mut out = Vec::new();
         for entry in self.entries.iter_mut().filter(|e| !e.restored) {
             if entry.pid == current_pid && entry.process_start == current_process_start {
+                continue;
+            }
+            let owner_dead = live_pids.is_some_and(|live| !live.contains(&i64::from(entry.pid)));
+            if entry.pid != current_pid && !owner_dead {
                 continue;
             }
             entry.restored = true;
@@ -254,6 +263,16 @@ impl RestoreJournal {
             });
         }
         out
+    }
+
+    /// 현재 대상의 것이 아니어서 이번 복원이 처리하지 못한 항목 수.
+    pub fn unresolved_for(&self, current_pid: u32, current_process_start: u64) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| {
+                !e.restored && (e.pid != current_pid || e.process_start != current_process_start)
+            })
+            .count()
     }
 
     /// 숨기기 직전 상태 기록. 이미 기록된 창은 첫 스냅샷 유지(R06).

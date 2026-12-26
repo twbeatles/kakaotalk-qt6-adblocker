@@ -16,7 +16,8 @@ cargo test -p qt6-app --example sign_update              # 릴리스 서명 예�
 .\target\reflow-helper\qt6-reflow.exe --test-gates       # 헬퍼 펜스 셀프테스트
 ```
 
-Rust 툴체인: `rust-toolchain.toml` (stable, minimal + rustfmt/clippy).
+Rust 툴체인: `rust-toolchain.toml` (버전 고정, minimal + rustfmt/clippy).
+버전을 올릴 때는 `.github/workflows/ci.yml`·`release.yml`의 값도 함께 바꾼다.
 네이티브 빌드에는 MSVC가 필요하다.
 
 ## 아키텍처
@@ -51,7 +52,8 @@ main.rs (CLI 분기, 종료 코드 0~6)
 
 ## 런타임 메모
 
-- 종료 코드: 0=정상, 2=미지원 OS, 3=미검증 빌드, 4=관심 오류, 5=복원 실패, 6=권한·잠금 실패.
+- 종료 코드: 0=정상, 2=미지원 OS, 3=미검증 빌드, 4=관찰 오류, 5=복원 실패,
+  6=권한·잠금 실패, 대상 미실행 또는 대상 검증 실패.
 - 상태 파일: `%APPDATA%\KakaoTalkQt6AdBlocker\` (`qt6_settings.json`, `restore_journal.json`,
   `watch-stop.request`, `watch-exit.result`, `reflow-runtime/`).
 - 업데이트는 고정 GitHub Releases URL과 ed25519 서명을 사용한다. 업데이터 프로토콜 3은
@@ -62,7 +64,8 @@ main.rs (CLI 분기, 종료 코드 0~6)
   시간(`FORCED_CLOSE_WAIT`) 안에서 리플로우 응답을 기다린 뒤 최종 결과를 기록한다.
   `--stop`은 자기 요청과 일치하는 결과 파일로 복원을 확인한다.
   다음 실행의 잔재 감지 + 카카오톡 재시작으로 자가 치유된다. README에 고지되어 있다.
-- 카카오톡이 2개 이상 실행 중이면 첫 번째 PID만 관리하고 트레이에 알린다.
+- 대상은 현재 로그인 세션의 카카오톡만 고른다(`rank_session_targets`). 그 안에 2개 이상이면
+  1개만 관리하고 트레이에 알린다. 생존 판정(`try_process_ids`)은 모든 세션을 본다.
 - 절전 복귀·잠금으로 메인 콘텐츠가 재생성되면 헬퍼는 계보 상실 경로에서만 복원을 최대 8초 재시도한다
   (`RESTORE_SETTLE_MS` < `RESTORE_WAIT`). 같은 세대의 `RESTORE_FAILED`·`REIDENTIFY_REQUIRED` 잔재는
   헬퍼의 적용 전 게이트에 맡겨 재적용한다. `no-main-content`(잠금·로그인 화면)와 최소화된 창은

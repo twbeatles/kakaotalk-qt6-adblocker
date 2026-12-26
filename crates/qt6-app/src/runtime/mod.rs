@@ -20,6 +20,8 @@ pub use suspend::{
 };
 pub use target::discover_target_pid;
 #[cfg(windows)]
+pub use target::session_target_pids;
+#[cfg(windows)]
 pub use target::{
     ObservedTarget, describe_observed, inspect_build, observe_build, observe_target_for_verify,
     quick_verify_build, reflow_image_pins, verify_current_build, verify_observed_build,
